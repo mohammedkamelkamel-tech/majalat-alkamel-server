@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">مجلة الكامل</string>
+    <string name="brand_subtitle">بوابة الوسائط والمجلة المحلية</string>
+    <string name="search_placeholder">ابحث في مجلة الكامل...</string>
+    <string name="clear_search">مسح البحث</string>
+    <string name="toggle_theme_dark">التبديل إلى الوضع الداكن</string>
+    <string name="toggle_theme_light">التبديل إلى الوضع النهاري</string>
+    <string name="lan_server_settings">إعدادات خادم الشبكة المحلية</string>
+    <string name="add_content_action">إضافة محتوى</string>
+    <string name="category_all">الكل</string>
+    <string name="category_movies">أفلام</string>
+    <string name="category_series">مسلسلات</string>
+    <string name="category_sports">رياضة ومباريات</string>
+    <string name="category_software">برامج وألعاب</string>
+    <string name="category_audio">صوتيات وإسلاميات</string>
+    <string name="category_articles">مقالات وتقارير</string>
+    <string name="views_suffix">مشاهدة</string>
+    <string name="empty_search_title">لا توجد نتائج مطابقة</string>
+    <string name="empty_search_subtitle">جرّب تعديل كلمة البحث أو اختيار قسم آخر من الشريط العلوي.</string>
+    <string name="default_poster_caption">مجلة الكامل</string>
+    <string name="back_action">رجوع</string>
+    <string name="delete_item_action">حذف المحتوى</string>
+    <string name="server_connect_title">الاتصال بسيرفر Windows المحلي</string>
+    <string name="server_url_label">عنوان السيرفر (مثال: http://192.168.1.10:8080)</string>
+    <string name="server_connect_button">مزامنة من السيرفر</string>
+    <string name="server_local_mode_button">الوضع المحلي (SQLite)</string>
+    <string name="save_action">حفظ المحتوى</string>
+    <string name="cancel_action">إلغاء</string>
+</resources>

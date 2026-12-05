@@ -1,0 +1,6 @@
+{
+  "name": "مجلة الكامل",
+  "description": "منصة وسائط ومجلة رقمية محلية باللغة العربية (RTL) مع سيرفر Windows (Node.js + Express + SQLite) وتطبيق Android متكامل.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

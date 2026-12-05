@@ -1,0 +1,80 @@
+name: Build Alkamel Magazine Windows EXE
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-exe:
+    name: Build Alkamel-Magazine.exe (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 18 (matches node18-win-x64 ABI)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install server dependencies
+        working-directory: majalat-alkamel-server
+        run: npm install
+
+      - name: Verify better-sqlite3 native binary
+        working-directory: majalat-alkamel-server
+        shell: pwsh
+        run: |
+          $binding = "node_modules\better-sqlite3\build\Release\better_sqlite3.node"
+          if (-not (Test-Path $binding)) {
+            Write-Host "Prebuilt better_sqlite3.node not found, rebuilding from source..."
+            npm rebuild better-sqlite3
+          }
+          if (-not (Test-Path $binding)) {
+            Write-Error "better_sqlite3.node could not be located after install/rebuild."
+            exit 1
+          }
+          Get-Item $binding | Select-Object Name, Length
+
+      - name: Build Alkamel-Magazine.exe with pkg
+        working-directory: majalat-alkamel-server
+        run: npm run build:exe
+
+      - name: Assemble Windows release package
+        working-directory: majalat-alkamel-server
+        shell: pwsh
+        run: |
+          $bundleDir = "release-bundle"
+          if (Test-Path $bundleDir) {
+            Remove-Item -Recurse -Force $bundleDir
+          }
+          New-Item -ItemType Directory -Path $bundleDir | Out-Null
+
+          $exePath = "dist\Alkamel-Magazine.exe"
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Expected executable not found at $exePath"
+            exit 1
+          }
+
+          Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe"
+          Copy-Item "node_modules\better-sqlite3\build\Release\better_sqlite3.node" -Destination "$bundleDir\better_sqlite3.node"
+          Copy-Item "setup-and-run.bat" -Destination "$bundleDir\setup-and-run.bat"
+          Copy-Item "start-magazine.bat" -Destination "$bundleDir\start-magazine.bat"
+          Copy-Item "firewall-setup.bat" -Destination "$bundleDir\firewall-setup.bat"
+          Copy-Item ".env.example" -Destination "$bundleDir\.env.example"
+          Copy-Item "README.md" -Destination "$bundleDir\README.md"
+
+          Write-Host "Release bundle contents:"
+          Get-ChildItem $bundleDir | Format-Table Name, Length -AutoSize
+
+      - name: Upload Alkamel Magazine Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Alkamel-Magazine-Windows-x64
+          path: majalat-alkamel-server/release-bundle/
+          if-no-files-found: error
+          retention-days: 90

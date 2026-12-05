@@ -1,0 +1,43 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Dark Editorial Palette (Obsidian Emerald & Burnished Gold)
+val DarkCanvas = Color(0xFF0A0F12)
+val DarkSurface = Color(0xFF11191E)
+val DarkSurfaceElevated = Color(0xFF172329)
+val DarkSurfaceHighest = Color(0xFF1E2D34)
+val DarkOnSurface = Color(0xFFF5F1E8)
+val DarkOnSurfaceVariant = Color(0xFFA9B8B4)
+val DarkGoldPrimary = Color(0xFFE0B454)
+val DarkOnGold = Color(0xFF1A1405)
+val DarkGoldContainer = Color(0xFF33270E)
+val DarkOnGoldContainer = Color(0xFFFFE29E)
+val DarkEmeraldSecondary = Color(0xFF18A999)
+val DarkOnEmerald = Color(0xFF031F1C)
+val DarkEmeraldContainer = Color(0xFF0E3833)
+val DarkOnEmeraldContainer = Color(0xFFA2F3E7)
+val DarkOutline = Color(0xFF2B3E44)
+val DarkError = Color(0xFFFFB4AB)
+
+// Light Editorial Palette (Warm Parchment & Deep Royal Emerald)
+val LightCanvas = Color(0xFFF7F3EA)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceElevated = Color(0xFFF0EADF)
+val LightSurfaceHighest = Color(0xFFE6DEC9)
+val LightOnSurface = Color(0xFF132220)
+val LightOnSurfaceVariant = Color(0xFF485E5A)
+val LightEmeraldPrimary = Color(0xFF0E6B63)
+val LightOnEmerald = Color(0xFFFFFFFF)
+val LightEmeraldContainer = Color(0xFFD0F0EB)
+val LightOnEmeraldContainer = Color(0xFF053631)
+val LightGoldSecondary = Color(0xFFB07D2B)
+val LightOnGold = Color(0xFFFFFFFF)
+val LightGoldContainer = Color(0xFFF8E7C4)
+val LightOnGoldContainer = Color(0xFF3B2604)
+val LightOutline = Color(0xFFCBD4CE)
+val LightError = Color(0xFFBA1A1A)
+
+// Brand Accent Tokens
+val BrandDeepEmerald = Color(0xFF0E2D27)
+val BrandGoldAccent = Color(0xFFE0B454)

@@ -1,0 +1,2215 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>لوحة تحكم المدير — مجلة الكامل</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230E2D27'/%3E%3Cpath d='M12 44V22c6 0 13 2 20 7 7-5 14-7 20-7v22c-6 0-13 2-20 7-7-5-14-7-20-7z' fill='none' stroke='%23E0B454' stroke-width='3.2' stroke-linejoin='round'/%3E%3Cpath d='M32 29v22' stroke='%23E0B454' stroke-width='2.6'/%3E%3Cpath d='M38 14a11 11 0 1 0 0 20 8.5 8.5 0 1 1 0-20z' fill='%23E0B454'/%3E%3C/svg%3E" />
+  <style>
+    /* ========================================================================
+       لوحة تحكم مدير مجلة الكامل — Dark & Light Editorial Admin System
+       ======================================================================== */
+    :root {
+      --font-sans: "Cairo", "Tajawal", "Segoe UI", "Tahoma", system-ui, -apple-system, sans-serif;
+      --radius-sm: 10px;
+      --radius-md: 16px;
+      --radius-lg: 22px;
+      --radius-pill: 999px;
+      --transition-fast: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html[data-theme="dark"] {
+      --bg-canvas: #090E11;
+      --bg-surface: #111A20;
+      --bg-surface-elevated: #17242C;
+      --bg-header: rgba(9, 14, 17, 0.92);
+      --bg-input: #0F181E;
+      --border-subtle: rgba(224, 180, 84, 0.16);
+      --border-strong: rgba(224, 180, 84, 0.42);
+      --text-primary: #F5F1E8;
+      --text-secondary: #A9B8B4;
+      --text-muted: #768884;
+      --accent-gold: #E0B454;
+      --accent-gold-soft: rgba(224, 180, 84, 0.16);
+      --accent-emerald: #18A999;
+      --accent-emerald-soft: rgba(24, 169, 153, 0.16);
+      --accent-danger: #EF4444;
+      --accent-danger-soft: rgba(239, 68, 68, 0.15);
+      --accent-on-gold: #0C1714;
+      --shadow-card: 0 12px 30px rgba(0, 0, 0, 0.40);
+    }
+
+    html[data-theme="light"] {
+      --bg-canvas: #F6F2E9;
+      --bg-surface: #FFFFFF;
+      --bg-surface-elevated: #F1ECE0;
+      --bg-header: rgba(246, 242, 233, 0.94);
+      --bg-input: #FFFFFF;
+      --border-subtle: rgba(14, 77, 68, 0.14);
+      --border-strong: rgba(14, 77, 68, 0.35);
+      --text-primary: #132220;
+      --text-secondary: #485E5A;
+      --text-muted: #6C807C;
+      --accent-gold: #B07D2B;
+      --accent-gold-soft: rgba(176, 125, 43, 0.14);
+      --accent-emerald: #0E6B63;
+      --accent-emerald-soft: rgba(14, 107, 99, 0.12);
+      --accent-danger: #DC2626;
+      --accent-danger-soft: rgba(220, 38, 38, 0.12);
+      --accent-on-gold: #FFFFFF;
+      --shadow-card: 0 8px 24px rgba(19, 34, 32, 0.08);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-sans);
+      background-color: var(--bg-canvas);
+      background-image:
+        radial-gradient(circle at 88% 0%, rgba(24, 169, 153, 0.14), transparent 44%),
+        radial-gradient(circle at 10% 10%, rgba(224, 180, 84, 0.11), transparent 40%);
+      background-attachment: fixed;
+      color: var(--text-primary);
+      min-height: 100vh;
+      line-height: 1.6;
+    }
+
+    button, input, select, textarea, a { font-family: inherit; }
+
+    .hidden { display: none !important; }
+
+    /* ========================================================================
+       Auth Screen (First-Run Setup & Admin Login)
+       ======================================================================== */
+    .auth-shell {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .auth-card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 32px 28px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .auth-brand {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+    }
+
+    .brand-emblem {
+      width: 58px;
+      height: 58px;
+      border-radius: 16px;
+      background: #0E2D27;
+      border: 1.5px solid rgba(224, 180, 84, 0.52);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+    }
+
+    .auth-brand h1 {
+      font-size: 1.45rem;
+      font-weight: 800;
+    }
+
+    .auth-brand p {
+      font-size: 0.9rem;
+      color: var(--text-secondary);
+    }
+
+    .auth-alert {
+      padding: 11px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 0.88rem;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+
+    .auth-alert.info {
+      background: var(--accent-emerald-soft);
+      border-color: rgba(24, 169, 153, 0.35);
+      color: var(--text-primary);
+    }
+
+    .auth-alert.error {
+      background: var(--accent-danger-soft);
+      border-color: rgba(239, 68, 68, 0.42);
+      color: var(--accent-danger);
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field label {
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: var(--text-secondary);
+    }
+
+    .field input[type="text"],
+    .field input[type="password"],
+    .field input[type="number"],
+    .field input[type="search"],
+    .field select,
+    .field textarea {
+      width: 100%;
+      border-radius: var(--radius-sm);
+      border: 1.5px solid var(--border-subtle);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      padding: 11px 13px;
+      font-size: 0.94rem;
+      outline: none;
+      transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+    }
+
+    .field input:focus,
+    .field select:focus,
+    .field textarea:focus {
+      border-color: var(--accent-gold);
+      box-shadow: 0 0 0 3px var(--accent-gold-soft);
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 0.9rem;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .checkbox-row input {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--accent-emerald);
+      cursor: pointer;
+    }
+
+    /* ========================================================================
+       Buttons
+       ======================================================================== */
+    .btn {
+      min-height: 44px;
+      padding: 0 18px;
+      border-radius: 12px;
+      border: 1.5px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform var(--transition-fast), filter var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      border-color: var(--accent-gold);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent-gold), #C89331);
+      color: var(--accent-on-gold);
+      border-color: transparent;
+    }
+
+    .btn-emerald {
+      background: linear-gradient(135deg, var(--accent-emerald), #0A5F57);
+      color: #FFFFFF;
+      border-color: transparent;
+    }
+
+    .btn-danger {
+      background: var(--accent-danger-soft);
+      color: var(--accent-danger);
+      border-color: rgba(239, 68, 68, 0.35);
+    }
+
+    .btn-danger-solid {
+      background: var(--accent-danger);
+      color: #FFFFFF;
+      border-color: transparent;
+    }
+
+    .btn-sm {
+      min-height: 36px;
+      padding: 0 12px;
+      font-size: 0.83rem;
+      border-radius: 9px;
+    }
+
+    /* ========================================================================
+       Admin Topbar & Layout
+       ======================================================================== */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 80;
+      background: var(--bg-header);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 13px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .topbar-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .topbar-brand .brand-emblem {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+    }
+
+    .topbar-title {
+      font-size: 1.2rem;
+      font-weight: 800;
+      line-height: 1.25;
+    }
+
+    .topbar-sub {
+      font-size: 0.78rem;
+      color: var(--accent-gold);
+      font-weight: 700;
+    }
+
+    .topbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .admin-main {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 24px 20px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    /* ========================================================================
+       KPI Stats Cards & Category Distribution
+       ======================================================================== */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+    }
+
+    .stat-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .stat-label {
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--text-secondary);
+    }
+
+    .stat-value {
+      font-size: 1.9rem;
+      font-weight: 900;
+      color: var(--text-primary);
+      line-height: 1.2;
+    }
+
+    .stat-value.gold { color: var(--accent-gold); }
+    .stat-value.emerald { color: var(--accent-emerald); }
+
+    .stat-meta {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .panel-title {
+      font-size: 1.15rem;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .panel-title::before {
+      content: "";
+      width: 5px;
+      height: 22px;
+      border-radius: 99px;
+      background: var(--accent-gold);
+    }
+
+    .dist-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+    }
+
+    .dist-item {
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .dist-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.88rem;
+      font-weight: 700;
+    }
+
+    .dist-bar-bg {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(127, 127, 127, 0.2);
+      overflow: hidden;
+    }
+
+    .dist-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent-emerald), var(--accent-gold));
+      transition: width 320ms ease;
+    }
+
+    /* ========================================================================
+       Workspace Grid: Editor Form + Management List
+       ======================================================================== */
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: minmax(340px, 470px) minmax(0, 1fr);
+      gap: 22px;
+      align-items: start;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 13px;
+    }
+
+    .full-span { grid-column: 1 / -1; }
+
+    .path-verify-row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .path-verify-row input {
+      direction: ltr;
+      text-align: left;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.86rem;
+    }
+
+    .verify-badge {
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      font-size: 0.84rem;
+      font-weight: 700;
+      margin-top: 6px;
+      border: 1px solid transparent;
+    }
+
+    .verify-badge.ok {
+      background: var(--accent-emerald-soft);
+      border-color: rgba(24, 169, 153, 0.35);
+      color: var(--accent-emerald);
+    }
+
+    .verify-badge.err {
+      background: var(--accent-danger-soft);
+      border-color: rgba(239, 68, 68, 0.38);
+      color: var(--accent-danger);
+    }
+
+    /* Poster Upload & Default Preview */
+    .poster-picker-box {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      gap: 14px;
+      align-items: center;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .poster-preview-thumb {
+      width: 96px;
+      height: 126px;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #0D2B27;
+      border: 1px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 8px;
+      color: #E0B454;
+      font-size: 0.74rem;
+      font-weight: 800;
+    }
+
+    .poster-preview-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .poster-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .poster-controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Management Table & Filters */
+    .filter-toolbar {
+      display: grid;
+      grid-template-columns: minmax(180px, 1fr) auto auto;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .filter-toolbar input,
+    .filter-toolbar select {
+      height: 42px;
+      border-radius: var(--radius-sm);
+      border: 1.5px solid var(--border-subtle);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      padding: 0 12px;
+      font-size: 0.9rem;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 680px;
+    }
+
+    thead th {
+      text-align: right;
+      padding: 13px 14px;
+      font-size: 0.84rem;
+      font-weight: 800;
+      color: var(--text-secondary);
+      background: var(--bg-surface-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    tbody td {
+      padding: 12px 14px;
+      font-size: 0.9rem;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: middle;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: rgba(224, 180, 84, 0.05);
+    }
+
+    .item-cell {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .mini-thumb {
+      width: 42px;
+      height: 56px;
+      border-radius: 8px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: linear-gradient(150deg, #0D2B27, #102026);
+      border: 1px solid var(--border-subtle);
+      display: grid;
+      place-items: center;
+      font-size: 1.1rem;
+    }
+
+    .mini-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .item-title-text {
+      font-weight: 800;
+      color: var(--text-primary);
+      line-height: 1.35;
+    }
+
+    .item-path-text {
+      direction: ltr;
+      text-align: right;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      max-width: 240px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: var(--radius-pill);
+      font-size: 0.76rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .pill-cat {
+      background: var(--accent-gold-soft);
+      color: var(--accent-gold);
+    }
+
+    .pill-ok {
+      background: var(--accent-emerald-soft);
+      color: var(--accent-emerald);
+    }
+
+    .pill-warn {
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--text-secondary);
+    }
+
+    .row-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Delete Confirm Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: rgba(4, 9, 11, 0.78);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .modal-box {
+      width: 100%;
+      max-width: 440px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 24px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .modal-box h3 {
+      font-size: 1.18rem;
+      font-weight: 800;
+      color: var(--accent-danger);
+    }
+
+    .modal-box p {
+      font-size: 0.94rem;
+      color: var(--text-secondary);
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      z-index: 300;
+      background: #0E2D27;
+      color: #F5F1E8;
+      border: 1px solid rgba(224, 180, 84, 0.55);
+      padding: 11px 20px;
+      border-radius: var(--radius-pill);
+      font-weight: 700;
+      font-size: 0.9rem;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 200ms ease, transform 200ms ease;
+    }
+
+    .toast.visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* ========================================================================
+       Auto-Scan Panel Styles
+       ======================================================================== */
+    .autoscan-controls {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.85fr);
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .autoscan-box {
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .autoscan-box-title {
+      font-size: 0.92rem;
+      font-weight: 800;
+      color: var(--text-primary);
+    }
+
+    .autoscan-form-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(170px, 0.9fr);
+      gap: 10px;
+    }
+
+    .autoscan-form-row input,
+    .autoscan-form-row select,
+    .schedule-row select {
+      height: 42px;
+      border-radius: var(--radius-sm);
+      border: 1.5px solid var(--border-subtle);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      padding: 0 12px;
+      font-size: 0.88rem;
+    }
+
+    .autoscan-form-row input {
+      direction: ltr;
+      text-align: left;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    .schedule-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .scan-folders-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .scan-folder-card {
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 13px 15px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .scan-folder-info {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .scan-folder-path {
+      direction: ltr;
+      text-align: right;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      word-break: break-all;
+    }
+
+    .scan-folder-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .scan-result-banner {
+      margin-bottom: 14px;
+      padding: 12px 15px;
+      border-radius: var(--radius-md);
+      border: 1px solid rgba(24, 169, 153, 0.4);
+      background: var(--accent-emerald-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.88rem;
+    }
+
+    .scan-result-banner.warn {
+      border-color: rgba(239, 68, 68, 0.4);
+      background: var(--accent-danger-soft);
+    }
+
+    .ext-chip-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .ext-chip {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.73rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      direction: ltr;
+    }
+
+    @media (max-width: 1080px) {
+      .workspace-grid,
+      .autoscan-controls {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 680px) {
+      .form-grid,
+      .filter-toolbar,
+      .autoscan-form-row {
+        grid-template-columns: 1fr;
+      }
+      .path-verify-row {
+        flex-direction: column;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- ======================================================================
+       1. Protected Admin Login / First-Run Password Setup View
+       ====================================================================== -->
+  <section class="auth-shell" id="authShell">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-emblem" aria-hidden="true">
+          <svg width="34" height="34" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M10 46V21C17 21 24.5 23.5 32 29.5C39.5 23.5 47 21 54 21V46C47 46 39.5 48.5 32 54.5C24.5 48.5 17 46 10 46Z" stroke="#E0B454" stroke-width="3.6" stroke-linejoin="round"/>
+            <path d="M32 29.5V54.5" stroke="#E0B454" stroke-width="2.8"/>
+            <path d="M39 10C32.4 10 27 15.2 27 21.7C27 28.2 32.4 33.4 39 33.4C35.2 31.3 33.2 27.1 33.2 21.7C33.2 16.3 35.2 12.1 39 10Z" fill="#E0B454"/>
+          </svg>
+        </div>
+        <h1 id="authHeading">دخول مدير مجلة الكامل</h1>
+        <p id="authSubtitle">أدخل كلمة مرور المدير للوصول إلى إدارة المكتبة وربط ملفات Windows</p>
+      </div>
+
+      <div class="auth-alert info hidden" id="authInfoBox"></div>
+      <div class="auth-alert error hidden" id="authErrorBox"></div>
+
+      <form id="authForm">
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <div class="field">
+            <label for="adminPasswordInput" id="passwordFieldLabel">كلمة مرور المدير</label>
+            <input
+              id="adminPasswordInput"
+              type="password"
+              required
+              minlength="4"
+              autocomplete="current-password"
+              placeholder="أدخل كلمة المرور..."
+            />
+          </div>
+
+          <div class="field hidden" id="confirmPasswordWrap">
+            <label for="adminPasswordConfirm">تأكيد كلمة المرور الجديدة</label>
+            <input
+              id="adminPasswordConfirm"
+              type="password"
+              autocomplete="new-password"
+              placeholder="أعد كتابة كلمة المرور..."
+            />
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="rememberSessionCheckbox" checked />
+            <span>حفظ الجلسة محلياً في المتصفح (لمدة 7 أيام)</span>
+          </label>
+
+          <button type="submit" class="btn btn-primary" id="authSubmitBtn">تسجيل الدخول</button>
+          <a href="/" class="btn">العودة إلى بوابة مجلة الكامل</a>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       2. Admin Dashboard Shell (Visible After Server-Verified Login)
+       ====================================================================== -->
+  <div id="dashboardShell" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-brand">
+          <div class="brand-emblem" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M10 46V21C17 21 24.5 23.5 32 29.5C39.5 23.5 47 21 54 21V46C47 46 39.5 48.5 32 54.5C24.5 48.5 17 46 10 46Z" stroke="#E0B454" stroke-width="3.6" stroke-linejoin="round"/>
+              <path d="M32 29.5V54.5" stroke="#E0B454" stroke-width="2.8"/>
+              <path d="M39 10C32.4 10 27 15.2 27 21.7C27 28.2 32.4 33.4 39 33.4C35.2 31.3 33.2 27.1 33.2 21.7C33.2 16.3 35.2 12.1 39 10Z" fill="#E0B454"/>
+            </svg>
+          </div>
+          <div>
+            <div class="topbar-title">لوحة تحكم مدير مجلة الكامل</div>
+            <div class="topbar-sub" id="adminLanBadge">إدارة المحتوى وربط أقراص Windows</div>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <a href="/" class="btn btn-sm">عرض الموقع</a>
+          <button type="button" class="btn btn-sm" id="themeToggleBtn">☀️ الوضع النهاري</button>
+          <button type="button" class="btn btn-danger btn-sm" id="logoutBtn">تسجيل الخروج</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="admin-main">
+      <!-- Quick KPI Statistics Cards -->
+      <section class="stats-grid" aria-label="إحصائيات مجلة الكامل">
+        <div class="stat-card">
+          <span class="stat-label">إجمالي المواد المنشورة</span>
+          <span class="stat-value gold" id="statTotalItems">0</span>
+          <span class="stat-meta">في جميع أقسام مجلة الكامل</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">إجمالي المشاهدات والتحميلات</span>
+          <span class="stat-value emerald" id="statTotalViews">0</span>
+          <span class="stat-meta">تحديث تلقائي مباشر من SQLite</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">ملفات مرتبطة مباشرة على القرص</span>
+          <span class="stat-value" id="statLinkedFiles">0</span>
+          <span class="stat-meta">بث وتحميل مباشر دون نسخ مكرر</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">عدد الأقسام النشطة</span>
+          <span class="stat-value" id="statActiveCategories">6</span>
+          <span class="stat-meta">أفلام، مسلسلات، رياضة، برامج، صوتيات، مقالات</span>
+        </div>
+      </section>
+
+      <!-- Category Distribution Breakdown -->
+      <section class="panel" aria-label="توزيع الأقسام">
+        <div class="panel-header">
+          <h2 class="panel-title">توزيع المواد والمشاهدات حسب الأقسام</h2>
+        </div>
+        <div class="dist-grid" id="categoryDistGrid"></div>
+      </section>
+
+      <!-- Auto-Scan Folder Automation Panel -->
+      <section class="panel" aria-label="الفحص التلقائي للمجلدات">
+        <div class="panel-header">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
+            <h2 class="panel-title">الفحص التلقائي للمجلدات (Auto-Scan)</h2>
+            <span class="pill pill-warn" id="autoScanStatusPill">فحص يدوي</span>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <button type="button" class="btn btn-emerald btn-sm" id="scanNowBtn">🔍 فحص الآن</button>
+          </div>
+        </div>
+
+        <div class="scan-result-banner hidden" id="scanResultBanner"></div>
+
+        <div class="autoscan-controls">
+          <!-- Add Watched Folder Form -->
+          <form class="autoscan-box" id="addScanFolderForm">
+            <div class="autoscan-box-title">إضافة مجلد على قرص السيرفر للفحص التلقائي</div>
+            <div class="autoscan-form-row">
+              <input
+                type="text"
+                id="scanFolderPathInput"
+                required
+                placeholder="مثال: D:\Magazine\Movies أو D:\Magazine\Software"
+              />
+              <select id="scanFolderCategorySelect" aria-label="تصنيف ملفات المجلد">
+                <option value="auto">تصنيف تلقائي حسب اسم المجلد</option>
+                <option value="أفلام">أفلام</option>
+                <option value="مسلسلات">مسلسلات</option>
+                <option value="رياضة ومباريات">رياضة ومباريات</option>
+                <option value="برامج وألعاب">برامج وألعاب</option>
+                <option value="صوتيات وإسلاميات">صوتيات وإسلاميات</option>
+                <option value="مقالات وتقارير">مقالات وتقارير</option>
+              </select>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+              <label class="checkbox-row">
+                <input type="checkbox" id="scanFolderRecursive" checked />
+                <span>فحص المجلدات الفرعية داخله تلقائياً</span>
+              </label>
+              <div style="display:flex; flex-wrap:wrap; gap:8px;">
+                <button type="button" class="btn btn-sm" id="useDefaultMediaDirBtn">استخدام مجلد media</button>
+                <button type="submit" class="btn btn-primary btn-sm" id="addScanFolderBtn">إضافة المجلد</button>
+              </div>
+            </div>
+          </form>
+
+          <!-- Optional Periodic Auto-Scan Scheduler -->
+          <div class="autoscan-box">
+            <div class="autoscan-box-title">الفحص الدوري التلقائي (اختياري)</div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="autoScanEnabledCheckbox" />
+              <span>تشغيل الفحص التلقائي دورياً في الخلفية</span>
+            </label>
+            <div class="schedule-row">
+              <select id="autoScanIntervalSelect" aria-label="فترة الفحص الدوري">
+                <option value="5">كل 5 دقائق</option>
+                <option value="15">كل 15 دقيقة</option>
+                <option value="30" selected>كل 30 دقيقة</option>
+                <option value="60">كل ساعة (60 دقيقة)</option>
+                <option value="180">كل 3 ساعات</option>
+                <option value="360">كل 6 ساعات</option>
+              </select>
+              <button type="button" class="btn btn-sm btn-primary" id="saveScanSettingsBtn">حفظ الجدولة</button>
+            </div>
+            <span class="stat-meta" id="lastScanTimeMeta">يضيف الملفات الجديدة فقط دون تكرار، ويولّد عنواناً نظيفاً تلقائياً من اسم الملف.</span>
+          </div>
+        </div>
+
+        <div class="scan-folders-list" id="scanFoldersList"></div>
+
+        <div class="ext-chip-strip" id="supportedExtStrip" aria-label="الصيغ المدعومة"></div>
+      </section>
+
+      <!-- Main Workspace: Add/Edit Content Form + Full Management Table -->
+      <section class="workspace-grid">
+        <!-- Left Column: Add / Edit Content Form -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title" id="editorPanelTitle">إضافة محتوى جديد</h2>
+            <button type="button" class="btn btn-sm hidden" id="cancelEditBtn">إلغاء التعديل</button>
+          </div>
+
+          <form id="contentForm">
+            <input type="hidden" id="editingItemId" value="" />
+            <input type="hidden" id="uploadedPosterPath" value="" />
+
+            <div class="form-grid">
+              <div class="field full-span">
+                <label for="fTitle">عنوان المادة *</label>
+                <input id="fTitle" type="text" required minlength="2" maxlength="180" placeholder="أدخل عنوان الفيلم، المسلسل، المباراة، البرنامج أو المقال..." />
+              </div>
+
+              <div class="field">
+                <label for="fCategory">القسم *</label>
+                <select id="fCategory" required>
+                  <option value="أفلام">أفلام</option>
+                  <option value="مسلسلات">مسلسلات</option>
+                  <option value="رياضة ومباريات">رياضة ومباريات</option>
+                  <option value="برامج وألعاب">برامج وألعاب</option>
+                  <option value="صوتيات وإسلاميات">صوتيات وإسلاميات</option>
+                  <option value="مقالات وتقارير">مقالات وتقارير</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="fMediaType">نوع التشغيل / المحتوى *</label>
+                <select id="fMediaType" required>
+                  <option value="video">فيديو (مشغل مدمج + VLC / MX Player)</option>
+                  <option value="audio">صوت (مشغل صوتي + VLC)</option>
+                  <option value="software">برنامج / لعبة / تطبيق (تحميل مباشر)</option>
+                  <option value="archive">ملف مضغوط / حزمة (تحميل مباشر)</option>
+                  <option value="article">مقال / تقرير (قراءة فقط)</option>
+                </select>
+              </div>
+
+              <!-- Direct Windows Full Disk Path Linking + Verification -->
+              <div class="field full-span">
+                <label for="fMediaPath">المسار الكامل للملف على أقراص Windows (دون نسخ الملف)</label>
+                <div class="path-verify-row">
+                  <input
+                    id="fMediaPath"
+                    type="text"
+                    list="localMediaFilesList"
+                    placeholder="مثال: D:\Magazine\Movies\film.mp4 أو اسم ملف داخل media"
+                  />
+                  <button type="button" class="btn btn-emerald" id="verifyPathBtn">فحص القرص</button>
+                </div>
+                <datalist id="localMediaFilesList"></datalist>
+                <div class="verify-badge hidden" id="pathVerifyStatus"></div>
+              </div>
+
+              <!-- Poster Upload or Category Default Poster -->
+              <div class="field full-span">
+                <label>صورة الغلاف (Poster) أو غلاف افتراضي حسب القسم</label>
+                <div class="poster-picker-box">
+                  <div class="poster-preview-thumb" id="posterPreviewBox"></div>
+                  <div class="poster-controls">
+                    <div class="poster-controls-row">
+                      <label for="posterFileInput" class="btn btn-sm btn-primary" style="cursor:pointer;">
+                        رفع صورة غلاف
+                      </label>
+                      <input id="posterFileInput" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+                      <button type="button" class="btn btn-sm" id="useDefaultPosterBtn">غلاف افتراضي للقسم</button>
+                    </div>
+                    <span class="stat-meta" id="posterStatusHint">يُستخدم الغلاف الافتراضي الأنيق للقسم تلقائياً عند عدم رفع صورة (JPG/PNG/WEBP حتى 5MB).</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="fDuration">المدة أو الحجم (اختياري)</label>
+                <input id="fDuration" type="text" placeholder="مثال: 01:50:00 أو 450 MB" />
+              </div>
+
+              <div class="field">
+                <label for="fYear">سنة الإصدار</label>
+                <input id="fYear" type="number" min="1900" max="2100" value="2026" />
+              </div>
+
+              <div class="field full-span">
+                <label for="fDescription">الوصف أو نص المقال</label>
+                <textarea id="fDescription" rows="4" placeholder="اكتب وصفاً واضحاً للمحتوى أو تفاصيل التثبيت..."></textarea>
+              </div>
+
+              <div class="field full-span">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="fFeatured" />
+                  <span>تمييز هذه المادة في الواجهة</span>
+                </label>
+              </div>
+
+              <div class="field full-span" style="display:flex; flex-direction:row; gap:10px; margin-top:4px;">
+                <button type="submit" class="btn btn-primary" style="flex:1;" id="saveItemBtn">حفظ ونشر في مجلة الكامل</button>
+                <button type="button" class="btn" id="resetFormBtn">تفريغ الحقول</button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <!-- Right Column: Management List with Search, Filters & Actions -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">إدارة جميع محتويات مجلة الكامل</h2>
+            <span class="stat-meta" id="tableCountMeta">0 عنصر</span>
+          </div>
+
+          <div class="filter-toolbar">
+            <input type="search" id="adminSearchInput" placeholder="بحث فوري بالعنوان، القسم، أو مسار الملف..." />
+            <select id="adminCategoryFilter" aria-label="تصفية حسب القسم">
+              <option value="الكل">جميع الأقسام</option>
+              <option value="أفلام">أفلام</option>
+              <option value="مسلسلات">مسلسلات</option>
+              <option value="رياضة ومباريات">رياضة ومباريات</option>
+              <option value="برامج وألعاب">برامج وألعاب</option>
+              <option value="صوتيات وإسلاميات">صوتيات وإسلاميات</option>
+              <option value="مقالات وتقارير">مقالات وتقارير</option>
+            </select>
+            <select id="adminTypeFilter" aria-label="تصفية حسب النوع">
+              <option value="all">جميع الأنواع</option>
+              <option value="video">فيديو</option>
+              <option value="audio">صوتيات</option>
+              <option value="software">برامج وألعاب</option>
+              <option value="archive">ملفات مضغوطة</option>
+              <option value="article">مقالات</option>
+            </select>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>المادة والمسار</th>
+                  <th>القسم</th>
+                  <th>حالة الملف</th>
+                  <th>المشاهدات</th>
+                  <th>الإجراءات</th>
+                </tr>
+              </thead>
+              <tbody id="itemsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Delete Confirmation Modal -->
+  <div class="modal-backdrop" id="deleteModal" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+    <div class="modal-box">
+      <h3 id="deleteModalTitle">تأكيد حذف المحتوى</h3>
+      <p id="deleteModalText">هل أنت متأكد من حذف هذا العنصر من قاعدة بيانات مجلة الكامل؟ لن يتم حذف الملف الأصلي من قرص Windows.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-sm" id="cancelDeleteBtn">إلغاء</button>
+        <button type="button" class="btn btn-danger-solid btn-sm" id="confirmDeleteBtn">تأكيد الحذف</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const CATEGORY_META = {
+        'أفلام': { icon: '🎬', accent: '#E0B454' },
+        'مسلسلات': { icon: '📺', accent: '#18A999' },
+        'رياضة ومباريات': { icon: '⚽', accent: '#22C55E' },
+        'برامج وألعاب': { icon: '📦', accent: '#38BDF8' },
+        'صوتيات وإسلاميات': { icon: '🎧', accent: '#A78BFA' },
+        'مقالات وتقارير': { icon: '📰', accent: '#F59E0B' }
+      };
+
+      const state = {
+        needsSetup: false,
+        items: [],
+        pendingDeleteItem: null,
+        search: '',
+        category: 'الكل',
+        mediaType: 'all'
+      };
+
+      const el = {
+        html: document.documentElement,
+        authShell: document.getElementById('authShell'),
+        dashboardShell: document.getElementById('dashboardShell'),
+        authHeading: document.getElementById('authHeading'),
+        authSubtitle: document.getElementById('authSubtitle'),
+        authInfoBox: document.getElementById('authInfoBox'),
+        authErrorBox: document.getElementById('authErrorBox'),
+        authForm: document.getElementById('authForm'),
+        passwordFieldLabel: document.getElementById('passwordFieldLabel'),
+        adminPasswordInput: document.getElementById('adminPasswordInput'),
+        confirmPasswordWrap: document.getElementById('confirmPasswordWrap'),
+        adminPasswordConfirm: document.getElementById('adminPasswordConfirm'),
+        rememberSessionCheckbox: document.getElementById('rememberSessionCheckbox'),
+        authSubmitBtn: document.getElementById('authSubmitBtn'),
+        themeToggleBtn: document.getElementById('themeToggleBtn'),
+        logoutBtn: document.getElementById('logoutBtn'),
+        adminLanBadge: document.getElementById('adminLanBadge'),
+        statTotalItems: document.getElementById('statTotalItems'),
+        statTotalViews: document.getElementById('statTotalViews'),
+        statLinkedFiles: document.getElementById('statLinkedFiles'),
+        categoryDistGrid: document.getElementById('categoryDistGrid'),
+        editorPanelTitle: document.getElementById('editorPanelTitle'),
+        cancelEditBtn: document.getElementById('cancelEditBtn'),
+        contentForm: document.getElementById('contentForm'),
+        editingItemId: document.getElementById('editingItemId'),
+        uploadedPosterPath: document.getElementById('uploadedPosterPath'),
+        fTitle: document.getElementById('fTitle'),
+        fCategory: document.getElementById('fCategory'),
+        fMediaType: document.getElementById('fMediaType'),
+        fMediaPath: document.getElementById('fMediaPath'),
+        localMediaFilesList: document.getElementById('localMediaFilesList'),
+        verifyPathBtn: document.getElementById('verifyPathBtn'),
+        pathVerifyStatus: document.getElementById('pathVerifyStatus'),
+        posterPreviewBox: document.getElementById('posterPreviewBox'),
+        posterFileInput: document.getElementById('posterFileInput'),
+        useDefaultPosterBtn: document.getElementById('useDefaultPosterBtn'),
+        posterStatusHint: document.getElementById('posterStatusHint'),
+        fDuration: document.getElementById('fDuration'),
+        fYear: document.getElementById('fYear'),
+        fDescription: document.getElementById('fDescription'),
+        fFeatured: document.getElementById('fFeatured'),
+        saveItemBtn: document.getElementById('saveItemBtn'),
+        resetFormBtn: document.getElementById('resetFormBtn'),
+        adminSearchInput: document.getElementById('adminSearchInput'),
+        adminCategoryFilter: document.getElementById('adminCategoryFilter'),
+        adminTypeFilter: document.getElementById('adminTypeFilter'),
+        tableCountMeta: document.getElementById('tableCountMeta'),
+        itemsTableBody: document.getElementById('itemsTableBody'),
+        deleteModal: document.getElementById('deleteModal'),
+        deleteModalText: document.getElementById('deleteModalText'),
+        cancelDeleteBtn: document.getElementById('cancelDeleteBtn'),
+        confirmDeleteBtn: document.getElementById('confirmDeleteBtn'),
+        toast: document.getElementById('toast'),
+        autoScanStatusPill: document.getElementById('autoScanStatusPill'),
+        scanNowBtn: document.getElementById('scanNowBtn'),
+        scanResultBanner: document.getElementById('scanResultBanner'),
+        addScanFolderForm: document.getElementById('addScanFolderForm'),
+        scanFolderPathInput: document.getElementById('scanFolderPathInput'),
+        scanFolderCategorySelect: document.getElementById('scanFolderCategorySelect'),
+        scanFolderRecursive: document.getElementById('scanFolderRecursive'),
+        useDefaultMediaDirBtn: document.getElementById('useDefaultMediaDirBtn'),
+        addScanFolderBtn: document.getElementById('addScanFolderBtn'),
+        autoScanEnabledCheckbox: document.getElementById('autoScanEnabledCheckbox'),
+        autoScanIntervalSelect: document.getElementById('autoScanIntervalSelect'),
+        saveScanSettingsBtn: document.getElementById('saveScanSettingsBtn'),
+        lastScanTimeMeta: document.getElementById('lastScanTimeMeta'),
+        scanFoldersList: document.getElementById('scanFoldersList'),
+        supportedExtStrip: document.getElementById('supportedExtStrip')
+      };
+
+      // ======================================================================
+      // Helpers: Toast, Theme, Safe API Fetch (with CSRF Custom Header)
+      // ======================================================================
+      let toastTimer = null;
+      function showToast(msg) {
+        el.toast.textContent = msg;
+        el.toast.classList.add('visible');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.toast.classList.remove('visible'), 3000);
+      }
+
+      function applyTheme(theme) {
+        const safe = theme === 'light' ? 'light' : 'dark';
+        el.html.setAttribute('data-theme', safe);
+        localStorage.setItem('majalat_alkamel_theme', safe);
+        el.themeToggleBtn.textContent = safe === 'dark' ? '☀️ الوضع النهاري' : '🌙 الوضع الداكن';
+      }
+
+      applyTheme(localStorage.getItem('majalat_alkamel_theme') || 'dark');
+      el.themeToggleBtn.addEventListener('click', () => {
+        applyTheme(el.html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+      });
+
+      async function adminFetch(url, options = {}) {
+        const headers = Object.assign(
+          { 'X-Requested-With': 'MajalatAlKamelAdmin' },
+          options.headers || {}
+        );
+        if (options.body && !headers['Content-Type']) {
+          headers['Content-Type'] = 'application/json';
+        }
+        const resp = await fetch(url, { ...options, headers, credentials: 'same-origin' });
+        if (resp.status === 401 && !url.includes('/api/admin/auth/')) {
+          showAuthScreen(false, 'انتهت جلسة المدير. يرجى تسجيل الدخول مجدداً.');
+        }
+        return resp;
+      }
+
+      function formatNum(n) {
+        return Number(n || 0).toLocaleString('ar-EG');
+      }
+
+      // ======================================================================
+      // 1. Authentication Flow (First-Run Setup & Login)
+      // ======================================================================
+      function showAuthScreen(needsSetup, errorMsg = '') {
+        state.needsSetup = needsSetup;
+        el.authShell.classList.remove('hidden');
+        el.dashboardShell.classList.add('hidden');
+        el.authErrorBox.classList.toggle('hidden', !errorMsg);
+        el.authErrorBox.textContent = errorMsg;
+
+        if (needsSetup) {
+          el.authHeading.textContent = 'إعداد كلمة مرور المدير لأول مرة';
+          el.authSubtitle.textContent = 'لم يتم تعيين كلمة مرور بعد. اختر كلمة مرور قوية لحماية لوحة تحكم مجلة الكامل.';
+          el.authInfoBox.textContent = 'تُحفظ كلمة المرور مشفّرة داخل قاعدة البيانات المحلية ويمكن تجاوزها عبر ADMIN_PASSWORD في ملف .env.';
+          el.authInfoBox.classList.remove('hidden');
+          el.passwordFieldLabel.textContent = 'كلمة المرور الجديدة (6 أحرف فأكثر)';
+          el.confirmPasswordWrap.classList.remove('hidden');
+          el.adminPasswordConfirm.required = true;
+          el.authSubmitBtn.textContent = 'حفظ كلمة المرور والدخول';
+        } else {
+          el.authHeading.textContent = 'دخول مدير مجلة الكامل';
+          el.authSubtitle.textContent = 'أدخل كلمة مرور المدير للوصول إلى إدارة المكتبة وربط ملفات Windows';
+          el.authInfoBox.classList.add('hidden');
+          el.passwordFieldLabel.textContent = 'كلمة مرور المدير';
+          el.confirmPasswordWrap.classList.add('hidden');
+          el.adminPasswordConfirm.required = false;
+          el.authSubmitBtn.textContent = 'تسجيل الدخول';
+        }
+      }
+
+      function showDashboardScreen() {
+        el.authShell.classList.add('hidden');
+        el.dashboardShell.classList.remove('hidden');
+        renderPosterPreview();
+        loadDashboardAndItems();
+      }
+
+      async function checkAuthStatus() {
+        try {
+          const resp = await adminFetch('/api/admin/auth/status');
+          const data = await resp.json();
+          if (data.authenticated) {
+            showDashboardScreen();
+          } else {
+            showAuthScreen(Boolean(data.needsSetup));
+          }
+        } catch {
+          showAuthScreen(false, 'تعذر الاتصال بخادم مجلة الكامل.');
+        }
+      }
+
+      el.authForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        el.authErrorBox.classList.add('hidden');
+        const password = el.adminPasswordInput.value;
+        const remember = el.rememberSessionCheckbox.checked;
+
+        if (state.needsSetup) {
+          if (password.trim().length < 6) {
+            el.authErrorBox.textContent = 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.';
+            el.authErrorBox.classList.remove('hidden');
+            return;
+          }
+          if (password !== el.adminPasswordConfirm.value) {
+            el.authErrorBox.textContent = 'كلمتا المرور غير متطابقتين.';
+            el.authErrorBox.classList.remove('hidden');
+            return;
+          }
+        }
+
+        const endpoint = state.needsSetup ? '/api/admin/auth/setup' : '/api/admin/auth/login';
+        const resp = await adminFetch(endpoint, {
+          method: 'POST',
+          body: JSON.stringify({ password, remember })
+        });
+        const data = await resp.json().catch(() => ({}));
+
+        if (resp.ok && data.authenticated) {
+          el.adminPasswordInput.value = '';
+          el.adminPasswordConfirm.value = '';
+          showToast(data.message || 'تم تسجيل الدخول بنجاح');
+          showDashboardScreen();
+        } else {
+          el.authErrorBox.textContent = data.error || 'فشل تسجيل الدخول';
+          el.authErrorBox.classList.remove('hidden');
+        }
+      });
+
+      el.logoutBtn.addEventListener('click', async () => {
+        await adminFetch('/api/admin/auth/logout', { method: 'POST' });
+        state.items = [];
+        el.itemsTableBody.replaceChildren();
+        el.scanFoldersList.replaceChildren();
+        el.scanResultBanner.classList.add('hidden');
+        el.scanResultBanner.replaceChildren();
+        resetEditorForm();
+        showToast('تم تسجيل الخروج بنجاح');
+        showAuthScreen(false);
+      });
+
+      // ======================================================================
+      // 2. Dashboard Stats, Category Distribution & Items Loading
+      // ======================================================================
+      async function loadDashboardAndItems() {
+        await Promise.all([loadDashboardStats(), loadItems(), loadAutoScanConfig()]);
+      }
+
+      async function loadDashboardStats() {
+        const resp = await adminFetch('/api/admin/dashboard');
+        if (!resp.ok) return;
+        const data = await resp.json();
+
+        state.defaultMediaDir = data.mediaDir || '';
+        el.statTotalItems.textContent = formatNum(data.totalItems);
+        el.statTotalViews.textContent = formatNum(data.totalViews);
+        el.statLinkedFiles.textContent = formatNum(data.linkedFilesCount);
+
+        if (data.lanAddresses && data.lanAddresses[0]) {
+          el.adminLanBadge.textContent = `الشبكة المحلية: ${data.lanAddresses[0].url}`;
+        }
+
+        el.localMediaFilesList.replaceChildren();
+        for (const file of data.availableMediaFiles || []) {
+          const opt = document.createElement('option');
+          opt.value = file;
+          el.localMediaFilesList.appendChild(opt);
+        }
+
+        el.categoryDistGrid.replaceChildren();
+        for (const cat of data.categoryDistribution || []) {
+          const meta = CATEGORY_META[cat.name] || { icon: '📁' };
+          const card = document.createElement('div');
+          card.className = 'dist-item';
+
+          const topRow = document.createElement('div');
+          topRow.className = 'dist-row';
+
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = `${meta.icon} ${cat.name}`;
+
+          const countSpan = document.createElement('span');
+          countSpan.textContent = `${formatNum(cat.count)} مادة (${cat.percent}%)`;
+
+          topRow.append(nameSpan, countSpan);
+
+          const barBg = document.createElement('div');
+          barBg.className = 'dist-bar-bg';
+
+          const barFill = document.createElement('div');
+          barFill.className = 'dist-bar-fill';
+          barFill.style.width = `${cat.percent}%`;
+          barBg.appendChild(barFill);
+
+          const subRow = document.createElement('div');
+          subRow.className = 'stat-meta';
+          subRow.textContent = `إجمالي المشاهدات: ${formatNum(cat.views)}`;
+
+          card.append(topRow, barBg, subRow);
+          el.categoryDistGrid.appendChild(card);
+        }
+      }
+
+      async function loadItems() {
+        const params = new URLSearchParams();
+        if (state.category && state.category !== 'الكل') params.set('category', state.category);
+        if (state.mediaType && state.mediaType !== 'all') params.set('mediaType', state.mediaType);
+        if (state.search) params.set('q', state.search);
+
+        const resp = await adminFetch(`/api/items?${params.toString()}`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        state.items = data.items || [];
+        renderItemsTable();
+      }
+
+      function renderItemsTable() {
+        el.itemsTableBody.replaceChildren();
+        el.tableCountMeta.textContent = `${formatNum(state.items.length)} عنصر`;
+
+        if (state.items.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 5;
+          td.style.textAlign = 'center';
+          td.style.padding = '32px';
+          td.style.color = 'var(--text-secondary)';
+          td.textContent = 'لا توجد مواد مطابقة لمعايير البحث الحالية.';
+          tr.appendChild(td);
+          el.itemsTableBody.appendChild(tr);
+          return;
+        }
+
+        for (const item of state.items) {
+          const tr = document.createElement('tr');
+          const meta = CATEGORY_META[item.category] || { icon: '📄' };
+
+          // 1. Item Title + Poster + Disk Path
+          const tdItem = document.createElement('td');
+          const cell = document.createElement('div');
+          cell.className = 'item-cell';
+
+          const thumb = document.createElement('div');
+          thumb.className = 'mini-thumb';
+          if (item.posterUrl && item.posterUrl.startsWith('/posters/')) {
+            const img = document.createElement('img');
+            img.src = item.posterUrl;
+            img.alt = item.title;
+            img.addEventListener('error', () => {
+              thumb.replaceChildren();
+              thumb.textContent = meta.icon;
+            });
+            thumb.appendChild(img);
+          } else {
+            thumb.textContent = meta.icon;
+          }
+
+          const textWrap = document.createElement('div');
+          const titleDiv = document.createElement('div');
+          titleDiv.className = 'item-title-text';
+          titleDiv.textContent = item.title;
+
+          const pathDiv = document.createElement('div');
+          pathDiv.className = 'item-path-text';
+          pathDiv.textContent = item.mediaPath || 'بدون ملف مرتبط';
+          pathDiv.title = item.mediaPath || '';
+
+          textWrap.append(titleDiv, pathDiv);
+          cell.append(thumb, textWrap);
+          tdItem.appendChild(cell);
+
+          // 2. Category
+          const tdCat = document.createElement('td');
+          const catPill = document.createElement('span');
+          catPill.className = 'pill pill-cat';
+          catPill.textContent = item.category;
+          tdCat.appendChild(catPill);
+
+          // 3. Disk Link Status
+          const tdStatus = document.createElement('td');
+          const statusPill = document.createElement('span');
+          if (item.mediaType === 'article') {
+            statusPill.className = 'pill pill-ok';
+            statusPill.textContent = 'مقال تحريري';
+          } else if (item.hasFile) {
+            statusPill.className = 'pill pill-ok';
+            statusPill.textContent = `متصل (${item.fileSizeFormatted || 'جاهز'})`;
+          } else if (item.mediaPath) {
+            statusPill.className = 'pill pill-warn';
+            statusPill.textContent = 'المسار غير متوفر';
+          } else {
+            statusPill.className = 'pill pill-warn';
+            statusPill.textContent = 'بدون ملف';
+          }
+          tdStatus.appendChild(statusPill);
+
+          // 4. Views
+          const tdViews = document.createElement('td');
+          tdViews.style.fontWeight = '800';
+          tdViews.textContent = formatNum(item.views);
+
+          // 5. Actions (Edit / Delete)
+          const tdActions = document.createElement('td');
+          const actionsWrap = document.createElement('div');
+          actionsWrap.className = 'row-actions';
+
+          const editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'btn btn-sm';
+          editBtn.textContent = 'تعديل';
+          editBtn.addEventListener('click', () => startEditingItem(item));
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-danger btn-sm';
+          delBtn.textContent = 'حذف';
+          delBtn.addEventListener('click', () => openDeleteModal(item));
+
+          actionsWrap.append(editBtn, delBtn);
+          tdActions.appendChild(actionsWrap);
+
+          tr.append(tdItem, tdCat, tdStatus, tdViews, tdActions);
+          el.itemsTableBody.appendChild(tr);
+        }
+      }
+
+      // ======================================================================
+      // 3. Direct Disk Path Verification, Poster Upload & Default Preview
+      // ======================================================================
+      function showPathStatus(ok, message) {
+        el.pathVerifyStatus.textContent = message;
+        el.pathVerifyStatus.className = 'verify-badge ' + (ok ? 'ok' : 'err');
+      }
+
+      function hidePathStatus() {
+        el.pathVerifyStatus.className = 'verify-badge hidden';
+        el.pathVerifyStatus.textContent = '';
+      }
+
+      el.verifyPathBtn.addEventListener('click', async () => {
+        const filePath = el.fMediaPath.value.trim();
+        if (!filePath) {
+          showPathStatus(false, 'أدخل مسار الملف على القرص أولاً (مثال: D:\\Magazine\\video.mp4)');
+          return;
+        }
+        el.verifyPathBtn.disabled = true;
+        try {
+          const resp = await adminFetch('/api/admin/verify-path', {
+            method: 'POST',
+            body: JSON.stringify({ filePath })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok && data.exists) {
+            el.fMediaPath.value = data.storedPath || filePath;
+            if (!el.fDuration.value.trim() && data.fileSizeFormatted) {
+              el.fDuration.value = data.fileSizeFormatted;
+            }
+            if (data.suggestedMediaType) {
+              el.fMediaType.value = data.suggestedMediaType;
+            }
+            showPathStatus(true, `✓ الملف موجود على القرص: ${data.fileName} (${data.fileSizeFormatted})`);
+          } else {
+            showPathStatus(false, `✕ ${data.error || 'الملف غير موجود على القرص'}`);
+          }
+        } finally {
+          el.verifyPathBtn.disabled = false;
+        }
+      });
+
+      function renderPosterPreview(posterUrl = null) {
+        el.posterPreviewBox.replaceChildren();
+        const cat = el.fCategory.value;
+        const meta = CATEGORY_META[cat] || { icon: '📘', accent: '#E0B454' };
+
+        if (posterUrl && posterUrl.startsWith('/posters/')) {
+          const img = document.createElement('img');
+          img.src = posterUrl;
+          img.alt = 'معاينة الغلاف';
+          img.addEventListener('error', () => renderPosterPreview(null));
+          el.posterPreviewBox.appendChild(img);
+          el.posterStatusHint.textContent = 'تم تحديد صورة غلاف مخصصة لهذه المادة.';
+        } else {
+          const iconDiv = document.createElement('div');
+          iconDiv.style.fontSize = '1.8rem';
+          iconDiv.textContent = meta.icon;
+
+          const labelDiv = document.createElement('div');
+          labelDiv.textContent = 'غلاف افتراضي';
+
+          const catDiv = document.createElement('div');
+          catDiv.style.fontSize = '0.68rem';
+          catDiv.style.color = '#F5F1E8';
+          catDiv.textContent = cat;
+
+          el.posterPreviewBox.append(iconDiv, labelDiv, catDiv);
+          el.posterStatusHint.textContent = `سيُعرض الغلاف الافتراضي المخصص لقسم «${cat}».`;
+        }
+      }
+
+      el.fCategory.addEventListener('change', () => {
+        if (!el.uploadedPosterPath.value) {
+          renderPosterPreview(null);
+        }
+      });
+
+      el.useDefaultPosterBtn.addEventListener('click', () => {
+        el.uploadedPosterPath.value = '';
+        el.posterFileInput.value = '';
+        renderPosterPreview(null);
+        showToast('تم اختيار الغلاف الافتراضي حسب القسم');
+      });
+
+      el.posterFileInput.addEventListener('change', () => {
+        const file = el.posterFileInput.files && el.posterFileInput.files[0];
+        if (!file) return;
+        if (file.size > 5 * 1024 * 1024) {
+          showToast('حجم الصورة يجب أن لا يتجاوز 5 ميجابايت');
+          el.posterFileInput.value = '';
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const resp = await adminFetch('/api/admin/upload-poster', {
+            method: 'POST',
+            body: JSON.stringify({ dataUrl: String(reader.result || '') })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok && data.posterPath) {
+            el.uploadedPosterPath.value = data.posterPath;
+            renderPosterPreview(data.posterUrl);
+            showToast('تم رفع صورة الغلاف بنجاح');
+          } else {
+            showToast(data.error || 'تعذر رفع صورة الغلاف');
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+
+      // ======================================================================
+      // 4. Create / Edit Form Submit & Reset
+      // ======================================================================
+      function resetEditorForm() {
+        el.contentForm.reset();
+        el.editingItemId.value = '';
+        el.uploadedPosterPath.value = '';
+        el.fYear.value = String(new Date().getFullYear());
+        el.editorPanelTitle.textContent = 'إضافة محتوى جديد';
+        el.saveItemBtn.textContent = 'حفظ ونشر في مجلة الكامل';
+        el.cancelEditBtn.classList.add('hidden');
+        hidePathStatus();
+        renderPosterPreview(null);
+      }
+
+      function startEditingItem(item) {
+        el.editingItemId.value = String(item.id);
+        el.fTitle.value = item.title || '';
+        el.fCategory.value = item.category || 'أفلام';
+        el.fMediaType.value = item.mediaType || 'video';
+        el.fMediaPath.value = item.mediaPath || '';
+        el.fDuration.value = item.duration || '';
+        el.fYear.value = String(item.releaseYear || 2026);
+        el.fDescription.value = item.description || '';
+        el.fFeatured.checked = Boolean(item.featured);
+        el.uploadedPosterPath.value = item.posterPath || '';
+
+        el.editorPanelTitle.textContent = `تعديل المادة (#${item.id})`;
+        el.saveItemBtn.textContent = 'حفظ التعديلات';
+        el.cancelEditBtn.classList.remove('hidden');
+        hidePathStatus();
+        renderPosterPreview(item.posterUrl || null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+
+      el.cancelEditBtn.addEventListener('click', resetEditorForm);
+      el.resetFormBtn.addEventListener('click', resetEditorForm);
+
+      el.contentForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const editingId = el.editingItemId.value.trim();
+        const payload = {
+          title: el.fTitle.value.trim(),
+          category: el.fCategory.value,
+          mediaType: el.fMediaType.value,
+          mediaPath: el.fMediaPath.value.trim() || null,
+          posterPath: el.uploadedPosterPath.value.trim() || null,
+          duration: el.fDuration.value.trim(),
+          releaseYear: Number(el.fYear.value || 2026),
+          description: el.fDescription.value.trim(),
+          featured: el.fFeatured.checked
+        };
+
+        el.saveItemBtn.disabled = true;
+        try {
+          const url = editingId ? `/api/items/${encodeURIComponent(editingId)}` : '/api/items';
+          const method = editingId ? 'PUT' : 'POST';
+          const resp = await adminFetch(url, {
+            method,
+            body: JSON.stringify(payload)
+          });
+          const data = await resp.json().catch(() => ({}));
+
+          if (resp.ok) {
+            showToast(editingId ? 'تم تحديث بيانات المادة بنجاح' : 'تم حفظ ونشر المادة في مجلة الكامل');
+            resetEditorForm();
+            await loadDashboardAndItems();
+          } else {
+            if (payload.mediaPath && data.error && data.error.includes('القرص')) {
+              showPathStatus(false, `✕ ${data.error}`);
+            }
+            showToast(data.error || 'تعذر حفظ المادة');
+          }
+        } finally {
+          el.saveItemBtn.disabled = false;
+        }
+      });
+
+      // ======================================================================
+      // 5. Delete Confirmation Modal & Search/Filter Events
+      // ======================================================================
+      function openDeleteModal(item) {
+        state.pendingDeleteItem = item;
+        el.deleteModalText.textContent =
+          `هل أنت متأكد من حذف «${item.title}» من قاعدة بيانات مجلة الكامل؟ (لن يتم حذف الملف الأصلي من قرص Windows).`;
+        el.deleteModal.classList.add('open');
+      }
+
+      function closeDeleteModal() {
+        state.pendingDeleteItem = null;
+        el.deleteModal.classList.remove('open');
+      }
+
+      el.cancelDeleteBtn.addEventListener('click', closeDeleteModal);
+      el.deleteModal.addEventListener('click', (e) => {
+        if (e.target === el.deleteModal) closeDeleteModal();
+      });
+
+      el.confirmDeleteBtn.addEventListener('click', async () => {
+        const item = state.pendingDeleteItem;
+        if (!item) return;
+        const resp = await adminFetch(`/api/items/${encodeURIComponent(item.id)}`, {
+          method: 'DELETE'
+        });
+        if (resp.ok) {
+          if (el.editingItemId.value === String(item.id)) {
+            resetEditorForm();
+          }
+          closeDeleteModal();
+          showToast('تم حذف العنصر بنجاح');
+          await loadDashboardAndItems();
+        } else {
+          const data = await resp.json().catch(() => ({}));
+          showToast(data.error || 'تعذر حذف العنصر');
+        }
+      });
+
+      let searchTimer = null;
+      el.adminSearchInput.addEventListener('input', () => {
+        state.search = el.adminSearchInput.value.trim();
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(loadItems, 140);
+      });
+
+      el.adminCategoryFilter.addEventListener('change', () => {
+        state.category = el.adminCategoryFilter.value;
+        loadItems();
+      });
+
+      el.adminTypeFilter.addEventListener('change', () => {
+        state.mediaType = el.adminTypeFilter.value;
+        loadItems();
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeDeleteModal();
+      });
+
+      // ======================================================================
+      // 6. Auto-Scan Folder Management, Scan Now & Periodic Schedule
+      // ======================================================================
+      function formatLocalTime(isoStr) {
+        if (!isoStr) return 'لم يُفحص بعد';
+        try {
+          return new Date(isoStr).toLocaleString('ar-EG');
+        } catch {
+          return isoStr;
+        }
+      }
+
+      function renderAutoScanStatus(settings, lastRunAt) {
+        if (settings && settings.enabled) {
+          el.autoScanStatusPill.className = 'pill pill-ok';
+          el.autoScanStatusPill.textContent = `دوري مفعّل (كل ${settings.intervalMinutes} د)`;
+        } else {
+          el.autoScanStatusPill.className = 'pill pill-warn';
+          el.autoScanStatusPill.textContent = 'فحص يدوي';
+        }
+        el.autoScanEnabledCheckbox.checked = Boolean(settings && settings.enabled);
+        if (settings && settings.intervalMinutes) {
+          el.autoScanIntervalSelect.value = String(settings.intervalMinutes);
+        }
+        if (lastRunAt) {
+          el.lastScanTimeMeta.textContent = `آخر فحص مكتمل: ${formatLocalTime(lastRunAt)}`;
+        }
+      }
+
+      function renderScanResultBanner(summary) {
+        if (!summary) {
+          el.scanResultBanner.classList.add('hidden');
+          return;
+        }
+        el.scanResultBanner.replaceChildren();
+        const hasErrors = (summary.folderResults || []).some((r) => !r.ok);
+        el.scanResultBanner.className = 'scan-result-banner' + (hasErrors ? ' warn' : '');
+
+        const mainLine = document.createElement('div');
+        mainLine.style.fontWeight = '800';
+        mainLine.textContent = summary.message || 'اكتمل الفحص التلقائي.';
+
+        const statsLine = document.createElement('div');
+        statsLine.className = 'stat-meta';
+        statsLine.style.color = 'var(--text-primary)';
+        statsLine.textContent =
+          `المجلدات المفحوصة: ${formatNum(summary.foldersScanned)} • الملفات المكتشفة: ${formatNum(summary.filesDiscovered)} • المضاف حديثاً: ${formatNum(summary.addedCount)} • المتجاهل (مكرر): ${formatNum(summary.skippedDuplicates)}`;
+
+        el.scanResultBanner.append(mainLine, statsLine);
+
+        for (const fr of summary.folderResults || []) {
+          if (!fr.ok && fr.error) {
+            const errLine = document.createElement('div');
+            errLine.style.color = 'var(--accent-danger)';
+            errLine.style.fontSize = '0.82rem';
+            errLine.textContent = `⚠ ${fr.folderPath}: ${fr.error}`;
+            el.scanResultBanner.appendChild(errLine);
+          }
+        }
+      }
+
+      function renderScanFolders(folders) {
+        el.scanFoldersList.replaceChildren();
+        if (!folders || folders.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'stat-meta';
+          empty.style.padding = '14px';
+          empty.style.textAlign = 'center';
+          empty.style.border = '1px dashed var(--border-subtle)';
+          empty.style.borderRadius = '12px';
+          empty.textContent =
+            'لم تُضف أي مجلدات للفحص التلقائي بعد. أضف مسار مجلد على Windows أعلاه (مثل D:\\Magazine\\Movies) ثم اضغط «فحص الآن».';
+          el.scanFoldersList.appendChild(empty);
+          return;
+        }
+
+        for (const folder of folders) {
+          const card = document.createElement('div');
+          card.className = 'scan-folder-card';
+
+          const info = document.createElement('div');
+          info.className = 'scan-folder-info';
+
+          const pathEl = document.createElement('div');
+          pathEl.className = 'scan-folder-path';
+          pathEl.textContent = folder.folderPath;
+
+          const metaRow = document.createElement('div');
+          metaRow.className = 'scan-folder-meta';
+
+          const catPill = document.createElement('span');
+          catPill.className = 'pill pill-cat';
+          catPill.textContent = folder.category === 'auto' ? 'تصنيف تلقائي حسب المجلد' : `القسم: ${folder.category}`;
+
+          const diskPill = document.createElement('span');
+          diskPill.className = 'pill ' + (folder.existsOnDisk ? 'pill-ok' : 'pill-warn');
+          diskPill.textContent = folder.existsOnDisk ? 'المجلد متاح' : (folder.diskError || 'غير متاح');
+
+          const recSpan = document.createElement('span');
+          recSpan.textContent = folder.recursive ? '• يشمل المجلدات الفرعية' : '• المستوى الأول فقط';
+
+          const lastSpan = document.createElement('span');
+          lastSpan.textContent = folder.lastScannedAt
+            ? `• آخر فحص: ${formatLocalTime(folder.lastScannedAt)} (+${formatNum(folder.lastAddedCount)})`
+            : '• لم يُفحص بعد';
+
+          metaRow.append(catPill, diskPill, recSpan, lastSpan);
+          info.append(pathEl, metaRow);
+
+          const actions = document.createElement('div');
+          actions.className = 'row-actions';
+
+          const scanOneBtn = document.createElement('button');
+          scanOneBtn.type = 'button';
+          scanOneBtn.className = 'btn btn-emerald btn-sm';
+          scanOneBtn.textContent = 'فحص';
+          scanOneBtn.addEventListener('click', () => triggerAutoScan(folder.id));
+
+          const toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = 'btn btn-sm';
+          toggleBtn.textContent = folder.enabled ? 'تعطيل' : 'تفعيل';
+          toggleBtn.addEventListener('click', async () => {
+            const resp = await adminFetch(`/api/admin/scan/folders/${encodeURIComponent(folder.id)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ enabled: !folder.enabled })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok) {
+              renderScanFolders(data.folders || []);
+              showToast(folder.enabled ? 'تم تعطيل فحص المجلد مؤقتاً' : 'تم تفعيل فحص المجلد');
+            } else {
+              showToast(data.error || 'تعذر تحديث المجلد');
+            }
+          });
+
+          const removeBtn = document.createElement('button');
+          removeBtn.type = 'button';
+          removeBtn.className = 'btn btn-danger btn-sm';
+          removeBtn.textContent = 'إزالة';
+          removeBtn.addEventListener('click', async () => {
+            const resp = await adminFetch(`/api/admin/scan/folders/${encodeURIComponent(folder.id)}`, {
+              method: 'DELETE'
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok) {
+              renderScanFolders(data.folders || []);
+              showToast(data.message || 'تمت إزالة المجلد');
+            } else {
+              showToast(data.error || 'تعذر إزالة المجلد');
+            }
+          });
+
+          actions.append(scanOneBtn, toggleBtn, removeBtn);
+          card.append(info, actions);
+          el.scanFoldersList.appendChild(card);
+        }
+      }
+
+      function renderSupportedExtensions(extensions) {
+        el.supportedExtStrip.replaceChildren();
+        const label = document.createElement('span');
+        label.className = 'stat-meta';
+        label.style.marginLeft = '6px';
+        label.textContent = 'الصيغ المدعومة تلقائياً:';
+        el.supportedExtStrip.appendChild(label);
+
+        for (const ext of extensions || []) {
+          const chip = document.createElement('span');
+          chip.className = 'ext-chip';
+          chip.textContent = ext.replace('.', '').toUpperCase();
+          el.supportedExtStrip.appendChild(chip);
+        }
+      }
+
+      async function loadAutoScanConfig() {
+        const resp = await adminFetch('/api/admin/scan/config');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        renderAutoScanStatus(data.settings, data.lastRunAt);
+        renderScanFolders(data.folders || []);
+        renderSupportedExtensions(data.supportedExtensions || []);
+        if (data.lastSummary) {
+          renderScanResultBanner(data.lastSummary);
+        }
+      }
+
+      async function triggerAutoScan(folderId = null) {
+        el.scanNowBtn.disabled = true;
+        const prevText = el.scanNowBtn.textContent;
+        el.scanNowBtn.textContent = '⏳ جارٍ الفحص...';
+        try {
+          const resp = await adminFetch('/api/admin/scan/run', {
+            method: 'POST',
+            body: JSON.stringify(folderId ? { folderId } : {})
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok) {
+            renderScanResultBanner(data);
+            if (data.folders) renderScanFolders(data.folders);
+            if (data.finishedAt) {
+              el.lastScanTimeMeta.textContent = `آخر فحص مكتمل: ${formatLocalTime(data.finishedAt)}`;
+            }
+            showToast(data.message || 'اكتمل الفحص بنجاح');
+            await Promise.all([loadDashboardStats(), loadItems()]);
+          } else {
+            showToast(data.error || 'تعذر تنفيذ الفحص التلقائي');
+          }
+        } finally {
+          el.scanNowBtn.disabled = false;
+          el.scanNowBtn.textContent = prevText;
+        }
+      }
+
+      el.scanNowBtn.addEventListener('click', () => triggerAutoScan(null));
+
+      el.useDefaultMediaDirBtn.addEventListener('click', () => {
+        if (state.defaultMediaDir) {
+          el.scanFolderPathInput.value = state.defaultMediaDir;
+          el.scanFolderPathInput.focus();
+        } else {
+          showToast('اكتب مسار مجلد Windows مثل D:\\Magazine\\Movies');
+        }
+      });
+
+      el.addScanFolderForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const folderPath = el.scanFolderPathInput.value.trim();
+        if (!folderPath) return;
+        el.addScanFolderBtn.disabled = true;
+        try {
+          const resp = await adminFetch('/api/admin/scan/folders', {
+            method: 'POST',
+            body: JSON.stringify({
+              folderPath,
+              category: el.scanFolderCategorySelect.value,
+              recursive: el.scanFolderRecursive.checked
+            })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok) {
+            el.scanFolderPathInput.value = '';
+            renderScanFolders(data.folders || []);
+            showToast(data.message || 'تمت إضافة المجلد بنجاح');
+          } else {
+            showToast(data.error || 'تعذر إضافة المجلد');
+          }
+        } finally {
+          el.addScanFolderBtn.disabled = false;
+        }
+      });
+
+      el.saveScanSettingsBtn.addEventListener('click', async () => {
+        el.saveScanSettingsBtn.disabled = true;
+        try {
+          const resp = await adminFetch('/api/admin/scan/settings', {
+            method: 'PUT',
+            body: JSON.stringify({
+              enabled: el.autoScanEnabledCheckbox.checked,
+              intervalMinutes: Number(el.autoScanIntervalSelect.value || 30)
+            })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok) {
+            renderAutoScanStatus(data.settings, null);
+            showToast(data.message || 'تم حفظ إعدادات الفحص الدوري');
+          } else {
+            showToast(data.error || 'تعذر حفظ إعدادات الفحص الدوري');
+          }
+        } finally {
+          el.saveScanSettingsBtn.disabled = false;
+        }
+      });
+
+      // Boot
+      checkAuthStatus();
+    })();
+  </script>
+</body>
+</html>

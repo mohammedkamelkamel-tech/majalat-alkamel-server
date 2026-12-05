@@ -1,0 +1,7 @@
+node_modules/
+dist/
+release-bundle/
+data/
+posters/
+media/
+.env
