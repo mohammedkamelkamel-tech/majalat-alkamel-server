@@ -1,12 +1,13 @@
 {
   "name": "majalat-alkamel-server",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "مجلة الكامل - خادم وسائط ومجلة رقمية عربية مستقلة للشبكة المحلية (Windows LAN)",
   "main": "server.js",
   "bin": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "check": "node --check server.js",
     "build:exe": "pkg . --targets node18-win-x64 --output dist/Alkamel-Magazine.exe"
   },
   "pkg": {
@@ -15,14 +16,15 @@
     ],
     "assets": [
       "public/**/*",
-      "node_modules/better-sqlite3/build/Release/*.node"
+      "node_modules/sql.js/dist/sql-wasm.wasm"
     ],
     "outputPath": "dist"
   },
   "keywords": [
     "majalat-alkamel",
     "express",
-    "better-sqlite3",
+    "sql.js",
+    "sqlite",
     "lan-media-server",
     "http-range",
     "arabic-rtl"
@@ -33,9 +35,9 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
-    "better-sqlite3": "^11.8.1",
     "express": "^4.21.2",
-    "mime-types": "^2.1.35"
+    "mime-types": "^2.1.35",
+    "sql.js": "^1.12.0"
   },
   "devDependencies": {
     "@yao-pkg/pkg": "^6.0.0"

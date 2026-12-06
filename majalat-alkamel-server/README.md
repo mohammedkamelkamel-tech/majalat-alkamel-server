@@ -1,52 +1,40 @@
-# مجلة الكامل — خادم الوسائط والمجلة المحلية (Windows LAN)
+# مجلة الكامل — مكتبة المجلدات الهرمية المحلية (Windows LAN)
 
-مشروع سيرفر وموقع ويب عربي (RTL) مستقل بالكامل يعمل على نظام Windows عبر **Node.js + Express + better-sqlite3** على المنفذ **8080** ويرتبط بجميع واجهات الشبكة المحلية (`0.0.0.0`) لتقديم المحتوى لجميع الأجهزة (الهواتف، الشاشات الذكية، الحواسيب) عبر المتصفح.
-
-يمكن تشغيل المشروع بطريقتين:
-- **الطريقة الأسهل (بدون تثبيت Node.js):** تحميل الحزمة الجاهزة `Alkamel-Magazine-Windows-x64` من **GitHub Actions Artifacts** وتشغيل `setup-and-run.bat` بنقرة واحدة.
-- **الطريقة التقليدية (عبر Node.js و PM2):** تشغيل `server.js` مباشرة على سيرفر Windows.
-
-## المكونات الرئيسية
-- `server.js` — خادم Express، قاعدة بيانات SQLite المدمجة، بث الفيديو/الصوت عبر **HTTP Range Requests**، التحميل المباشر `/download/:id`، لوحة الإدارة المحمية، ومحرك **الفحص التلقائي للمجلدات (Auto-Scan)** مع دعم صيغ `mp4, mkv, avi, mov, mp3, apk, zip, rar, iso, exe` وغيرها.
-- `public/index.html` — بوابة **مجلة الكامل** (مضمّنة تلقائياً داخل `Alkamel-Magazine.exe`).
-- `public/admin.html` — لوحة تحكم المدير (مضمّنة تلقائياً داخل `Alkamel-Magazine.exe`).
-- `setup-and-run.bat` — تشغيل بنقرة واحدة: يفتح المنفذ `8080` في جدار حماية Windows ثم يشغّل `Alkamel-Magazine.exe` مباشرة.
-- `start-magazine.bat` — تشغيل سريع (يشغّل `Alkamel-Magazine.exe` تلقائياً إن وُجد، أو `node server.js` في وضع المصدر).
-- `firewall-setup.bat` — ملف مستقل لفتح المنفذ `8080` في جدار حماية Windows بصلاحية المسؤول.
-- `ecosystem.config.cjs` — ملف إعدادات **PM2** للتشغيل المستمر 24/7 على Windows.
+سيرفر وموقع ويب عربي (RTL) مستقل بالكامل يعمل على نظام Windows بنظام **تصفح المجلدات المتداخلة المباشر من القرص (Nested Folders Library)** عبر **Node.js + Express + sql.js** (بدون أي ملفات `.node` خارجية) على المنفذ **8080** ويرتبط بجميع أجهزة الشبكة المحلية (`0.0.0.0`).
 
 ---
 
-## 1. التحميل والتشغيل الجاهز بدون Node.js (عبر GitHub Actions)
-عند رفع المشروع إلى مستودع GitHub، يعمل ملف `.github/workflows/build-windows-exe.yml` تلقائياً ويبني ملف `Alkamel-Magazine.exe` لنظام Windows 64-bit:
+## المزايا الرئيسية
+- **نظام المجلدات الهرمي المباشر من قرص Windows:** اربط مجلداً جذرياً واحداً (مثل `D:\Alkamel-Library`) أو عدة مجلدات رئيسية، ليعرض السيرفر تلقائياً جميع المجلدات الفرعية والملفات بنفس تسلسلها الحقيقي إلى أي عمق (`المكتبة > مسلسلات > مسلسلات عربية > رمضانية 2026 > اسم المسلسل > الحلقات`).
+- **اكتشاف تلقائي للبوسترات:** يعتمد السيرفر تلقائياً أي صورة باسم `poster.jpg` أو `poster.png` أو `cover.jpg` داخل أي مجلد كغلاف لذلك المجلد، أو يعرض تصميماً افتراضياً أنيقاً باسم المجلد، مع إمكانية رفع/تغيير بوستر أي مجلد أو ملف من لوحة التحكم (يُحفظ في `uploads\posters`).
+- **شارة «جديد» التلقائية (آخر 7 أيام):** يحصل أي مجلد أو ملف مضاف أو محدّث خلال آخر 7 أيام تلقائياً على شارة خضراء «جديد» في أعلى البطاقة.
+- **واجهة مكتبة عربية عصرية (Dark Mode + Light Mode):**
+  - شريط علوي متوازن: في اليمين القائمة الجانبية وزر **الأقسام**، في المنتصف شعار **مجلة الكامل**، وفي اليسار زر **البث المباشر** الدائري الأحمر وزر **البحث الفوري** وتبديل الوضع.
+  - شريط مسار التنقل (**Breadcrumbs**) مع عداد المجلدات والملفات وقائمة الترتيب (**الافتراضي / الأحدث / الأكثر مشاهدة**).
+  - شبكة بطاقات عمودية (عمودان في الجوال و4–6 أعمدة في الكمبيوتر) مع شارة خضراء «جديد»، شارة صفراء «مجلد» (أو فيديو/صوت/تحميل/مقال)، وعداد المشاهدات أسفل اليسار.
+- **بث وتحميل متكامل:** مشغل وسائط مدمج يدعم **HTTP Range Requests** والتنقل بين حلقات المجلد، وأزرار الفتح المباشر في **VLC** و**MX Player** على أندرويد، والتحميل المباشر للبرامج والألعاب والملفات المضغوطة.
+- **برنامج Windows مستقل 100% (`Alkamel-Magazine.exe`):** مبني بـ `@yao-pkg/pkg` و`sql.js` مع حفظ `magazine.db` و`uploads\posters` بجانب الملف التنفيذي مباشرة، دون الحاجة لتثبيت Node.js أو أي ملفات `.node` خارجية.
 
-1. افتح تبويب **Actions** في مستودعك على GitHub واختر آخر تشغيل ناجح لسير عمل **Build Alkamel Magazine Windows EXE**.
+---
+
+## 1. التحميل والتشغيل الفوري على Windows (عبر GitHub Actions)
+عند رفع المشروع إلى GitHub يعمل سير العمل `.github/workflows/build-windows-exe.yml` تلقائياً:
+1. افتح تبويب **Actions** ثم اختر آخر تشغيل ناجح لسير عمل **Build Alkamel Magazine Windows EXE**.
 2. حمّل الحزمة الجاهزة **`Alkamel-Magazine-Windows-x64`** وفك ضغطها في أي مجلد على سيرفر Windows (مثل `D:\Alkamel-Magazine`).
-3. انقر نقراً مزدوجاً على **`setup-and-run.bat`** — سيطلب إذن المسؤول مرة واحدة لفتح المنفذ `8080` في جدار الحماية ثم يبدأ تشغيل `Alkamel-Magazine.exe` فوراً.
-4. تُحفظ قاعدة البيانات (`data\majalat_alkamel.db`) والبوسترات (`posters\`) ومجلد الوسائط الافتراضي (`media\`) وملف `.env` تلقائياً بجانب `Alkamel-Magazine.exe`، بينما تُقرأ الواجهة من داخل الملف التنفيذي دون أي تعديل.
-
-*(لبناء الملف التنفيذي يدوياً على جهاز Windows مثبّت عليه Node.js 18: نفّذ `npm install` ثم `npm run build:exe` لتوليد `dist\Alkamel-Magazine.exe`.)*
+3. شغّل **`setup-and-run.bat`** بنقرة مزدوجة — يفتح المنفذ `8080` في جدار حماية Windows ثم يشغّل **`Alkamel-Magazine.exe`** فوراً ويعرض عنوان IP الفعلي للشبكة المحلية.
+4. افتح لوحة التحكم على `/admin.html` لإضافة مجلد مكتبتك الرئيسي على القرص (مثل `D:\Alkamel-Library`) أو رفع بوسترات المجلدات أو الضغط على **«فحص وتحديث الفهرس الآن»**.
 
 ---
 
-## 2. التشغيل المباشر عبر Node.js على Windows
-1. ثبّت **Node.js 18 LTS**.
-2. لأول مرة فقط، افتح موجه الأوامر (CMD) داخل مجلد `majalat-alkamel-server` ونفّذ `npm install`.
-3. انقر نقراً مزدوجاً على `start-magazine.bat` لتشغيل الخادم فوراً.
-4. افتح الموقع من أي جهاز على نفس الشبكة عبر العنوان الظاهر في الشاشة (مثل `http://192.168.1.10:8080`)، وافتح لوحة المدير على `/admin.html`.
-
-## 3. التشغيل المستمر عبر PM2 (يعمل بالخلفية ويعيد التشغيل تلقائياً)
-افتح **PowerShell** أو **CMD** داخل مجلد المشروع ونفّذ:
+## 2. التشغيل عبر Node.js أو PM2 (اختياري)
+```powershell
+npm install
+npm start
+```
+أو للتشغيل المستمر 24/7 عبر PM2:
 ```powershell
 npm install
 pm2 start server.js --name alkamel-magazine
 pm2 save
 ```
-*(في حال لم يكن PM2 مثبّتاً مسبقاً على Windows، ثبّته أولاً عبر: `npm install -g pm2 pm2-windows-startup` ثم `pm2-startup install`)*
-للمراقبة لاحقاً: `pm2 status` أو `pm2 logs alkamel-magazine` أو `pm2 restart alkamel-magazine`.
-
-## 4. السماح بالمنفذ 8080 في جدار حماية Windows يدوياً
-شغّل **firewall-setup.bat** أو نفّذ في **CMD / PowerShell كمسؤول (Run as Administrator)**:
-```cmd
-netsh advfirewall firewall add rule name="Alkamel Magazine" dir=in action=allow protocol=TCP localport=8080
-```
+*(لفتح المنفذ 8080 يدوياً في جدار حماية Windows بصلاحية المسؤول: شغّل `firewall-setup.bat` أو نفّذ: `netsh advfirewall firewall add rule name="Alkamel Magazine" dir=in action=allow protocol=TCP localport=8080`)*

@@ -9,42 +9,47 @@ permissions:
 
 jobs:
   build-windows-exe:
-    name: Build Alkamel-Magazine.exe (Windows x64)
+    name: Build Standalone Alkamel-Magazine.exe (Windows x64)
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 18 (matches node18-win-x64 ABI)
+      - name: Setup Node.js 18
         uses: actions/setup-node@v4
         with:
           node-version: '18'
 
-      - name: Install server dependencies
+      - name: Install server dependencies (pure JS, no native addons)
         working-directory: majalat-alkamel-server
         run: npm install
 
-      - name: Verify better-sqlite3 native binary
+      - name: Verify server syntax and bundled sql.js WASM asset
         working-directory: majalat-alkamel-server
         shell: pwsh
         run: |
-          $binding = "node_modules\better-sqlite3\build\Release\better_sqlite3.node"
-          if (-not (Test-Path $binding)) {
-            Write-Host "Prebuilt better_sqlite3.node not found, rebuilding from source..."
-            npm rebuild better-sqlite3
-          }
-          if (-not (Test-Path $binding)) {
-            Write-Error "better_sqlite3.node could not be located after install/rebuild."
-            exit 1
-          }
-          Get-Item $binding | Select-Object Name, Length
+          node --check server.js
 
-      - name: Build Alkamel-Magazine.exe with pkg
+          $requiredFiles = @(
+            "public\index.html",
+            "public\admin.html",
+            "node_modules\sql.js\dist\sql-wasm.wasm"
+          )
+
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path $file)) {
+              Write-Error "Required asset missing before pkg build: $file"
+              exit 1
+            }
+            Get-Item $file | Select-Object Name, Length
+          }
+
+      - name: Build standalone Alkamel-Magazine.exe with pkg
         working-directory: majalat-alkamel-server
         run: npm run build:exe
 
-      - name: Assemble Windows release package
+      - name: Assemble standalone Windows release bundle
         working-directory: majalat-alkamel-server
         shell: pwsh
         run: |
@@ -61,14 +66,19 @@ jobs:
           }
 
           Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe"
-          Copy-Item "node_modules\better-sqlite3\build\Release\better_sqlite3.node" -Destination "$bundleDir\better_sqlite3.node"
           Copy-Item "setup-and-run.bat" -Destination "$bundleDir\setup-and-run.bat"
           Copy-Item "start-magazine.bat" -Destination "$bundleDir\start-magazine.bat"
           Copy-Item "firewall-setup.bat" -Destination "$bundleDir\firewall-setup.bat"
           Copy-Item ".env.example" -Destination "$bundleDir\.env.example"
           Copy-Item "README.md" -Destination "$bundleDir\README.md"
 
-          Write-Host "Release bundle contents:"
+          $nativeAddons = Get-ChildItem -Path $bundleDir -Filter "*.node" -Recurse
+          if ($nativeAddons.Count -gt 0) {
+            Write-Error "Unexpected .node native addon found in standalone bundle."
+            exit 1
+          }
+
+          Write-Host "Standalone release bundle contents (zero external .node files):"
           Get-ChildItem $bundleDir | Format-Table Name, Length -AutoSize
 
       - name: Upload Alkamel Magazine Windows Artifact

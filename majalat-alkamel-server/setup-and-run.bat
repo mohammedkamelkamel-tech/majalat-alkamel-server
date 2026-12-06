@@ -5,12 +5,13 @@ cd /d "%~dp0"
 
 echo ============================================================
 echo   Alkamel Magazine - One-Click Firewall ^& Server Launcher
+echo   Standalone Edition (magazine.db + uploads\posters)
 echo ============================================================
 echo.
 
 netsh advfirewall firewall show rule name="Alkamel Magazine" >nul 2>&1
 if %errorlevel%==0 (
-    echo [OK] Windows Firewall rule "Alkamel Magazine" (Port 8080) is ready.
+    echo [OK] Windows Firewall rule "Alkamel Magazine" (TCP Port 8080) is ready.
     goto :LAUNCH_APP
 )
 
@@ -38,7 +39,10 @@ if %errorlevel%==0 (
 :LAUNCH_APP
 echo.
 if exist "%~dp0Alkamel-Magazine.exe" (
-    echo [START] Launching Alkamel-Magazine.exe ...
+    echo [START] Launching standalone Alkamel-Magazine.exe ...
+    echo [DATA]  Database: %~dp0magazine.db
+    echo [DATA]  Posters : %~dp0uploads\posters
+    echo.
     "%~dp0Alkamel-Magazine.exe"
 ) else (
     echo [ERROR] Alkamel-Magazine.exe was not found next to this script.
