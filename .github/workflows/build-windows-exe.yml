@@ -29,10 +29,24 @@ jobs:
         working-directory: majalat-alkamel-server
         shell: pwsh
         run: |
-          node --check server.js
+          npm run check
+          npm test
 
           $requiredFiles = @(
+            "config\server.config.json",
+            "config\index.js",
+            "database\index.js",
+            "database\backup.js",
+            "server\network.js",
+            "server\logger.js",
+            "server\security.js",
+            "lib\db.js",
+            "lib\scanner.js",
             "public\index.html",
+            "public\status.html",
+            "public\assets\css\magazine.css",
+            "public\assets\js\magazine.js",
+            "public\assets\js\status.js",
             "public\admin.html",
             "node_modules\sql.js\dist\sql-wasm.wasm"
           )
@@ -66,9 +80,14 @@ jobs:
           }
 
           Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe"
+          Copy-Item "config\server.config.json" -Destination "$bundleDir\server.config.json"
           Copy-Item "setup-and-run.bat" -Destination "$bundleDir\setup-and-run.bat"
           Copy-Item "start-magazine.bat" -Destination "$bundleDir\start-magazine.bat"
           Copy-Item "firewall-setup.bat" -Destination "$bundleDir\firewall-setup.bat"
+          Copy-Item "scripts\setup-windows-network.bat" -Destination "$bundleDir\setup-windows-network.bat"
+          Copy-Item "scripts\install-autostart.bat" -Destination "$bundleDir\install-autostart.bat"
+          Copy-Item "scripts\uninstall-autostart.bat" -Destination "$bundleDir\uninstall-autostart.bat"
+          Copy-Item "scripts\server-control.bat" -Destination "$bundleDir\server-control.bat"
           Copy-Item ".env.example" -Destination "$bundleDir\.env.example"
           Copy-Item "README.md" -Destination "$bundleDir\README.md"
 

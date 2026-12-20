@@ -100,7 +100,7 @@ class LanServerClient {
     private fun validateLanBaseUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim().trimEnd('/')
         val parsed = trimmed.toHttpUrlOrNull()
-            ?: error("يرجى إدخال عنوان خادم صحيح مثل http://192.168.1.10:8080")
+            ?: error("يرجى إدخال عنوان خادم صحيح مثل http://10.10.10.10:8080")
         if (parsed.scheme != "http" && parsed.scheme != "https") {
             error("يُسمح فقط ببروتوكول HTTP أو HTTPS")
         }

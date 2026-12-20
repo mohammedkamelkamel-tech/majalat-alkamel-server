@@ -1,0 +1,1694 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>مجلة الكامل | المكتبة والمجلدات المتداخلة</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Cairo & Tajawal -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet" />
+  <!-- Font Awesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Cairo', 'Tajawal', 'sans-serif'],
+          },
+          colors: {
+            lib: {
+              bg: '#11151e',
+              header: '#171c28',
+              card: '#1b2230',
+              pill: '#232a3a',
+              green: '#00b87c',
+              gold: '#d49b1a',
+              red: '#e11d48',
+              cyan: '#00d2ff'
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    * {
+      font-family: 'Cairo', 'Tajawal', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      overflow-x: hidden;
+    }
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.3);
+      border-radius: 9999px;
+    }
+    .poster-aspect {
+      aspect-ratio: 3 / 4.1;
+    }
+    .card-press {
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+    }
+    .card-press:hover {
+      transform: translateY(-4px);
+    }
+    .card-press:active {
+      transform: scale(0.97);
+    }
+    /* زخرفة إسلامية وهندسية خفيفة للبوسترات المولدة */
+    .poster-pattern {
+      background-image: radial-gradient(rgba(255, 255, 255, 0.14) 1px, transparent 1px);
+      background-size: 14px 14px;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 dark:bg-[#11151e] dark:text-slate-100 min-h-screen flex flex-col transition-colors duration-200">
+
+  <!-- ========================================================= -->
+  <!-- 1. الشريط العلوي المطابق للتصميم (Sticky Header)          -->
+  <!-- ========================================================= -->
+  <header class="sticky top-0 z-40 bg-white/95 dark:bg-[#171c28]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 shadow-md">
+    <div class="max-w-6xl mx-auto px-3 sm:px-5 h-16 flex items-center justify-between gap-2">
+
+      <!-- الجانب الأيمن: زر القائمة الجانبية + زر الأقسام -->
+      <div class="flex items-center gap-2">
+        <button onclick="toggleDrawer(true)" aria-label="القائمة"
+          class="w-10 h-10 rounded-full bg-slate-200/80 dark:bg-[#232a3a] hover:bg-slate-300 dark:hover:bg-slate-700 flex items-center justify-center text-slate-800 dark:text-slate-100 transition">
+          <i class="fa-solid fa-bars text-base"></i>
+        </button>
+
+        <button onclick="toggleCategoriesPopover()"
+          class="h-10 px-3.5 rounded-full bg-slate-200/80 dark:bg-[#232a3a] hover:bg-slate-300 dark:hover:bg-slate-700 text-xs sm:text-sm font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 transition">
+          <span>الأقسام</span>
+          <i class="fa-solid fa-chevron-down text-[10px] opacity-75"></i>
+        </button>
+      </div>
+
+      <!-- المنتصف: شعار وهوية مجلة الكامل -->
+      <button onclick="navigateToPath([])" class="flex flex-col items-center justify-center group focus:outline-none">
+        <div class="text-lg sm:text-2xl font-black tracking-tight text-slate-900 dark:text-white leading-none flex items-center gap-1">
+          <span>مجلة</span>
+          <span class="text-sky-500 dark:text-[#00d2ff]">الكامل</span>
+        </div>
+        <div class="mt-1 flex items-center gap-1.5">
+          <span class="h-[2px] w-4 rounded-full bg-sky-500 dark:bg-[#00d2ff]"></span>
+          <span class="text-[10px] font-extrabold text-amber-600 dark:text-amber-400 tracking-wider">المكتبة</span>
+          <span class="h-[2px] w-4 rounded-full bg-sky-500 dark:bg-[#00d2ff]"></span>
+        </div>
+      </button>
+
+      <!-- الجانب الأيسر: زر البث المباشر الأحمر + زر البحث الدائري -->
+      <div class="flex items-center gap-2">
+        <button onclick="openLiveTvModal()" title="البث المباشر والقنوات"
+          class="w-10 h-10 rounded-full bg-[#e11d48] hover:bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-600/30 transition transform active:scale-95">
+          <i class="fa-solid fa-tv text-sm"></i>
+        </button>
+
+        <button onclick="toggleSearchBar()" title="بحث في المكتبة"
+          class="w-10 h-10 rounded-full bg-slate-200/80 dark:bg-[#232a3a] hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 flex items-center justify-center transition">
+          <i id="headerSearchIcon" class="fa-solid fa-magnifying-glass text-sm"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- شريط البحث المنسدل السريع -->
+    <div id="searchBarPanel" class="hidden border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#141923] px-3 sm:px-5 py-2.5">
+      <div class="max-w-6xl mx-auto relative flex items-center gap-2">
+        <div class="relative flex-1">
+          <i class="fa-solid fa-magnifying-glass absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+          <input type="text" id="globalSearchInput" oninput="handleSearch(this.value)"
+            placeholder="ابحث داخل جميع المجلدات والأفلام والمسلسلات والبرامج..."
+            class="w-full pr-9 pl-9 py-2 rounded-full bg-white dark:bg-[#232a3a] border border-slate-300 dark:border-slate-700 text-xs sm:text-sm focus:outline-none focus:border-sky-500 dark:focus:border-[#00d2ff]" />
+          <button id="clearSearchBtn" onclick="clearSearch()" class="hidden absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-500 text-xs">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <button onclick="toggleSearchBar(false)" class="text-xs font-bold text-slate-500 hover:text-slate-800 dark:hover:text-white px-2">
+          إغلاق
+        </button>
+      </div>
+    </div>
+
+    <!-- قائمة الأقسام السريعة (Popover) -->
+    <div id="categoriesPopover" class="hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#171c28] shadow-xl px-3 sm:px-5 py-3">
+      <div class="max-w-6xl mx-auto">
+        <div class="text-[11px] font-bold text-slate-400 mb-2">الانتقال السريع إلى الأقسام الرئيسية:</div>
+        <div id="quickCategoriesList" class="flex flex-wrap gap-2">
+          <!-- يُحقن ديناميكياً -->
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ========================================================= -->
+  <!-- 2. شريط المسار التفاعلي والعداد والترتيب (Breadcrumbs)    -->
+  <!-- ========================================================= -->
+  <section class="max-w-6xl w-full mx-auto px-3 sm:px-5 pt-4 pb-2 space-y-3">
+
+    <!-- صف المسار (Breadcrumbs) + زر الرجوع الدائري -->
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 overflow-x-auto py-1 text-xs sm:text-sm font-extrabold whitespace-nowrap" id="breadcrumbsTrail">
+        <!-- مثال: المكتبة < مسلسلات < مسلسلات عربية -->
+      </div>
+
+      <button id="btnGoBack" onclick="navigateBack()" title="رجوع للمجلد السابق"
+        class="hidden w-9 h-9 rounded-full bg-slate-200 dark:bg-[#232a3a] hover:bg-slate-300 dark:hover:bg-slate-700 flex items-center justify-center shrink-0 text-slate-800 dark:text-white transition">
+        <i class="fa-solid fa-chevron-right text-xs"></i>
+      </button>
+    </div>
+
+    <!-- صف العداد (مثلاً: 6 مجلدات) + قائمة الترتيب + زر الوضع الليلي/النهاري -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <span id="itemsCountPill" class="px-3.5 py-1.5 rounded-full bg-slate-200/90 dark:bg-[#232a3a] text-xs font-extrabold text-slate-700 dark:text-slate-200">
+          0 مجلد
+        </span>
+
+        <button onclick="toggleTheme()" title="تبديل الوضع الليلي / النهاري"
+          class="w-8 h-8 rounded-full bg-slate-200/90 dark:bg-[#232a3a] hover:border-sky-500 border border-transparent flex items-center justify-center text-xs transition">
+          <i id="themeIcon" class="fa-solid fa-sun text-amber-400"></i>
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <span class="text-xs text-slate-500 dark:text-slate-400 font-bold">ترتيب حسب</span>
+        <div class="relative">
+          <select id="sortSelect" onchange="renderCurrentFolder()"
+            class="appearance-none pl-7 pr-3.5 py-1.5 rounded-xl bg-white dark:bg-[#1b2230] border border-slate-300 dark:border-slate-700/80 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-sky-500 cursor-pointer">
+            <option value="default">الافتراضي</option>
+            <option value="newest">الأحدث إضافة</option>
+            <option value="views">الأكثر مشاهدة</option>
+          </select>
+          <i class="fa-solid fa-chevron-down text-[10px] text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================= -->
+  <!-- 3. شبكة عرض المجلدات والملفات (2 أعمدة جوال / 4-5 ديسكتوب) -->
+  <!-- ========================================================= -->
+  <main id="libraryMainView" class="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-5 py-3">
+    <div id="itemsGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-5">
+      <!-- البطاقات تُحقن هنا -->
+    </div>
+
+    <!-- حالة المجلد الفارغ أو عدم وجود نتائج بحث -->
+    <div id="emptyFolderState" class="hidden text-center py-16 bg-white dark:bg-[#1b2230] rounded-3xl border border-slate-200 dark:border-slate-800 mt-2">
+      <div class="w-14 h-14 mx-auto rounded-2xl bg-slate-100 dark:bg-[#232a3a] flex items-center justify-center text-slate-400 text-2xl mb-3">
+        <i class="fa-regular fa-folder-open"></i>
+      </div>
+      <h3 class="text-base sm:text-lg font-black">لا توجد مجلدات أو ملفات مطابقة</h3>
+      <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">جرّب البحث بكلمة أخرى أو العودة إلى المكتبة الرئيسية</p>
+      <button onclick="clearSearch(); navigateToPath([]);"
+        class="mt-4 px-5 py-2 rounded-full bg-sky-500 dark:bg-[#00d2ff] text-slate-950 font-black text-xs">
+        العودة إلى المكتبة
+      </button>
+    </div>
+  </main>
+
+  <!-- ========================================================= -->
+  <!-- 4. لوحة تحكم المدير (إدارة المجلدات المتداخلة + Auto-Scan)  -->
+  <!-- ========================================================= -->
+  <section id="adminPanelView" class="hidden flex-1 max-w-6xl w-full mx-auto px-3 sm:px-5 py-4 space-y-5">
+
+    <!-- شاشة تسجيل الدخول -->
+    <div id="adminLoginCard" class="max-w-md mx-auto my-8 bg-white dark:bg-[#1b2230] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
+      <div class="text-center space-y-1.5">
+        <div class="w-12 h-12 mx-auto rounded-2xl bg-amber-500/15 text-amber-500 flex items-center justify-center text-xl">
+          <i class="fa-solid fa-shield-halved"></i>
+        </div>
+        <h2 class="text-xl font-black">إدارة مكتبة مجلة الكامل</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400">التحكم بشجرة المجلدات والبوسترات والفحص التلقائي على Windows</p>
+      </div>
+
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-bold mb-1">كلمة مرور المدير</label>
+          <input type="password" id="adminPasswordInput" value="77001122"
+            class="w-full px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#11151e] border border-slate-300 dark:border-slate-700 text-sm font-bold focus:outline-none focus:border-sky-500" />
+          <div class="text-[11px] text-amber-500 mt-1">كلمة المرور التجريبية الجاهزة: <strong>77001122</strong></div>
+        </div>
+        <button onclick="loginAdmin()"
+          class="w-full py-2.5 rounded-xl bg-sky-500 dark:bg-[#00d2ff] text-slate-950 font-black text-sm shadow-lg transition">
+          دخول لوحة الإدارة
+        </button>
+        <button onclick="closeAdminPanel()"
+          class="w-full py-2 rounded-xl bg-slate-200 dark:bg-[#232a3a] text-xs font-bold">
+          العودة للمكتبة
+        </button>
+      </div>
+    </div>
+
+    <!-- محتوى لوحة الإدارة -->
+    <div id="adminDashboardBody" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1b2230] border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+        <div>
+          <h2 class="text-lg font-black flex items-center gap-2">
+            <i class="fa-solid fa-folder-tree text-amber-500"></i>
+            <span>لوحة تحكم شجرة المجلدات (Windows Server)</span>
+          </h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">أضف مجلداً أو حلقة في أي مستوى أو شغّل الفحص التلقائي وشاهد النتيجة فوراً</p>
+        </div>
+        <button onclick="closeAdminPanel()"
+          class="px-4 py-2 rounded-full bg-sky-500 dark:bg-[#00d2ff] text-slate-950 font-black text-xs flex items-center gap-1.5">
+          <i class="fa-solid fa-eye"></i>
+          <span>العودة للمكتبة</span>
+        </button>
+      </div>
+
+      <!-- بطاقات الإحصاء -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="bg-white dark:bg-[#1b2230] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
+          <div class="text-xs text-slate-400">إجمالي المجلدات</div>
+          <div id="statFoldersCount" class="text-2xl font-black text-amber-500 mt-1">0</div>
+        </div>
+        <div class="bg-white dark:bg-[#1b2230] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
+          <div class="text-xs text-slate-400">الفيديوهات والحلقات</div>
+          <div id="statVideosCount" class="text-2xl font-black text-sky-500 mt-1">0</div>
+        </div>
+        <div class="bg-white dark:bg-[#1b2230] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
+          <div class="text-xs text-slate-400">البرامج والملفات</div>
+          <div id="statFilesCount" class="text-2xl font-black text-emerald-500 mt-1">0</div>
+        </div>
+        <div class="bg-white dark:bg-[#1b2230] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
+          <div class="text-xs text-slate-400">إجمالي المشاهدات</div>
+          <div id="statTotalViews" class="text-2xl font-black text-rose-500 mt-1">0</div>
+        </div>
+      </div>
+
+      <!-- الفحص التلقائي للمجلدات Auto-Scan -->
+      <div class="bg-white dark:bg-[#1b2230] border border-sky-500/30 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-base font-black text-sky-500 dark:text-[#00d2ff]">
+              <i class="fa-solid fa-radar ml-1"></i> الفحص التلقائي لمجلدات الويندوز (Auto-Scan)
+            </h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+              يفحص مجلد <code dir="ltr" class="text-amber-500">D:\Alkamel-Library</code> ويضيف المواسم والحلقات والبرامج الجديدة تلقائياً مع قراءة <code dir="ltr">poster.jpg</code>
+            </p>
+          </div>
+          <button id="btnRunAutoScan" onclick="runAutoScan()"
+            class="px-5 py-2.5 rounded-full bg-[#00b87c] hover:bg-emerald-500 text-white font-black text-xs sm:text-sm flex items-center gap-2 shadow-lg transition">
+            <i id="autoScanSpinner" class="fa-solid fa-rotate"></i>
+            <span>فحص وتحديث الفهرس الآن</span>
+          </button>
+        </div>
+        <div id="autoScanResultMsg" class="hidden text-xs p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 font-bold"></div>
+      </div>
+
+      <!-- نموذج إضافة مجلد أو ملف داخل أي مسار -->
+      <div class="bg-white dark:bg-[#1b2230] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+        <h3 class="text-base font-black">إضافة مجلد فرعي أو مادة جديدة داخل الشجرة</h3>
+        <form onsubmit="handleAddNode(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs sm:text-sm">
+          <div>
+            <label class="block text-xs font-bold mb-1">المجلد الأب (المسار داخل المكتبة) *</label>
+            <select id="parentFolderSelect"
+              class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#11151e] border border-slate-300 dark:border-slate-700 font-bold">
+              <!-- يُحقن بجميع المجلدات المتاحة -->
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold mb-1">نوع العنصر *</label>
+            <select id="newNodeType" onchange="toggleNewNodeFields()"
+              class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#11151e] border border-slate-300 dark:border-slate-700 font-bold">
+              <option value="folder">مجلد جديد (Folder)</option>
+              <option value="video">فيديو / حلقة للبث (Stream)</option>
+              <option value="download">ملف / تطبيق للتحميل (Download)</option>
+              <option value="article">مقالة / تقرير للقراءة</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold mb-1">الاسم الظاهر للمشتركين *</label>
+            <input type="text" id="newNodeTitle" required placeholder="مثال: مسلسلات شامية 2026 أو الحلقة 4"
+              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#11151e] border border-slate-300 dark:border-slate-700" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold mb-1">الوصف الفرعي / التصنيف</label>
+            <input type="text" id="newNodeSubtitle" placeholder="مثال: قسم رئيسي / جودة 1080p / حجم 45 MB"
+              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#11151e] border border-slate-300 dark:border-slate-700" />
+          </div>
+
+          <div id="newNodePathWrapper" class="sm:col-span-2">
+            <label class="block text-xs font-bold mb-1">مسار الملف أو المجلد على Windows</label>
+            <input type="text" id="newNodeWinPath" dir="ltr" placeholder="D:\Alkamel-Library\Series\Arabic\Ramadan-2026\..."
+              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#11151e] border border-slate-300 dark:border-slate-700 font-mono text-xs" />
+          </div>
+
+          <div id="newNodeArticleWrapper" class="hidden sm:col-span-2">
+            <label class="block text-xs font-bold mb-1">نص المقالة أو التقرير</label>
+            <textarea id="newNodeArticleBody" rows="3" placeholder="اكتب نص المقالة ليتمكن المشتركون من قراءتها مباشرة..."
+              class="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#11151e] border border-slate-300 dark:border-slate-700"></textarea>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold mb-1">تصميم الغلاف (Poster)</label>
+            <select id="newNodeGradient"
+              class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#11151e] border border-slate-300 dark:border-slate-700 text-xs">
+              <option value="from-amber-700 via-orange-900 to-slate-950">ذهبي رمضاني / درامي</option>
+              <option value="from-sky-700 via-blue-950 to-slate-950">أزرق ليلي / سينمائي</option>
+              <option value="from-emerald-700 via-teal-950 to-slate-950">أخضر إسلامي / وثائقي</option>
+              <option value="from-rose-700 via-red-950 to-slate-950">أحمر أكشن / إثارة</option>
+              <option value="from-indigo-700 via-purple-950 to-slate-950">بنفسجي تقني / ألعاب</option>
+            </select>
+          </div>
+
+          <div class="flex items-end">
+            <button type="submit"
+              class="w-full py-2.5 rounded-xl bg-sky-500 dark:bg-[#00d2ff] text-slate-950 font-black text-sm shadow-lg transition">
+              <i class="fa-solid fa-plus ml-1"></i> إضافة إلى شجرة المكتبة
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================= -->
+  <!-- 5. القائمة الجانبية المنزلقة (Slide-Out Drawer)           -->
+  <!-- ========================================================= -->
+  <div id="sideDrawerBackdrop" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" onclick="toggleDrawer(false)">
+    <aside onclick="event.stopPropagation()"
+      class="w-72 max-w-[82vw] h-full bg-white dark:bg-[#171c28] border-l border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between shadow-2xl">
+      <div class="space-y-5">
+        <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div>
+            <div class="text-xl font-black text-slate-900 dark:text-white">
+              مجلة <span class="text-sky-500 dark:text-[#00d2ff]">الكامل</span>
+            </div>
+            <div class="text-[11px] text-slate-400">مكتبة الشبكة المحلية المجانية</div>
+          </div>
+          <button onclick="toggleDrawer(false)" class="w-8 h-8 rounded-full bg-slate-200 dark:bg-[#232a3a] flex items-center justify-center text-xs">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <nav class="space-y-1.5 text-sm font-bold">
+          <button onclick="toggleDrawer(false); clearSearch(); navigateToPath([]);"
+            class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#232a3a] flex items-center gap-3 text-right transition">
+            <i class="fa-solid fa-house text-sky-500 w-5"></i>
+            <span>المكتبة الرئيسية</span>
+          </button>
+
+          <button onclick="toggleDrawer(false); openLiveTvModal();"
+            class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#232a3a] flex items-center gap-3 text-right transition">
+            <i class="fa-solid fa-tv text-rose-500 w-5"></i>
+            <span>البث المباشر والقنوات</span>
+          </button>
+
+          <button onclick="toggleDrawer(false); document.getElementById('sortSelect').value='newest'; renderCurrentFolder();"
+            class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#232a3a] flex items-center gap-3 text-right transition">
+            <i class="fa-solid fa-sparkles text-emerald-500 w-5"></i>
+            <span>الأحدث إضافة</span>
+          </button>
+
+          <button onclick="toggleDrawer(false); document.getElementById('sortSelect').value='views'; renderCurrentFolder();"
+            class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#232a3a] flex items-center gap-3 text-right transition">
+            <i class="fa-solid fa-fire text-amber-500 w-5"></i>
+            <span>الأكثر مشاهدة</span>
+          </button>
+
+          <div class="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800">
+            <button onclick="toggleDrawer(false); openAdminPanel();"
+              class="w-full px-3.5 py-2.5 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 flex items-center gap-3 text-right transition">
+              <i class="fa-solid fa-sliders w-5"></i>
+              <span>لوحة تحكم المدير (Admin)</span>
+            </button>
+          </div>
+        </nav>
+      </div>
+
+      <div class="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs text-slate-400">
+        <div class="flex items-center justify-between">
+          <span>حالة السيرفر:</span>
+          <span class="text-emerald-400 font-bold">● متصل محلياً</span>
+        </div>
+        <div dir="ltr" class="font-mono text-[11px] bg-slate-100 dark:bg-[#11151e] px-2.5 py-1.5 rounded-lg text-center">
+          http://30.30.30.30:8080
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 6. نافذة مشغل الفيديو والصوت + VLC و MX Player            -->
+  <!-- ========================================================= -->
+  <div id="videoModal" class="hidden fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closeVideoModal()">
+    <div class="bg-white dark:bg-[#171c28] border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-3xl overflow-hidden shadow-2xl">
+      <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="px-2.5 py-0.5 rounded-md bg-sky-500/15 text-sky-500 dark:text-[#00d2ff] text-[11px] font-extrabold shrink-0">فيديو</span>
+          <h3 id="videoModalTitle" class="font-black text-sm sm:text-base truncate">عنوان الفيديو</h3>
+        </div>
+        <button onclick="closeVideoModal()" class="w-8 h-8 rounded-full bg-rose-500/15 text-rose-500 hover:bg-rose-500 hover:text-white flex items-center justify-center shrink-0 transition">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <!-- مشغل الفيديو الحقيقي / المحاكي -->
+      <div class="bg-black relative">
+        <video id="html5VideoPlayer" controls playsinline class="w-full max-h-[52vh] bg-black"
+          poster="https://placehold.co/800x450/11151e/00d2ff?text=Alkamel+Magazine+Stream">
+          <source src="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4" type="video/mp4" />
+        </video>
+      </div>
+
+      <div class="p-4 sm:p-5 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span id="videoModalSubtitle" class="text-slate-500 dark:text-slate-400">مسار الملف</span>
+          <span class="font-bold text-amber-500"><i class="fa-solid fa-eye ml-1"></i> <span id="videoModalViews">0</span> مشاهدة</span>
+        </div>
+
+        <div dir="ltr" id="videoModalWinPath" class="text-[11px] font-mono bg-slate-100 dark:bg-[#11151e] px-3 py-1.5 rounded-xl text-slate-500 dark:text-slate-400 truncate">
+          D:\Alkamel-Library\...
+        </div>
+
+        <!-- أزرار المشغلات الخارجية والتحميل -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+          <a id="btnOpenVLC" href="#" onclick="notifyExternalPlayer(event, 'VLC')"
+            class="py-2.5 px-3 rounded-xl bg-[#f97316] hover:bg-orange-500 text-white font-black text-xs flex items-center justify-center gap-2 shadow transition">
+            <i class="fa-solid fa-cone"></i>
+            <span>فتح في VLC</span>
+          </a>
+          <a id="btnOpenMX" href="#" onclick="notifyExternalPlayer(event, 'MX Player')"
+            class="py-2.5 px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow transition">
+            <i class="fa-solid fa-play-circle"></i>
+            <span>فتح في MX Player</span>
+          </a>
+          <button onclick="triggerDirectDownloadFromVideo()"
+            class="py-2.5 px-3 rounded-xl bg-slate-200 dark:bg-[#232a3a] hover:bg-slate-300 dark:hover:bg-slate-700 font-extrabold text-xs flex items-center justify-center gap-2 transition">
+            <i class="fa-solid fa-download"></i>
+            <span>تحميل مباشر</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 7. نافذة البث المباشر (أيقونة التلفزيون الحمراء)           -->
+  <!-- ========================================================= -->
+  <div id="liveTvModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closeLiveTvModal()">
+    <div class="bg-white dark:bg-[#171c28] border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-lg p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div class="flex items-center gap-2">
+          <span class="w-3 h-3 rounded-full bg-[#e11d48] animate-ping"></span>
+          <h3 class="text-base font-black">البث المباشر والقنوات المحلية</h3>
+        </div>
+        <button onclick="closeLiveTvModal()" class="w-8 h-8 rounded-full bg-slate-200 dark:bg-[#232a3a] flex items-center justify-center text-xs">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="space-y-2.5">
+        <div onclick="playSampleLiveChannel('قناة الكامل الرياضية 1 (مباريات اليوم)')"
+          class="p-3 rounded-2xl bg-slate-100 dark:bg-[#232a3a] hover:border-rose-500 border border-transparent flex items-center justify-between cursor-pointer transition">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-[#e11d48] text-white flex items-center justify-center"><i class="fa-solid fa-futbol"></i></div>
+            <div>
+              <div class="font-extrabold text-sm">قناة الكامل الرياضية 1</div>
+              <div class="text-[11px] text-emerald-500 font-bold">● بث مباشر 1080p</div>
+            </div>
+          </div>
+          <span class="px-3 py-1 rounded-full bg-rose-500/15 text-rose-500 text-xs font-black">مشاهدة</span>
+        </div>
+
+        <div onclick="playSampleLiveChannel('قناة القرآن الكريم - بث مباشر')"
+          class="p-3 rounded-2xl bg-slate-100 dark:bg-[#232a3a] hover:border-rose-500 border border-transparent flex items-center justify-between cursor-pointer transition">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center"><i class="fa-solid fa-mosque"></i></div>
+            <div>
+              <div class="font-extrabold text-sm">قناة القرآن الكريم</div>
+              <div class="text-[11px] text-emerald-500 font-bold">● بث مباشر مستمر</div>
+            </div>
+          </div>
+          <span class="px-3 py-1 rounded-full bg-rose-500/15 text-rose-500 text-xs font-black">مشاهدة</span>
+        </div>
+
+        <div onclick="playSampleLiveChannel('قناة الأفلام والمسلسلات 24/7')"
+          class="p-3 rounded-2xl bg-slate-100 dark:bg-[#232a3a] hover:border-rose-500 border border-transparent flex items-center justify-between cursor-pointer transition">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center"><i class="fa-solid fa-film"></i></div>
+            <div>
+              <div class="font-extrabold text-sm">قناة الكامل سينما</div>
+              <div class="text-[11px] text-emerald-500 font-bold">● بث متواصل بدون تقطيع</div>
+            </div>
+          </div>
+          <span class="px-3 py-1 rounded-full bg-rose-500/15 text-rose-500 text-xs font-black">مشاهدة</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 8. نافذة قراءة المقالات والتقارير (Reader Modal)           -->
+  <!-- ========================================================= -->
+  <div id="articleModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closeArticleModal()">
+    <div class="bg-white dark:bg-[#171c28] border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <span class="px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-500 text-xs font-extrabold">مقالة وتقرير</span>
+        <button onclick="closeArticleModal()" class="w-8 h-8 rounded-full bg-slate-200 dark:bg-[#232a3a] flex items-center justify-center text-xs">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <div class="p-5 sm:p-6 overflow-y-auto space-y-3">
+        <h3 id="articleModalTitle" class="text-xl font-black leading-snug">عنوان المقالة</h3>
+        <div class="text-xs text-slate-400 flex items-center gap-3">
+          <span id="articleModalMeta">قسم المقالات</span>
+          <span>• <i class="fa-solid fa-eye"></i> <span id="articleModalViews">0</span> قراءة</span>
+        </div>
+        <div id="articleModalContent" class="pt-3 border-t border-slate-200 dark:border-slate-800 text-sm leading-8 text-slate-700 dark:text-slate-200 whitespace-pre-line">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- إشعار عائم (Toast) -->
+  <div id="toastNotification" class="hidden fixed bottom-5 left-4 right-4 sm:right-auto sm:w-96 z-50 bg-slate-900 dark:bg-[#1f2737] text-white border border-sky-500/40 rounded-2xl p-3.5 shadow-2xl flex items-start gap-3">
+    <div class="w-8 h-8 rounded-xl bg-sky-500/20 text-[#00d2ff] flex items-center justify-center shrink-0 mt-0.5">
+      <i class="fa-solid fa-circle-info"></i>
+    </div>
+    <div class="text-xs space-y-0.5">
+      <div id="toastTitle" class="font-black text-sky-400">إشعار</div>
+      <div id="toastBody" class="text-slate-200 leading-relaxed"></div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- المنطق البرمجي لشجرة المجلدات المتداخلة                    -->
+  <!-- ========================================================= -->
+  <script>
+    // شجرة المجلدات الهرمية المتداخلة المطابقة للصور المرفقة
+    const libraryTree = {
+      id: 'root',
+      title: 'المكتبة',
+      type: 'folder',
+      children: [
+        {
+          id: 'islamic-oasis',
+          title: 'الواحة الإسلامية',
+          subtitle: 'قسم رئيسي',
+          type: 'folder',
+          isNew: true,
+          views: 340,
+          gradient: 'from-amber-700 via-indigo-950 to-slate-950',
+          icon: 'fa-book-quran',
+          bannerText: 'الواحة الإسلامية',
+          winPath: 'D:\\Alkamel-Library\\الواحة الإسلامية',
+          children: [
+            {
+              id: 'quran-recitations',
+              title: 'تلاوات خاشعة ومجودة',
+              subtitle: 'الواحة الإسلامية',
+              type: 'folder',
+              isNew: true,
+              views: 210,
+              gradient: 'from-emerald-700 via-teal-950 to-slate-950',
+              icon: 'fa-mosque',
+              bannerText: 'تلاوات مختارة',
+              winPath: 'D:\\Alkamel-Library\\الواحة الإسلامية\\تلاوات',
+              children: [
+                {
+                  id: 'rec-1',
+                  title: 'سورة الكهف كاملة - تلاوة خاشعة',
+                  subtitle: 'MP3 • جودة عالية',
+                  type: 'video',
+                  isNew: true,
+                  views: 95,
+                  gradient: 'from-teal-700 via-emerald-950 to-slate-950',
+                  icon: 'fa-headphones',
+                  bannerText: 'سورة الكهف',
+                  winPath: 'D:\\Alkamel-Library\\الواحة الإسلامية\\تلاوات\\Al-Kahf.mp3'
+                },
+                {
+                  id: 'rec-2',
+                  title: 'أذكار الصباح والمساء كاملة',
+                  subtitle: 'صوتيات إسلامية',
+                  type: 'video',
+                  isNew: false,
+                  views: 140,
+                  gradient: 'from-amber-700 via-stone-900 to-slate-950',
+                  icon: 'fa-hands-praying',
+                  bannerText: 'أذكار المسلم',
+                  winPath: 'D:\\Alkamel-Library\\الواحة الإسلامية\\تلاوات\\Athkar.mp3'
+                }
+              ]
+            },
+            {
+              id: 'islamic-lectures',
+              title: 'محاضرات ودروس دينية',
+              subtitle: 'الواحة الإسلامية',
+              type: 'folder',
+              isNew: false,
+              views: 130,
+              gradient: 'from-sky-800 via-slate-900 to-slate-950',
+              icon: 'fa-microphone-lines',
+              bannerText: 'دروس ومحاضرات',
+              winPath: 'D:\\Alkamel-Library\\الواحة الإسلامية\\محاضرات',
+              children: [
+                {
+                  id: 'lec-1',
+                  title: 'قصص الأنبياء - السلسلة الكاملة',
+                  subtitle: 'فيديو • 720p',
+                  type: 'video',
+                  isNew: true,
+                  views: 88,
+                  gradient: 'from-indigo-800 via-slate-900 to-slate-950',
+                  icon: 'fa-play',
+                  bannerText: 'قصص الأنبياء',
+                  winPath: 'D:\\Alkamel-Library\\الواحة الإسلامية\\محاضرات\\Prophets.mp4'
+                }
+              ]
+            }
+          ]
+        },
+        {
+          id: 'quranic-march',
+          title: 'المسيرة القرآنية',
+          subtitle: 'قسم رئيسي',
+          type: 'folder',
+          isNew: true,
+          views: 280,
+          gradient: 'from-stone-700 via-red-950 to-slate-950',
+          icon: 'fa-landmark',
+          bannerText: 'المسيرة القرآنية',
+          winPath: 'D:\\Alkamel-Library\\المسيرة القرآنية',
+          children: [
+            {
+              id: 'march-lectures',
+              title: 'دروس ومحاضرات ثقافية',
+              subtitle: 'المسيرة القرآنية',
+              type: 'folder',
+              isNew: true,
+              views: 165,
+              gradient: 'from-red-800 via-stone-900 to-slate-950',
+              icon: 'fa-book-open',
+              bannerText: 'محاضرات وثقافة',
+              winPath: 'D:\\Alkamel-Library\\المسيرة القرآنية\\محاضرات',
+              children: [
+                {
+                  id: 'march-vid-1',
+                  title: 'محاضرة ثقافية مختارة - الجزء الأول',
+                  subtitle: 'فيديو • MP4',
+                  type: 'video',
+                  isNew: true,
+                  views: 74,
+                  gradient: 'from-amber-800 via-stone-950 to-black',
+                  icon: 'fa-video',
+                  bannerText: 'الجزء الأول',
+                  winPath: 'D:\\Alkamel-Library\\المسيرة القرآنية\\محاضرات\\Lecture-01.mp4'
+                }
+              ]
+            },
+            {
+              id: 'march-docs',
+              title: 'إصدارات ووثائقيات',
+              subtitle: 'المسيرة القرآنية',
+              type: 'folder',
+              isNew: false,
+              views: 115,
+              gradient: 'from-amber-800 via-slate-900 to-slate-950',
+              icon: 'fa-film',
+              bannerText: 'وثائقيات',
+              winPath: 'D:\\Alkamel-Library\\المسيرة القرآنية\\وثائقيات',
+              children: []
+            }
+          ]
+        },
+        {
+          id: 'movies',
+          title: 'أفلام',
+          subtitle: 'قسم رئيسي',
+          type: 'folder',
+          isNew: true,
+          views: 920,
+          gradient: 'from-sky-700 via-slate-900 to-slate-950',
+          icon: 'fa-film',
+          bannerText: 'قسم الأفلام',
+          winPath: 'D:\\Alkamel-Library\\أفلام',
+          children: [
+            {
+              id: 'action-movies',
+              title: 'أفلام أكشن ومغامرات',
+              subtitle: 'أفلام',
+              type: 'folder',
+              isNew: true,
+              views: 510,
+              gradient: 'from-rose-700 via-orange-950 to-slate-950',
+              icon: 'fa-fire',
+              bannerText: 'أفلام أكشن',
+              winPath: 'D:\\Alkamel-Library\\أفلام\\أكشن',
+              children: [
+                {
+                  id: 'mov-1',
+                  title: 'حارس الصحراء: المهمة الأخيرة (2026)',
+                  subtitle: '1080p • مترجم',
+                  type: 'video',
+                  isNew: true,
+                  views: 430,
+                  gradient: 'from-orange-600 via-red-950 to-slate-950',
+                  icon: 'fa-film',
+                  bannerText: 'حارس الصحراء',
+                  winPath: 'D:\\Alkamel-Library\\أفلام\\أكشن\\Desert-Guardian-2026.mp4'
+                },
+                {
+                  id: 'mov-2',
+                  title: 'سباق السرعة الفائقة (مدبلج)',
+                  subtitle: '720p • مدبلج',
+                  type: 'video',
+                  isNew: false,
+                  views: 310,
+                  gradient: 'from-sky-600 via-indigo-950 to-slate-950',
+                  icon: 'fa-car-burst',
+                  bannerText: 'سباق السرعة',
+                  winPath: 'D:\\Alkamel-Library\\أفلام\\أكشن\\Speed-Race.mp4'
+                }
+              ]
+            },
+            {
+              id: 'arabic-movies',
+              title: 'أفلام عربية',
+              subtitle: 'أفلام',
+              type: 'folder',
+              isNew: true,
+              views: 410,
+              gradient: 'from-amber-600 via-yellow-950 to-slate-950',
+              icon: 'fa-clapperboard',
+              bannerText: 'أفلام عربية',
+              winPath: 'D:\\Alkamel-Library\\أفلام\\عربية',
+              children: [
+                {
+                  id: 'mov-ar-1',
+                  title: 'رحلة الجبل - فيلم درامي عائلي',
+                  subtitle: '1080p • عربي',
+                  type: 'video',
+                  isNew: true,
+                  views: 220,
+                  gradient: 'from-emerald-700 via-slate-900 to-slate-950',
+                  icon: 'fa-film',
+                  bannerText: 'رحلة الجبل',
+                  winPath: 'D:\\Alkamel-Library\\أفلام\\عربية\\Mountain-Journey.mp4'
+                }
+              ]
+            }
+          ]
+        },
+        {
+          id: 'series',
+          title: 'مسلسلات',
+          subtitle: 'قسم رئيسي',
+          type: 'folder',
+          isNew: true,
+          views: 1450,
+          gradient: 'from-orange-700 via-amber-950 to-slate-950',
+          icon: 'fa-tv',
+          bannerText: 'قسم المسلسلات',
+          winPath: 'D:\\Alkamel-Library\\مسلسلات',
+          children: [
+            {
+              id: 'arabic-series',
+              title: 'مسلسلات عربية',
+              subtitle: 'قسم رئيسي',
+              type: 'folder',
+              isNew: true,
+              views: 680,
+              gradient: 'from-orange-600 via-red-950 to-slate-950',
+              icon: 'fa-star-and-crescent',
+              bannerText: 'مسلسلات عربية',
+              winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية',
+              children: [
+                {
+                  id: 'ramadan-2026',
+                  title: 'رمضانية 2026',
+                  subtitle: 'مسلسلات عربية',
+                  type: 'folder',
+                  isNew: true,
+                  views: 590,
+                  gradient: 'from-sky-800 via-indigo-950 to-slate-950',
+                  icon: 'fa-moon',
+                  bannerText: 'مسلسلات رمضان 2026',
+                  winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026',
+                  children: [
+                    {
+                      id: 'gulf-2026',
+                      title: 'الخليجية 2026',
+                      subtitle: 'مسلسلات',
+                      type: 'folder',
+                      isNew: true,
+                      views: 240,
+                      gradient: 'from-blue-800 via-slate-900 to-slate-950',
+                      icon: 'fa-moon',
+                      bannerText: 'مسلسلات رمضان 2026',
+                      winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026\\الخليجية 2026',
+                      children: [
+                        {
+                          id: 'ep-gulf-1',
+                          title: 'مسلسل درب الوفاء - الحلقة 1',
+                          subtitle: '1080p • MP4',
+                          type: 'video',
+                          isNew: true,
+                          views: 150,
+                          gradient: 'from-amber-700 via-slate-900 to-slate-950',
+                          icon: 'fa-play',
+                          bannerText: 'الحلقة 1',
+                          winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026\\الخليجية 2026\\EP01.mp4'
+                        },
+                        {
+                          id: 'ep-gulf-2',
+                          title: 'مسلسل درب الوفاء - الحلقة 2',
+                          subtitle: '1080p • MP4',
+                          type: 'video',
+                          isNew: true,
+                          views: 112,
+                          gradient: 'from-amber-700 via-slate-900 to-slate-950',
+                          icon: 'fa-play',
+                          bannerText: 'الحلقة 2',
+                          winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026\\الخليجية 2026\\EP02.mp4'
+                        }
+                      ]
+                    },
+                    {
+                      id: 'egypt-2026',
+                      title: 'المصرية 2026',
+                      subtitle: 'مسلسلات',
+                      type: 'folder',
+                      isNew: true,
+                      views: 310,
+                      gradient: 'from-indigo-800 via-slate-900 to-slate-950',
+                      icon: 'fa-moon',
+                      bannerText: 'مسلسلات رمضان 2026',
+                      winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026\\المصرية 2026',
+                      children: [
+                        {
+                          id: 'ep-eg-1',
+                          title: 'مسلسل فرسان النيل - الحلقة 1',
+                          subtitle: '1080p • MKV',
+                          type: 'video',
+                          isNew: true,
+                          views: 190,
+                          gradient: 'from-sky-700 via-slate-900 to-slate-950',
+                          icon: 'fa-play',
+                          bannerText: 'الحلقة 1',
+                          winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026\\المصرية 2026\\EP01.mkv'
+                        }
+                      ]
+                    },
+                    {
+                      id: 'programs-2026',
+                      title: 'برامج 2026',
+                      subtitle: 'مسلسلات',
+                      type: 'folder',
+                      isNew: true,
+                      views: 145,
+                      gradient: 'from-teal-800 via-slate-900 to-slate-950',
+                      icon: 'fa-microphone',
+                      bannerText: 'برامج 2026',
+                      winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026\\برامج 2026',
+                      children: []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              id: 'turkish-series',
+              title: 'مسلسلات تركية',
+              subtitle: 'قسم رئيسي',
+              type: 'folder',
+              isNew: true,
+              views: 420,
+              gradient: 'from-amber-600 via-red-900 to-slate-950',
+              icon: 'fa-crown',
+              bannerText: 'مسلسلات تركية',
+              winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات تركية',
+              children: [
+                {
+                  id: 'tr-1',
+                  title: 'قيامة الفرسان - الموسم الأول (مدبلج)',
+                  subtitle: 'مجلد مسلسل',
+                  type: 'folder',
+                  isNew: true,
+                  views: 215,
+                  gradient: 'from-orange-700 via-stone-900 to-slate-950',
+                  icon: 'fa-shield',
+                  bannerText: 'قيامة الفرسان',
+                  winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات تركية\\قيامة الفرسان',
+                  children: [
+                    {
+                      id: 'tr-ep-1',
+                      title: 'قيامة الفرسان - الحلقة 1',
+                      subtitle: '1080p • مدبلج',
+                      type: 'video',
+                      isNew: true,
+                      views: 130,
+                      gradient: 'from-orange-700 via-stone-900 to-slate-950',
+                      icon: 'fa-play',
+                      bannerText: 'الحلقة 1',
+                      winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات تركية\\قيامة الفرسان\\EP01.mp4'
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              id: 'foreign-series',
+              title: 'مسلسلات أجنبية',
+              subtitle: 'قسم رئيسي',
+              type: 'folder',
+              isNew: true,
+              views: 350,
+              gradient: 'from-yellow-700 via-slate-900 to-slate-950',
+              icon: 'fa-globe',
+              bannerText: 'مسلسلات أجنبية',
+              winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات أجنبية',
+              children: []
+            },
+            {
+              id: 'korean-series',
+              title: 'مسلسلات كورية',
+              subtitle: 'قسم رئيسي',
+              type: 'folder',
+              isNew: true,
+              views: 290,
+              gradient: 'from-red-700 via-amber-950 to-slate-950',
+              icon: 'fa-dragon',
+              bannerText: 'مسلسلات آسيوية',
+              winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات كورية',
+              children: []
+            }
+          ]
+        },
+        {
+          id: 'apps-games',
+          title: 'برامج وألعاب',
+          subtitle: 'قسم رئيسي',
+          type: 'folder',
+          isNew: true,
+          views: 610,
+          gradient: 'from-emerald-700 via-cyan-950 to-slate-950',
+          icon: 'fa-gamepad',
+          bannerText: 'برامج وألعاب',
+          winPath: 'D:\\Alkamel-Library\\برامج وألعاب',
+          children: [
+            {
+              id: 'apk-folder',
+              title: 'تطبيقات أندرويد APK',
+              subtitle: 'برامج وألعاب',
+              type: 'folder',
+              isNew: true,
+              views: 340,
+              gradient: 'from-emerald-600 via-teal-950 to-slate-950',
+              icon: 'fa-robot',
+              bannerText: 'تطبيقات APK',
+              winPath: 'D:\\Alkamel-Library\\برامج وألعاب\\APK',
+              children: [
+                {
+                  id: 'app-vlc',
+                  title: 'مشغل VLC للأندرويد (آخر إصدار APK)',
+                  subtitle: 'APK • 38 MB',
+                  type: 'download',
+                  isNew: true,
+                  views: 210,
+                  gradient: 'from-orange-600 via-amber-950 to-slate-950',
+                  icon: 'fa-cone',
+                  bannerText: 'VLC Android',
+                  winPath: 'D:\\Alkamel-Library\\برامج وألعاب\\APK\\VLC-Android-3.5.apk'
+                },
+                {
+                  id: 'app-mx',
+                  title: 'مشغل MX Player Pro للأندرويد',
+                  subtitle: 'APK • 42 MB',
+                  type: 'download',
+                  isNew: true,
+                  views: 185,
+                  gradient: 'from-sky-600 via-blue-950 to-slate-950',
+                  icon: 'fa-play-circle',
+                  bannerText: 'MX Player',
+                  winPath: 'D:\\Alkamel-Library\\برامج وألعاب\\APK\\MX-Player-Pro.apk'
+                }
+              ]
+            },
+            {
+              id: 'pc-soft',
+              title: 'برامج كمبيوتر Windows',
+              subtitle: 'برامج وألعاب',
+              type: 'folder',
+              isNew: false,
+              views: 270,
+              gradient: 'from-blue-700 via-indigo-950 to-slate-950',
+              icon: 'fa-desktop',
+              bannerText: 'برامج Windows',
+              winPath: 'D:\\Alkamel-Library\\برامج وألعاب\\Windows',
+              children: [
+                {
+                  id: 'soft-pack',
+                  title: 'حزمة برامج الصيانة والتعريفات 2026',
+                  subtitle: 'ZIP • 420 MB',
+                  type: 'download',
+                  isNew: true,
+                  views: 160,
+                  gradient: 'from-indigo-600 via-slate-900 to-slate-950',
+                  icon: 'fa-file-zipper',
+                  bannerText: 'حزمة الصيانة',
+                  winPath: 'D:\\Alkamel-Library\\برامج وألعاب\\Windows\\Tools-2026.zip'
+                }
+              ]
+            }
+          ]
+        },
+        {
+          id: 'articles',
+          title: 'مقالات وتقارير',
+          subtitle: 'قسم رئيسي',
+          type: 'folder',
+          isNew: false,
+          views: 190,
+          gradient: 'from-purple-700 via-slate-900 to-slate-950',
+          icon: 'fa-newspaper',
+          bannerText: 'مقالات وتقارير',
+          winPath: 'D:\\Alkamel-Library\\مقالات وتقارير',
+          children: [
+            {
+              id: 'art-1',
+              title: 'دليل تسريع البث المحلي على الجوال والكمبيوتر',
+              subtitle: 'تقرير تقني',
+              type: 'article',
+              isNew: true,
+              views: 120,
+              gradient: 'from-cyan-700 via-slate-900 to-slate-950',
+              icon: 'fa-file-lines',
+              bannerText: 'دليل البث المحلي',
+              winPath: 'D:\\Alkamel-Library\\مقالات وتقارير\\streaming-guide.txt',
+              articleBody: 'تتيح لك منصة مجلة الكامل مشاهدة الأفلام والمسلسلات وتحميل البرامج بسرعة الشبكة المحلية الكاملة دون استهلاك رصيد الإنترنت.\n\nللحصول على أفضل تجربة مشاهدة على هواتف الأندرويد:\n1. يمكنك المشاهدة مباشرة داخل المتصفح مع دعم التقديم والتأخير السريع.\n2. للملفات عالية الدقة (1080p / MKV)، ننصح بالضغط على زر (فتح في VLC) أو (MX Player) لضمان فك تشفير عتادي سلس.\n3. جميع الملفات في قسم البرامج والألعاب يتم تحميلها مباشرة من السيرفر المحلي بأقصى سرعة متاحة.'
+            }
+          ]
+        }
+      ]
+    };
+
+    // مسار التنقل الحالي (مصفوفة من معرفات المجلدات بدءاً من الجذر)
+    let currentPathIds = [];
+    let currentSearchQuery = '';
+    let isAdminAuthenticated = false;
+    let currentVideoNode = null;
+    let autoScanRan = false;
+    let toastTimer = null;
+
+    // تهيئة الواجهة
+    document.addEventListener('DOMContentLoaded', () => {
+      renderQuickCategories();
+      renderCurrentFolder();
+    });
+
+    // إيجاد مجلد معين عبر مصفوفة مسار المعرفات
+    function getNodeByPath(pathIds) {
+      let node = libraryTree;
+      for (const id of pathIds) {
+        if (!node.children) return libraryTree;
+        const found = node.children.find(c => c.id === id);
+        if (!found) return libraryTree;
+        node = found;
+      }
+      return node;
+    }
+
+    // التنقل إلى مسار محدد
+    function navigateToPath(pathIds) {
+      currentPathIds = [...pathIds];
+      closeAdminPanel();
+      renderCurrentFolder();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function navigateBack() {
+      if (currentPathIds.length > 0) {
+        currentPathIds.pop();
+        renderCurrentFolder();
+      }
+    }
+
+    // فتح مجلد فرعي داخل المسار الحالي
+    function openFolder(folderId) {
+      if (currentSearchQuery) {
+        // إيجاد المسار الكامل للمجلد عند النقر عليه من نتائج البحث
+        const fullPath = findPathToNode(libraryTree, folderId);
+        clearSearch();
+        if (fullPath) {
+          navigateToPath(fullPath);
+          return;
+        }
+      }
+      currentPathIds.push(folderId);
+      renderCurrentFolder();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function findPathToNode(node, targetId, path = []) {
+      if (node.id === targetId) return path;
+      if (!node.children) return null;
+      for (const child of node.children) {
+        const res = findPathToNode(child, targetId, [...path, child.id]);
+        if (res) return res;
+      }
+      return null;
+    }
+
+    // تحديث شريط المسار (Breadcrumbs)
+    function renderBreadcrumbs() {
+      const container = document.getElementById('breadcrumbsTrail');
+      const backBtn = document.getElementById('btnGoBack');
+
+      if (currentSearchQuery) {
+        backBtn.classList.add('hidden');
+        container.innerHTML = `
+          <button onclick="clearSearch()" class="text-sky-500 dark:text-[#00d2ff] hover:underline">المكتبة</button>
+          <span class="text-slate-400 mx-1">&lt;</span>
+          <span class="text-slate-800 dark:text-white">نتائج البحث: "${currentSearchQuery}"</span>
+        `;
+        return;
+      }
+
+      if (currentPathIds.length > 0) {
+        backBtn.classList.remove('hidden');
+      } else {
+        backBtn.classList.add('hidden');
+      }
+
+      let html = `
+        <button onclick="navigateToPath([])"
+          class="${currentPathIds.length === 0 ? 'text-slate-900 dark:text-white text-base sm:text-lg' : 'text-sky-500 dark:text-[#00d2ff] hover:underline'}">
+          المكتبة
+        </button>
+      `;
+
+      let tempNode = libraryTree;
+      currentPathIds.forEach((id, idx) => {
+        const found = tempNode.children?.find(c => c.id === id);
+        if (found) {
+          tempNode = found;
+          const isLast = idx === currentPathIds.length - 1;
+          const slicePath = JSON.stringify(currentPathIds.slice(0, idx + 1)).replace(/"/g, "'");
+          html += `
+            <span class="text-slate-400 mx-1">&lt;</span>
+            <button onclick="navigateToPath(${slicePath})"
+              class="${isLast ? 'text-slate-900 dark:text-white font-black' : 'text-sky-500 dark:text-[#00d2ff] hover:underline'}">
+              ${found.title}
+            </button>
+          `;
+        }
+      });
+
+      container.innerHTML = html;
+    }
+
+    // جمع جميع العناصر للبحث الشامل
+    function flattenTree(node, results = []) {
+      if (node.children) {
+        for (const child of node.children) {
+          results.push(child);
+          flattenTree(child, results);
+        }
+      }
+      return results;
+    }
+
+    // رسم محتويات المجلد الحالي أو نتائج البحث
+    function renderCurrentFolder() {
+      renderBreadcrumbs();
+      const sortBy = document.getElementById('sortSelect').value;
+      const grid = document.getElementById('itemsGrid');
+      const emptyState = document.getElementById('emptyFolderState');
+      const countPill = document.getElementById('itemsCountPill');
+
+      let items = [];
+      if (currentSearchQuery) {
+        const all = flattenTree(libraryTree);
+        const q = currentSearchQuery.toLowerCase();
+        items = all.filter(item =>
+          item.title.toLowerCase().includes(q) ||
+          (item.subtitle && item.subtitle.toLowerCase().includes(q))
+        );
+      } else {
+        const currentFolder = getNodeByPath(currentPathIds);
+        items = [...(currentFolder.children || [])];
+      }
+
+      // الترتيب
+      if (sortBy === 'newest') {
+        items.sort((a, b) => (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0));
+      } else if (sortBy === 'views') {
+        items.sort((a, b) => (b.views || 0) - (a.views || 0));
+      }
+
+      const foldersCount = items.filter(i => i.type === 'folder').length;
+      if (foldersCount === items.length && items.length > 0) {
+        countPill.textContent = `${items.length} مجلد`;
+      } else {
+        countPill.textContent = `${items.length} عنصر`;
+      }
+
+      if (items.length === 0) {
+        grid.innerHTML = '';
+        emptyState.classList.remove('hidden');
+        return;
+      }
+
+      emptyState.classList.add('hidden');
+      grid.innerHTML = items.map(item => buildCardHTML(item)).join('');
+    }
+
+    // بناء بطاقة مطابقة للصور المرفقة (شارة جديد خضراء أعلى اليمين، شارة مجلد صفراء أسفل اليمين، مشاهدات أسفل اليسار)
+    function buildCardHTML(item) {
+      const isFolder = item.type === 'folder';
+      const isVideo = item.type === 'video';
+      const isDownload = item.type === 'download';
+
+      let badgeText = 'مجلد';
+      let badgeClasses = 'bg-[#d49b1a] text-slate-950';
+      if (isVideo) {
+        badgeText = 'فيديو';
+        badgeClasses = 'bg-sky-500 text-slate-950';
+      } else if (isDownload) {
+        badgeText = 'تحميل';
+        badgeClasses = 'bg-rose-500 text-white';
+      } else if (item.type === 'article') {
+        badgeText = 'مقالة';
+        badgeClasses = 'bg-purple-500 text-white';
+      }
+
+      const clickHandler = isFolder
+        ? `openFolder('${item.id}')`
+        : `openMediaItem('${item.id}')`;
+
+      return `
+        <div onclick="${clickHandler}" class="card-press cursor-pointer group flex flex-col">
+          <!-- إطار البوستر العمودي -->
+          <div class="relative poster-aspect w-full rounded-2xl overflow-hidden bg-gradient-to-br ${item.gradient || 'from-slate-800 to-slate-950'} border border-slate-300/60 dark:border-slate-700/70 shadow-lg">
+            <div class="absolute inset-0 poster-pattern opacity-40"></div>
+            <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/30"></div>
+
+            <!-- شارة "جديد" الخضراء أعلى اليمين -->
+            ${
+              item.isNew
+                ? `<span class="absolute top-2.5 right-2.5 z-10 px-2.5 py-0.5 rounded-lg bg-[#00b87c] text-white text-[11px] font-black shadow-md">
+                    جديد
+                  </span>`
+                : ''
+            }
+
+            <!-- محتوى الغلاف الفني في المنتصف -->
+            <div class="absolute inset-0 flex flex-col items-center justify-center p-3 text-center">
+              <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center text-white text-xl sm:text-2xl mb-2.5 group-hover:scale-110 transition-transform shadow-lg">
+                <i class="fa-solid ${item.icon || 'fa-folder'}"></i>
+              </div>
+              <div class="px-2.5 py-1 rounded-xl bg-black/45 backdrop-blur-xs border border-white/15 text-white font-black text-xs sm:text-sm leading-snug line-clamp-2 shadow">
+                ${item.bannerText || item.title}
+              </div>
+            </div>
+
+            <!-- شارة "مجلد / فيديو / تحميل" الصفراء أسفل اليمين -->
+            <span class="absolute bottom-2.5 right-2.5 z-10 px-2.5 py-0.5 rounded-lg ${badgeClasses} text-[11px] font-black shadow">
+              ${badgeText}
+            </span>
+
+            <!-- عداد المشاهدات أسفل اليسار -->
+            <div class="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-1 text-[11px] font-extrabold text-rose-400 bg-black/55 px-2 py-0.5 rounded-md backdrop-blur-xs">
+              <span>${item.views || 0}</span>
+              <i class="fa-regular fa-eye"></i>
+            </div>
+          </div>
+
+          <!-- العنوان والتصنيف أسفل البطاقة -->
+          <div class="pt-2 px-0.5 text-right">
+            <h3 class="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-slate-100 line-clamp-1 group-hover:text-sky-500 dark:group-hover:text-[#00d2ff] transition-colors">
+              ${item.title}
+            </h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+              ${item.subtitle || (isFolder ? 'قسم رئيسي' : 'ملف')}
+            </p>
+          </div>
+        </div>
+      `;
+    }
+
+    // البحث الفوري
+    function toggleSearchBar(forceState) {
+      const panel = document.getElementById('searchBarPanel');
+      const input = document.getElementById('globalSearchInput');
+      const shouldShow = typeof forceState === 'boolean' ? forceState : panel.classList.contains('hidden');
+      if (shouldShow) {
+        panel.classList.remove('hidden');
+        input.focus();
+      } else {
+        panel.classList.add('hidden');
+        clearSearch();
+      }
+    }
+
+    function handleSearch(val) {
+      currentSearchQuery = val.trim();
+      const clearBtn = document.getElementById('clearSearchBtn');
+      if (currentSearchQuery) clearBtn.classList.remove('hidden');
+      else clearBtn.classList.add('hidden');
+      renderCurrentFolder();
+    }
+
+    function clearSearch() {
+      currentSearchQuery = '';
+      document.getElementById('globalSearchInput').value = '';
+      document.getElementById('clearSearchBtn').classList.add('hidden');
+      renderCurrentFolder();
+    }
+
+    // قائمة الأقسام السريعة في الشريط العلوي
+    function renderQuickCategories() {
+      const list = document.getElementById('quickCategoriesList');
+      list.innerHTML = `
+        <button onclick="toggleCategoriesPopover(false); clearSearch(); navigateToPath([]);"
+          class="px-3 py-1.5 rounded-full bg-sky-500/15 text-sky-600 dark:text-[#00d2ff] text-xs font-extrabold">
+          المكتبة الرئيسية
+        </button>
+      ` + libraryTree.children.map(cat => `
+        <button onclick="toggleCategoriesPopover(false); clearSearch(); navigateToPath(['${cat.id}']);"
+          class="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-[#232a3a] hover:bg-sky-500 hover:text-slate-950 text-xs font-bold transition">
+          ${cat.title}
+        </button>
+      `).join('');
+    }
+
+    function toggleCategoriesPopover(forceState) {
+      const pop = document.getElementById('categoriesPopover');
+      const show = typeof forceState === 'boolean' ? forceState : pop.classList.contains('hidden');
+      if (show) {
+        renderQuickCategories();
+        pop.classList.remove('hidden');
+      } else {
+        pop.classList.add('hidden');
+      }
+    }
+
+    // القائمة الجانبية
+    function toggleDrawer(open) {
+      const drawer = document.getElementById('sideDrawerBackdrop');
+      if (open) drawer.classList.remove('hidden');
+      else drawer.classList.add('hidden');
+    }
+
+    // تبديل الوضع الليلي / النهاري
+    function toggleTheme() {
+      const html = document.documentElement;
+      const isDark = html.classList.toggle('dark');
+      const icon = document.getElementById('themeIcon');
+      icon.className = isDark ? 'fa-solid fa-sun text-amber-400' : 'fa-solid fa-moon text-slate-700';
+    }
+
+    // فتح مادة (فيديو / تحميل / مقالة)
+    function findNodeById(node, id) {
+      if (node.id === id) return node;
+      if (!node.children) return null;
+      for (const child of node.children) {
+        const res = findNodeById(child, id);
+        if (res) return res;
+      }
+      return null;
+    }
+
+    function openMediaItem(id) {
+      const item = findNodeById(libraryTree, id);
+      if (!item) return;
+
+      item.views = (item.views || 0) + 1;
+      renderCurrentFolder();
+
+      if (item.type === 'video') {
+        currentVideoNode = item;
+        document.getElementById('videoModalTitle').textContent = item.title;
+        document.getElementById('videoModalSubtitle').textContent = item.subtitle || 'بث مباشر';
+        document.getElementById('videoModalViews').textContent = item.views;
+        document.getElementById('videoModalWinPath').textContent = item.winPath || 'D:\\Alkamel-Library\\media.mp4';
+        document.getElementById('videoModal').classList.remove('hidden');
+        const vid = document.getElementById('html5VideoPlayer');
+        vid.currentTime = 0;
+        vid.play().catch(() => {});
+      } else if (item.type === 'download') {
+        const fileName = (item.winPath || item.title).split('\\').pop();
+        showToast(
+          'بدأ التحميل المباشر من السيرفر',
+          `جارٍ تحميل (${fileName}) بسرعة الشبكة المحلية (50 MB/s)...`
+        );
+      } else if (item.type === 'article') {
+        document.getElementById('articleModalTitle').textContent = item.title;
+        document.getElementById('articleModalMeta').textContent = item.subtitle || 'مقالات وتقارير';
+        document.getElementById('articleModalViews').textContent = item.views;
+        document.getElementById('articleModalContent').textContent = item.articleBody || 'محتوى المقالة متاح للقراءة.';
+        document.getElementById('articleModal').classList.remove('hidden');
+      }
+    }
+
+    function closeVideoModal() {
+      const vid = document.getElementById('html5VideoPlayer');
+      vid.pause();
+      document.getElementById('videoModal').classList.add('hidden');
+      currentVideoNode = null;
+    }
+
+    function notifyExternalPlayer(e, appName) {
+      e.preventDefault();
+      if (!currentVideoNode) return;
+      const streamUrl = `http://30.30.30.30:8080/stream/${currentVideoNode.id}`;
+      showToast(
+        `تشغيل عبر ${appName}`,
+        `تم إرسال رابط البث المحلي إلى ${appName}:\n${streamUrl}`
+      );
+    }
+
+    function triggerDirectDownloadFromVideo() {
+      if (!currentVideoNode) return;
+      const fileName = (currentVideoNode.winPath || currentVideoNode.title).split('\\').pop();
+      showToast('تحميل الملف', `بدأ تنزيل (${fileName}) مباشرة إلى جهازك.`);
+    }
+
+    function closeArticleModal() {
+      document.getElementById('articleModal').classList.add('hidden');
+    }
+
+    // نافذة البث المباشر
+    function openLiveTvModal() {
+      document.getElementById('liveTvModal').classList.remove('hidden');
+    }
+
+    function closeLiveTvModal() {
+      document.getElementById('liveTvModal').classList.add('hidden');
+    }
+
+    function playSampleLiveChannel(channelName) {
+      closeLiveTvModal();
+      currentVideoNode = {
+        id: 'live-tv',
+        title: channelName,
+        subtitle: 'بث مباشر على الشبكة المحلية',
+        views: 412,
+        winPath: 'rtsp://30.30.30.30:8080/live/stream'
+      };
+      document.getElementById('videoModalTitle').textContent = channelName;
+      document.getElementById('videoModalSubtitle').textContent = 'بث مباشر 1080p';
+      document.getElementById('videoModalViews').textContent = '412';
+      document.getElementById('videoModalWinPath').textContent = 'http://30.30.30.30:8080/live/channel';
+      document.getElementById('videoModal').classList.remove('hidden');
+      document.getElementById('html5VideoPlayer').play().catch(() => {});
+    }
+
+    // =========================================================
+    // لوحة تحكم المدير (Admin Panel)
+    // =========================================================
+    function openAdminPanel() {
+      document.getElementById('libraryMainView').classList.add('hidden');
+      document.getElementById('adminPanelView').classList.remove('hidden');
+      if (isAdminAuthenticated) {
+        document.getElementById('adminLoginCard').classList.add('hidden');
+        document.getElementById('adminDashboardBody').classList.remove('hidden');
+        populateParentFolderSelect();
+        updateAdminStats();
+      } else {
+        document.getElementById('adminLoginCard').classList.remove('hidden');
+        document.getElementById('adminDashboardBody').classList.add('hidden');
+      }
+    }
+
+    function closeAdminPanel() {
+      document.getElementById('adminPanelView').classList.add('hidden');
+      document.getElementById('libraryMainView').classList.remove('hidden');
+      renderCurrentFolder();
+    }
+
+    function loginAdmin() {
+      const pass = document.getElementById('adminPasswordInput').value.trim();
+      if (!pass) {
+        showToast('تنبيه', 'يرجى إدخال كلمة مرور المدير.');
+        return;
+      }
+      isAdminAuthenticated = true;
+      document.getElementById('adminLoginCard').classList.add('hidden');
+      document.getElementById('adminDashboardBody').classList.remove('hidden');
+      populateParentFolderSelect();
+      updateAdminStats();
+      showToast('تم الدخول', 'مرحباً بك في إدارة شجرة مجلدات مجلة الكامل.');
+    }
+
+    function populateParentFolderSelect() {
+      const select = document.getElementById('parentFolderSelect');
+      const options = [];
+      function collectFolders(node, prefix = '') {
+        if (node.type === 'folder') {
+          const label = prefix ? `${prefix} < ${node.title}` : node.title;
+          options.push(`<option value="${node.id}">${label}</option>`);
+          if (node.children) {
+            node.children.forEach(c => collectFolders(c, label));
+          }
+        }
+      }
+      collectFolders(libraryTree);
+      select.innerHTML = options.join('');
+    }
+
+    function toggleNewNodeFields() {
+      const type = document.getElementById('newNodeType').value;
+      const artWrap = document.getElementById('newNodeArticleWrapper');
+      if (type === 'article') artWrap.classList.remove('hidden');
+      else artWrap.classList.add('hidden');
+    }
+
+    function handleAddNode(e) {
+      e.preventDefault();
+      const parentId = document.getElementById('parentFolderSelect').value;
+      const type = document.getElementById('newNodeType').value;
+      const title = document.getElementById('newNodeTitle').value.trim();
+      const subtitle = document.getElementById('newNodeSubtitle').value.trim();
+      const winPath = document.getElementById('newNodeWinPath').value.trim();
+      const gradient = document.getElementById('newNodeGradient').value;
+      const articleBody = document.getElementById('newNodeArticleBody').value.trim();
+
+      const parentNode = findNodeById(libraryTree, parentId);
+      if (!parentNode) return;
+      if (!parentNode.children) parentNode.children = [];
+
+      const iconMap = {
+        folder: 'fa-folder',
+        video: 'fa-play',
+        download: 'fa-download',
+        article: 'fa-file-lines'
+      };
+
+      const newNode = {
+        id: 'node-' + Date.now(),
+        title,
+        subtitle: subtitle || (type === 'folder' ? parentNode.title : 'جديد'),
+        type,
+        isNew: true,
+        views: 1,
+        gradient,
+        icon: iconMap[type] || 'fa-folder',
+        bannerText: title,
+        winPath: winPath || `D:\\Alkamel-Library\\${title}`,
+        articleBody,
+        children: type === 'folder' ? [] : undefined
+      };
+
+      parentNode.children.unshift(newNode);
+      e.target.reset();
+      toggleNewNodeFields();
+      populateParentFolderSelect();
+      updateAdminStats();
+      showToast('تمت الإضافة بنجاح', `تم إضافة "${title}" داخل مجلد "${parentNode.title}".`);
+    }
+
+    function runAutoScan() {
+      const spinner = document.getElementById('autoScanSpinner');
+      const msgBox = document.getElementById('autoScanResultMsg');
+      spinner.classList.add('fa-spin');
+
+      setTimeout(() => {
+        spinner.classList.remove('fa-spin');
+        msgBox.classList.remove('hidden');
+
+        if (!autoScanRan) {
+          autoScanRan = true;
+          const ramadanFolder = findNodeById(libraryTree, 'ramadan-2026');
+          if (ramadanFolder && ramadanFolder.children) {
+            ramadanFolder.children.unshift({
+              id: 'shami-2026',
+              title: 'الشامية 2026',
+              subtitle: 'مسلسلات',
+              type: 'folder',
+              isNew: true,
+              views: 1,
+              gradient: 'from-amber-700 via-red-950 to-slate-950',
+              icon: 'fa-moon',
+              bannerText: 'الشامية 2026',
+              winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026\\الشامية 2026',
+              children: [
+                {
+                  id: 'shami-ep-1',
+                  title: 'مسلسل حارة العز - الحلقة 1',
+                  subtitle: '1080p • MP4',
+                  type: 'video',
+                  isNew: true,
+                  views: 1,
+                  gradient: 'from-amber-700 via-stone-900 to-slate-950',
+                  icon: 'fa-play',
+                  bannerText: 'الحلقة 1',
+                  winPath: 'D:\\Alkamel-Library\\مسلسلات\\مسلسلات عربية\\رمضانية 2026\\الشامية 2026\\EP01.mp4'
+                }
+              ]
+            });
+          }
+          populateParentFolderSelect();
+          updateAdminStats();
+          msgBox.innerHTML = '<i class="fa-solid fa-circle-check ml-1"></i> اكتمل الفحص التلقائي: تم اكتشاف مجلد "الشامية 2026" وبداخله الحلقة 1 مع غلافه وإضافتهما دون تكرار!';
+          showToast('Auto-Scan', 'تم اكتشاف مجلد وحلقة جديدة من قرص Windows.');
+        } else {
+          msgBox.innerHTML = '<i class="fa-solid fa-check-double ml-1"></i> الفهرس محدّث بالكامل: جميع المجلدات والملفات على قرص Windows متطابقة (0 تكرار).';
+        }
+      }, 750);
+    }
+
+    function updateAdminStats() {
+      const all = flattenTree(libraryTree);
+      const folders = all.filter(i => i.type === 'folder').length;
+      const videos = all.filter(i => i.type === 'video').length;
+      const files = all.filter(i => i.type === 'download' || i.type === 'article').length;
+      const views = all.reduce((acc, i) => acc + (i.views || 0), 0);
+
+      document.getElementById('statFoldersCount').textContent = folders;
+      document.getElementById('statVideosCount').textContent = videos;
+      document.getElementById('statFilesCount').textContent = files;
+      document.getElementById('statTotalViews').textContent = views.toLocaleString();
+    }
+
+    function showToast(title, body) {
+      const el = document.getElementById('toastNotification');
+      document.getElementById('toastTitle').textContent = title;
+      document.getElementById('toastBody').textContent = body;
+      el.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.classList.add('hidden');
+      }, 4000);
+    }
+  </script>
+</body>
+</html>

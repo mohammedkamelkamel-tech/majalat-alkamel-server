@@ -25,7 +25,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     val lanServerUrl: Flow<String> = context.majalatDataStore.data.map { prefs ->
-        prefs[Keys.LAN_SERVER_URL] ?: "http://192.168.1.10:8080"
+        prefs[Keys.LAN_SERVER_URL] ?: "http://10.10.10.10:8080"
     }
 
     suspend fun setDarkTheme(isDark: Boolean) {

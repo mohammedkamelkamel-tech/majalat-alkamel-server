@@ -29,7 +29,7 @@ data class MajalatUiState(
     val selectedItem: MediaItemEntity? = null,
     val showAddDialog: Boolean = false,
     val showServerDialog: Boolean = false,
-    val lanServerUrl: String = "http://192.168.1.10:8080",
+    val lanServerUrl: String = "http://10.10.10.10:8080",
     val isSyncing: Boolean = false,
     val statusMessage: String? = null
 )

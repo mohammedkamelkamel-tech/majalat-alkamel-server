@@ -8,4 +8,8 @@ library/
 data/
 posters/
 media/
+logs/
+runtime/
+backups/
 .env
+

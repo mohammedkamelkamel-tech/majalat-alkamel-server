@@ -21,7 +21,7 @@
     <string name="back_action">رجوع</string>
     <string name="delete_item_action">حذف المحتوى</string>
     <string name="server_connect_title">الاتصال بسيرفر Windows المحلي</string>
-    <string name="server_url_label">عنوان السيرفر (مثال: http://192.168.1.10:8080)</string>
+    <string name="server_url_label">عنوان السيرفر (الافتراضي: http://10.10.10.10:8080)</string>
     <string name="server_connect_button">مزامنة من السيرفر</string>
     <string name="server_local_mode_button">الوضع المحلي (SQLite)</string>
     <string name="save_action">حفظ المحتوى</string>
