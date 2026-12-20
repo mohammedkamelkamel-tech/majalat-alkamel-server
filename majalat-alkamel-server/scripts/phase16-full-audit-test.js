@@ -165,6 +165,11 @@ function connectWs({ port, cookie = '' }) {
 async function run() {
   console.log('=== Phase 16: Final Comprehensive Project Audit ===');
 
+  if (!fs.existsSync(path.join(RELEASE_DIR, 'RELEASE-MANIFEST.json'))) {
+    const { execFileSync } = require('child_process');
+    execFileSync(process.execPath, [path.join(SERVER_DIR, 'scripts', 'build-final-release.js')], { stdio: 'inherit' });
+  }
+
   // 1. Static Frontend Integrity Audit on /majalat-alkamel-release/public/
   const pubDir = path.join(RELEASE_DIR, 'public');
   const htmlPages = ['index.html', 'admin.html', 'status.html'];
@@ -216,7 +221,8 @@ async function run() {
   console.log('✓ 2. Clean release DB verified (0 dummy items, 0 hardcoded admins, H:\\افلام linked in sections & library_paths)');
 
   // 3. Live End-to-End Integration Audit on /majalat-alkamel-release/server.js
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase16-audit-'));
+  const { createSafeTestTempDir } = require('./test-tmp');
+  const tmpDir = createSafeTestTempDir('alkamel-phase16-audit-');
   const tmpDb = path.join(tmpDir, 'magazine.db');
   const tmpBackups = path.join(tmpDir, 'backups');
   const tmpMovies = path.join(tmpDir, 'movies_lan_test');

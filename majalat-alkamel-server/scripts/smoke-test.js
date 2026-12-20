@@ -52,11 +52,11 @@ function httpRequest(port, urlPath, options = {}) {
   });
 }
 
-const os = require('os');
+const { createSafeTestTempDir } = require('./test-tmp');
 
 async function run() {
   const baseDir = path.resolve(__dirname, '..');
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-smoke-'));
+  const tmpRoot = createSafeTestTempDir('alkamel-smoke-');
   const tmpDbPath = path.join(tmpRoot, 'magazine.db');
   const tmpBackupsDir = path.join(tmpRoot, 'backups');
   fs.mkdirSync(tmpBackupsDir, { recursive: true });

@@ -199,7 +199,8 @@ async function run() {
   console.log(`✓ 4. Clean magazine.db & initial backup (${backupFiles[0]}) verified with 0 hardcoded passwords`);
 
   // 5. Boot the ACTUAL packaged release server on an isolated temp runtime + custom editable port
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase15-release-'));
+  const { createSafeTestTempDir } = require('./test-tmp');
+  const tmpDir = createSafeTestTempDir('alkamel-phase15-release-');
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
   const tmpUploadsDir = path.join(tmpDir, 'uploads');

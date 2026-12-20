@@ -51,8 +51,10 @@ function extractCookiePair(setCookieHeader, cookieName) {
   return '';
 }
 
+const { createSafeTestTempDir } = require('./test-tmp');
+
 async function run() {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase13-'));
+  const tempRoot = createSafeTestTempDir('alkamel-phase13-');
   const tmpDbPath = path.join(tempRoot, 'magazine.db');
   const tmpBackupsDir = path.join(tempRoot, 'backups');
   const libraryDir = path.join(tempRoot, 'movies_lib');

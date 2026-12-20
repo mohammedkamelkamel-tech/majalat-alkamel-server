@@ -70,8 +70,10 @@ function listAllFilesRecursive(dirPath, out = []) {
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+const { createSafeTestTempDir } = require('./test-tmp');
+
 async function runPhase5Tests() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase5-'));
+  const tmpDir = createSafeTestTempDir('alkamel-phase5-');
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
   const moviesRoot = path.join(tmpDir, 'افلام');

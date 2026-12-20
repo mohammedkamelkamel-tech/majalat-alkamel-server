@@ -121,7 +121,8 @@ async function runPhase14Suite() {
     results.push({ id, name, status: 'PASS', detail });
   };
 
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase14-'));
+  const { createSafeTestTempDir } = require('./test-tmp');
+  const tempRoot = createSafeTestTempDir('alkamel-phase14-');
   const tmpDbPath = path.join(tempRoot, 'magazine.db');
   const tmpBackupsDir = path.join(tempRoot, 'backups');
   const moviesDir = path.join(tempRoot, 'movies_public');

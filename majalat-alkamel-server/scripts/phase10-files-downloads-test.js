@@ -196,8 +196,10 @@ function writeDeterministicLargeFile(filePath, totalBytes) {
   return hash.digest('hex');
 }
 
+const { createSafeTestTempDir } = require('./test-tmp');
+
 async function runPhase10Tests() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase10-'));
+  const tmpDir = createSafeTestTempDir('alkamel-phase10-');
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
   const filesRoot = path.join(tmpDir, 'media_files');

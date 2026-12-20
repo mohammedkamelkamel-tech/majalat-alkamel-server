@@ -229,8 +229,10 @@ function connectWs({ port, reqPath = '/ws/chat', headers = {} }) {
   });
 }
 
+const { createSafeTestTempDir } = require('./test-tmp');
+
 async function runPhase11Tests() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase11-'));
+  const tmpDir = createSafeTestTempDir('alkamel-phase11-');
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
 

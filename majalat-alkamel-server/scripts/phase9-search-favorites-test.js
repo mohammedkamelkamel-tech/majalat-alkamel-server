@@ -77,8 +77,10 @@ function createDiskMovie(dirPath, { videoName, posterName = 'poster.png', subNam
   }
 }
 
+const { createSafeTestTempDir } = require('./test-tmp');
+
 async function runPhase9Tests() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase9-'));
+  const tmpDir = createSafeTestTempDir('alkamel-phase9-');
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
   const moviesRoot = path.join(tmpDir, 'movies_library');

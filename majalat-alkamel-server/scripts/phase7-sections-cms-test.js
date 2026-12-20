@@ -75,8 +75,10 @@ async function loginAs(port, username, password) {
   return { Cookie: cookie, 'X-Requested-With': 'XMLHttpRequest' };
 }
 
+const { createSafeTestTempDir } = require('./test-tmp');
+
 async function runPhase7Tests() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase7-'));
+  const tmpDir = createSafeTestTempDir('alkamel-phase7-');
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
   const tmpVideoDir = path.join(tmpDir, 'media_video');

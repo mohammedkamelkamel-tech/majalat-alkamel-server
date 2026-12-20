@@ -92,8 +92,10 @@ async function loginAdmin(port, username, password) {
   return res;
 }
 
+const { createSafeTestTempDir } = require('./test-tmp');
+
 async function runPhase8Tests() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase8-'));
+  const tmpDir = createSafeTestTempDir('alkamel-phase8-');
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
   const tmpMediaDir = path.join(tmpDir, 'media');

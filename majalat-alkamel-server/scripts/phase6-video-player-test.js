@@ -61,8 +61,10 @@ function sha256File(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
+const { createSafeTestTempDir } = require('./test-tmp');
+
 async function runPhase6Tests() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase6-'));
+  const tmpDir = createSafeTestTempDir('alkamel-phase6-');
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
   const moviesDir = path.join(tmpDir, 'movies_phase6');
