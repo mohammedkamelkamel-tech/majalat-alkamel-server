@@ -1,0 +1,45 @@
+{
+  "product": "مجلة الكامل (Majalat Alkamel)",
+  "edition": "Windows 10 Offline LAN Final Release",
+  "version": "2.0.0",
+  "builtAt": "2026-12-20T21:07:40.816Z",
+  "networkDefaults": {
+    "host": "10.10.10.10",
+    "port": 8080,
+    "portEditable": true,
+    "mode": "offline-local-lan"
+  },
+  "mediaLibraryDefaults": {
+    "moviesRootPath": "H:\\افلام",
+    "arabic2025Path": "H:\\افلام\\افلام عربي\\2025 عربي"
+  },
+  "security": {
+    "hardcodedAdminCredentials": false,
+    "firstAdminSetupMethod": "install-windows.bat (--interactive-admin) OR first visit to /admin",
+    "passwordHashAlgorithm": "scrypt (per-user 16-byte random salt)",
+    "firewallScope": "LocalSubnet only (private/domain profile)"
+  },
+  "offlineVerification": {
+    "externalUrlsInPublicAssets": 0,
+    "bundledProdPackagesCount": 75,
+    "devDependenciesExcluded": true,
+    "requiresInternet": false
+  },
+  "database": {
+    "file": "magazine.db",
+    "sizeBytes": 364544,
+    "sha256": "6aa068825fe479bbadb879033cc80faecd3d17d4c880a11cf77be613dd9b05b9",
+    "initialBackups": [
+      {
+        "name": "alkamel-initial-release-2026-12-20_21-07-40.db",
+        "sizeBytes": 364544,
+        "sha256": "6aa068825fe479bbadb879033cc80faecd3d17d4c880a11cf77be613dd9b05b9"
+      }
+    ]
+  },
+  "stats": {
+    "totalFiles": 728,
+    "totalSizeBytes": 36618954,
+    "totalSizeMB": 34.92
+  }
+}

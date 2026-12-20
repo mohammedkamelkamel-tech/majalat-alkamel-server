@@ -52,8 +52,15 @@ function httpRequest(port, urlPath, options = {}) {
   });
 }
 
+const os = require('os');
+
 async function run() {
   const baseDir = path.resolve(__dirname, '..');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-smoke-'));
+  const tmpDbPath = path.join(tmpRoot, 'magazine.db');
+  const tmpBackupsDir = path.join(tmpRoot, 'backups');
+  fs.mkdirSync(tmpBackupsDir, { recursive: true });
+
   const testDir = path.join(baseDir, 'library', 'مقالات وتقارير', '__phase3_verify_tmp');
   fs.mkdirSync(testDir, { recursive: true });
 
@@ -83,7 +90,11 @@ async function run() {
     port: 0,
     silent: true,
     disableSignalHandlers: true,
-    skipPidFile: true
+    skipPidFile: true,
+    skipConfigFileSave: true,
+    preserveDbNetworkSettings: true,
+    dbPath: tmpDbPath,
+    backupsDir: tmpBackupsDir
   });
 
   try {
@@ -261,6 +272,7 @@ async function run() {
   } finally {
     await instance.close();
     fs.rmSync(testDir, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 }
 

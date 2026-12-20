@@ -1,0 +1,36 @@
+{
+  "app": {
+    "name": "مجلة الكامل",
+    "subtitle": "المكتبة المحلية المتكاملة",
+    "version": "2.1.0",
+    "language": "ar",
+    "direction": "rtl",
+    "mode": "offline-local-lan"
+  },
+  "server": {
+    "host": "10.10.10.10",
+    "bindAddress": "10.10.10.10",
+    "port": 8080,
+    "autoFallbackBind": true,
+    "maxConnections": 200,
+    "keepAliveTimeoutMs": 65000
+  },
+  "storage": {
+    "databaseFile": "magazine.db",
+    "backupsDir": "backups",
+    "uploadsDir": "uploads",
+    "postersDir": "uploads/posters",
+    "logsDir": "logs",
+    "pidFile": "runtime/server.pid",
+    "defaultLibraryDir": "library",
+    "moviesRootPath": "H:\\افلام",
+    "defaultMoviesScanPath": "H:\\افلام\\افلام عربي\\2025 عربي"
+  },
+  "windows": {
+    "targetOS": "Windows 10 / 11 (x64)",
+    "firewallRuleName": "Alkamel Magazine",
+    "scheduledTaskName": "AlkamelMagazineServer",
+    "recommendedStaticIp": "10.10.10.10",
+    "recommendedSubnetMask": "255.255.255.0"
+  }
+}

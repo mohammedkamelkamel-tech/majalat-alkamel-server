@@ -988,6 +988,80 @@
       .grid-2, .grid-3 { grid-template-columns: 1fr; }
       .sections-grid { grid-template-columns: 1fr; }
     }
+
+    /* Phase 13: Executive Dashboard, Charts & Reports */
+    .p13-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .p13-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 16px;
+      padding: 10px 14px; border-radius: 12px;
+      background: var(--panel); border: 1px solid var(--border);
+    }
+    .p13-period-group, .p13-export-group { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .p13-seg-btn {
+      padding: 7px 13px; border-radius: 9px; border: 1px solid var(--border);
+      background: transparent; color: var(--muted); font-family: inherit;
+      font-size: 12.5px; font-weight: 700; cursor: pointer;
+    }
+    .p13-seg-btn.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .p13-kpi-grid { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin-bottom: 16px; }
+    .p13-row { margin-bottom: 16px; }
+    .p13-chart-wrap { width: 100%; overflow-x: auto; }
+    .p13-svg-chart { width: 100%; min-width: 340px; height: auto; display: block; }
+    .p13-chart-legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
+    .p13-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .p13-legend-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+    .p13-mini-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+    .p13-mini-stat {
+      padding: 8px 10px; border-radius: 9px; background: rgba(15,23,42,0.45);
+      border: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px;
+    }
+    .p13-mini-lbl { font-size: 11px; color: var(--muted); }
+    .p13-mini-val { font-size: 14px; color: var(--text); }
+    .p13-bars-list, .p13-rank-list, .p13-users-list, .p13-paths-list, .p13-log-list {
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .p13-bar-row, .p13-rank-item { display: flex; flex-direction: column; gap: 5px; }
+    .p13-bar-head, .p13-rank-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; flex-wrap: wrap; }
+    .p13-bar-track { width: 100%; height: 7px; border-radius: 999px; background: rgba(148,163,184,0.16); overflow: hidden; }
+    .p13-bar-fill { height: 100%; border-radius: 999px; transition: width 260ms ease; }
+    .p13-disk-box { margin-top: 6px; padding: 10px 12px; border-radius: 10px; background: rgba(6,182,212,0.08); border: 1px solid rgba(6,182,212,0.28); display: flex; flex-direction: column; gap: 6px; }
+    .p13-disk-free { font-size: 12px; color: var(--muted); }
+    .p13-rank-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+    .p13-rank-num { width: 22px; height: 22px; border-radius: 7px; background: rgba(56,189,248,0.18); color: var(--sky); font-size: 11.5px; font-weight: 800; display: inline-grid; place-items: center; flex-shrink: 0; }
+    .p13-rank-title { font-size: 13px; color: var(--text); }
+    .p13-rank-val { font-size: 12.5px; color: var(--sky); white-space: nowrap; }
+    .p13-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,0.14); color: var(--muted); }
+    .p13-user-row, .p13-path-row, .p13-backup-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 8px 10px; border-radius: 10px; background: rgba(15,23,42,0.45); border: 1px solid var(--border);
+    }
+    .p13-user-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .p13-status-dot { width: 9px; height: 9px; border-radius: 50%; background: #64748b; flex-shrink: 0; }
+    .p13-status-dot.is-on { background: #22c55e; box-shadow: 0 0 8px rgba(34,197,94,0.7); }
+    .p13-user-name, .p13-path-name { font-size: 13px; font-weight: 700; color: var(--text); }
+    .p13-user-sub, .p13-path-disk, .p13-log-meta, .p13-muted-note { font-size: 11.5px; color: var(--muted); }
+    .p13-subhead { margin: 12px 0 6px; font-size: 12px; font-weight: 800; color: var(--muted); }
+    .p13-devices-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .p13-device-chip { font-size: 11.5px; padding: 4px 9px; border-radius: 8px; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.25); color: var(--text); }
+    .p13-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .p13-kv-item { padding: 8px 10px; border-radius: 9px; background: rgba(15,23,42,0.45); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px; }
+    .p13-kv-k { font-size: 11px; color: var(--muted); }
+    .p13-kv-v { font-size: 12.5px; color: var(--text); word-break: break-word; }
+    .p13-lib-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .p13-log-row { padding: 8px 11px; border-radius: 9px; background: rgba(15,23,42,0.45); border: 1px solid var(--border); }
+    .p13-log-row.is-err { border-right: 3px solid #ef4444; }
+    .p13-log-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
+    .p13-ok-note { padding: 14px; border-radius: 10px; background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.3); color: #34d399; font-size: 13px; font-weight: 700; }
+    .p13-quick-form { display: flex; flex-direction: column; gap: 10px; }
+    .p13-checks-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .p13-check-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 9px; background: rgba(15,23,42,0.45); border: 1px solid var(--border); font-size: 12.5px; cursor: pointer; }
+    .p13-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .p13-table th, .p13-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; }
+    .p13-table th { color: var(--muted); font-weight: 800; }
+    @media (max-width: 720px) {
+      .p13-kv-grid, .p13-mini-stats { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
@@ -1537,6 +1611,7 @@
 
 <div id="toastWrap" class="toast-wrap"></div>
 
+<script src="/assets/js/admin-reports.js"></script>
 <script>
   // ==========================================================================
   // 1. State, Auth & API Helper (Absolute paths for /admin & /admin/sections)
@@ -1630,6 +1705,17 @@
       .replace(/'/g, '&#39;');
   }
 
+  function escJsAttr(str) {
+    return String(str ?? '')
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, '\\x27')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '\\x3c')
+      .replace(/>/g, '\\x3e')
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n');
+  }
+
   function roleLabel(role) {
     if (role === 'admin') return 'مدير عام';
     if (role === 'moderator') return 'مشرف';
@@ -1699,6 +1785,7 @@
       label: 'الرئيسية',
       items: [
         { id: 'dashboard', title: 'لوحة القيادة', icon: 'gauge' },
+        { id: 'analytics', title: 'التقارير والتحليلات', icon: 'chart' },
         { id: 'events', title: 'الأحداث', icon: 'zap' },
         { id: 'settings', title: 'الإعدادات الرئيسية', icon: 'sliders' },
         { id: 'live', title: 'البث المباشر', icon: 'tv' },
@@ -1712,6 +1799,7 @@
       items: [
         { id: 'exclusives', title: 'الحصريات', icon: 'star' },
         { id: 'news', title: 'الأخبار', icon: 'news' },
+        { id: 'announcements', title: 'الإشعارات والإعلانات', icon: 'bell' },
         { id: 'messages', title: 'الرسائل', icon: 'mail', badgeKey: 'unreadMessages' }
       ]
     },
@@ -1728,6 +1816,7 @@
       label: 'المستخدمين',
       items: [
         { id: 'users', title: 'التحكم بالمستخدمين', icon: 'users' },
+        { id: 'chat', title: 'الدردشة والإشراف', icon: 'chat' },
         { id: 'requests', title: 'طلبات الزبائن', icon: 'check', badgeKey: 'pendingRequests' },
         { id: 'reports', title: 'التبليغات', icon: 'alert', badgeKey: 'openReports' }
       ]
@@ -1748,6 +1837,7 @@
   function getIconSvg(name) {
     const map = {
       gauge: '<path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+      chart: '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
       zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
       sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>',
       tv: '<rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/>',
@@ -1756,12 +1846,14 @@
       monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
       star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
       news: '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/>',
+      bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
       mail: '<path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/>',
       layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
       database: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
       award: '<circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/>',
       shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
       users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+      chat: '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/>',
       check: '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
       alert: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
       help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
@@ -1987,6 +2079,7 @@
     try {
       switch (state.view) {
         case 'dashboard': return await renderDashboard(container);
+        case 'analytics': return await renderAnalyticsView(container);
         case 'sections': return await renderSectionsView(container);
         case 'items': return await renderItemsView(container, 'all');
         case 'exclusives': return await renderItemsView(container, 'exclusive');
@@ -1999,8 +2092,10 @@
         case 'server': return await renderServerView(container);
         case 'events': return await renderEventsView(container);
         case 'news': return await renderNewsView(container);
+        case 'announcements': return await renderNotificationsAdminView(container);
         case 'messages': return await renderMessagesView(container);
         case 'users': return await renderUsersView(container);
+        case 'chat': return await renderChatModerationView(container);
         case 'requests': return await renderRequestsView(container);
         case 'reports': return await renderReportsView(container);
         case 'database': return await renderDatabaseView(container);
@@ -2017,9 +2112,19 @@
   }
 
   // ==========================================================================
-  // 6. VIEW: Dashboard
+  // 6. VIEW: Executive Control Dashboard & Analytics Reports (Phase 13)
   // ==========================================================================
   async function renderDashboard(el) {
+    if (window.AlkamelAdminReports && typeof window.AlkamelAdminReports.renderExecutiveDashboard === 'function') {
+      return await window.AlkamelAdminReports.renderExecutiveDashboard(el, {
+        api,
+        toast,
+        navigate,
+        triggerGlobalSync,
+        renderSidebar,
+        setDashboardData: (d) => { state.dashboardData = d; }
+      });
+    }
     const d = await api('/api/admin/dashboard');
     state.dashboardData = d;
     renderSidebar();
@@ -2217,7 +2322,7 @@
 
                   <div class="sec-actions-float" onclick="event.stopPropagation()">
                     <div class="sec-actions-top">
-                      <button class="fab-circle fab-red" title="حذف القسم" onclick="deleteSection(${sec.id}, '${esc(sec.title)}')">
+                      <button class="fab-circle fab-red" title="حذف القسم" onclick="deleteSection(${sec.id}, '${escJsAttr(sec.title)}')">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                       </button>
                       <button class="fab-circle fab-green" title="تعديل القسم والأيقونة والصلاحيات" onclick="openSectionEditor(${sec.id})">
@@ -2229,7 +2334,7 @@
                           : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'}
                       </button>
                       ${hasAutoSync ? `
-                        <button class="fab-circle fab-sky" title="فحص ومزامنة فورية لهذا القسم" onclick="syncSingleSection(${sec.id}, '${esc(sec.title)}')">
+                        <button class="fab-circle fab-sky" title="فحص ومزامنة فورية لهذا القسم" onclick="syncSingleSection(${sec.id}, '${escJsAttr(sec.title)}')">
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                         </button>
                       ` : ''}
@@ -2674,7 +2779,7 @@
                   <div style="display:flex; gap:6px; flex-wrap:wrap;">
                     <button class="btn btn-sm ${it.isFeatured ? 'btn-amber' : 'btn-ghost'}" title="${it.isFeatured ? 'إلغاء التثبيت من الرئيسية' : 'تثبيت في الصفحة الرئيسية'}" onclick="togglePinItem(${it.id}, ${it.isFeatured ? 'false' : 'true'})">${it.isFeatured ? '★ مثبت' : '☆ تثبيت'}</button>
                     <button class="btn btn-sm btn-ghost" onclick="openItemModalById(${it.id})">تعديل</button>
-                    <button class="btn btn-sm btn-red" onclick="deleteItem(${it.id}, '${esc(it.title)}')">حذف</button>
+                    <button class="btn btn-sm btn-red" onclick="deleteItem(${it.id}, '${escJsAttr(it.title)}')">حذف</button>
                   </div>
                 </td>
               </tr>
@@ -3963,14 +4068,14 @@
         <div style="display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap;">
           <input id="fsPagePath" class="input ltr" style="flex:1; min-width:220px;" value="${esc(data.currentPath)}" placeholder="D:\\Alkamel-Library" />
           <button class="btn btn-sky" onclick="renderFilesView(document.getElementById('viewContainer'), document.getElementById('fsPagePath').value)">فتح المسار</button>
-          ${data.parentPath ? `<button class="btn btn-ghost" onclick="renderFilesView(document.getElementById('viewContainer'), '${esc(data.parentPath).replace(/\\/g, '\\\\')}')">↑ المجلد الأعلى</button>` : ''}
+          ${data.parentPath ? `<button class="btn btn-ghost" onclick="renderFilesView(document.getElementById('viewContainer'), '${escJsAttr(data.parentPath)}')">↑ المجلد الأعلى</button>` : ''}
           <button class="btn btn-ghost" onclick="renderFilesView(document.getElementById('viewContainer'), '')">الأقراص</button>
         </div>
 
         ${data.mode === 'drives' ? `
           <div class="grid-3">
             ${data.drives.map((dr) => `
-              <div class="fs-entry" style="cursor:pointer;" onclick="renderFilesView(document.getElementById('viewContainer'), '${esc(dr.path).replace(/\\/g, '\\\\')}')">
+              <div class="fs-entry" style="cursor:pointer;" onclick="renderFilesView(document.getElementById('viewContainer'), '${escJsAttr(dr.path)}')">
                 <div><strong>💾 ${esc(dr.label)}</strong><div class="ltr" style="font-size:12px; color:var(--muted);">${esc(dr.path)}</div></div>
               </div>
             `).join('')}
@@ -3978,12 +4083,12 @@
         ` : `
           ${data.entries.length === 0 ? '<div class="empty-state">المجلد فارغ.</div>' : data.entries.map((en) => `
             <div class="fs-entry">
-              <div class="fs-entry-main" ${en.isDirectory ? `onclick="renderFilesView(document.getElementById('viewContainer'), '${esc(en.path).replace(/\\/g, '\\\\')}')"` : ''}>
+              <div class="fs-entry-main" ${en.isDirectory ? `onclick="renderFilesView(document.getElementById('viewContainer'), '${escJsAttr(en.path)}')"` : ''}>
                 <span>${en.isDirectory ? '📁' : '📄'}</span>
                 <span class="fs-entry-name">${esc(en.name)}</span>
                 ${en.sizeFormatted ? `<span class="pill pill-slate">${esc(en.sizeFormatted)}</span>` : ''}
               </div>
-              <button class="btn btn-sm btn-ghost" onclick="copyText('${esc(en.path).replace(/\\/g, '\\\\')}')">نسخ المسار</button>
+              <button class="btn btn-sm btn-ghost" onclick="copyText('${escJsAttr(en.path)}')">نسخ المسار</button>
             </div>
           `).join('')}
         `}
@@ -4241,9 +4346,9 @@
                 <td class="ltr" style="font-size:12px; color:var(--muted);">${esc(s.createdAt)}</td>
                 <td>
                   <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                    <button class="btn btn-sm btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backups/${encodeURIComponent(s.name)}/download', '${esc(s.name)}')">تنزيل</button>
-                    <button class="btn btn-sm btn-amber" onclick="restoreServerBackup('${esc(s.name)}')">استعادة</button>
-                    <button class="btn btn-sm btn-red" onclick="deleteServerBackup('${esc(s.name)}')">حذف</button>
+                    <button class="btn btn-sm btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backups/${encodeURIComponent(s.name)}/download', '${escJsAttr(s.name)}')">تنزيل</button>
+                    <button class="btn btn-sm btn-amber" onclick="restoreServerBackup('${escJsAttr(s.name)}')">استعادة</button>
+                    <button class="btn btn-sm btn-red" onclick="deleteServerBackup('${escJsAttr(s.name)}')">حذف</button>
                   </div>
                 </td>
               </tr>`).join('')}
@@ -4393,29 +4498,29 @@
 
       navEl.innerHTML = `
         <button class="btn btn-sm btn-ghost" onclick="browseDiskInPicker('')">الأقراص</button>
-        ${data.parentPath ? `<button class="btn btn-sm btn-ghost" onclick="browseDiskInPicker('${esc(data.parentPath).replace(/\\/g, '\\\\')}')">↑ للأعلى</button>` : ''}
-        ${data.currentPath ? `<button class="btn btn-sm btn-green" onclick="pickPath('${esc(data.currentPath).replace(/\\/g, '\\\\')}')">✓ اختيار هذا المجلد</button>` : ''}
+        ${data.parentPath ? `<button class="btn btn-sm btn-ghost" onclick="browseDiskInPicker('${escJsAttr(data.parentPath)}')">↑ للأعلى</button>` : ''}
+        ${data.currentPath ? `<button class="btn btn-sm btn-green" onclick="pickPath('${escJsAttr(data.currentPath)}')">✓ اختيار هذا المجلد</button>` : ''}
       `;
 
       if (data.mode === 'drives') {
         listEl.innerHTML = data.drives.map((dr) => `
           <div class="fs-entry">
-            <div class="fs-entry-main" onclick="browseDiskInPicker('${esc(dr.path).replace(/\\/g, '\\\\')}')">
+            <div class="fs-entry-main" onclick="browseDiskInPicker('${escJsAttr(dr.path)}')">
               <span>💾</span><span class="fs-entry-name">${esc(dr.label)}</span>
             </div>
-            <button class="btn btn-sm btn-sky" onclick="browseDiskInPicker('${esc(dr.path).replace(/\\/g, '\\\\')}')">فتح</button>
+            <button class="btn btn-sm btn-sky" onclick="browseDiskInPicker('${escJsAttr(dr.path)}')">فتح</button>
           </div>
         `).join('');
       } else {
         listEl.innerHTML = data.entries.length === 0 ? '<div class="empty-state">هذا المجلد فارغ.</div>' : data.entries.map((en) => `
           <div class="fs-entry">
-            <div class="fs-entry-main" ${en.isDirectory ? `onclick="browseDiskInPicker('${esc(en.path).replace(/\\/g, '\\\\')}')"` : ''}>
+            <div class="fs-entry-main" ${en.isDirectory ? `onclick="browseDiskInPicker('${escJsAttr(en.path)}')"` : ''}>
               <span>${en.isDirectory ? '📁' : '📄'}</span>
               <span class="fs-entry-name">${esc(en.name)}</span>
             </div>
             ${en.isDirectory
-              ? `<button class="btn btn-sm btn-green" onclick="pickPath('${esc(en.path).replace(/\\/g, '\\\\')}')">اختيار</button>`
-              : (state.pickerTarget === 'itemPath' ? `<button class="btn btn-sm btn-green" onclick="pickPath('${esc(en.path).replace(/\\/g, '\\\\')}')">اختيار ملف</button>` : '')}
+              ? `<button class="btn btn-sm btn-green" onclick="pickPath('${escJsAttr(en.path)}')">اختيار</button>`
+              : (state.pickerTarget === 'itemPath' ? `<button class="btn btn-sm btn-green" onclick="pickPath('${escJsAttr(en.path)}')">اختيار ملف</button>` : '')}
           </div>
         `).join('');
       }
@@ -4444,9 +4549,26 @@
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      state.pendingPoster[key] = reader.result;
+      const dataUrl = String(reader.result || '');
+      if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(dataUrl)) {
+        toast('صيغة الصورة غير مدعومة (استخدم PNG أو JPG أو WEBP أو GIF)', 'err');
+        return;
+      }
+      state.pendingPoster[key] = dataUrl;
       if (key in state.clearPoster) state.clearPoster[key] = false;
-      document.getElementById(previewId).innerHTML = `<img src="${reader.result}" alt="preview" /><span style="font-size:12px; color:#86efac;">جاهز للحفظ</span>`;
+      const box = document.getElementById(previewId);
+      if (box) {
+        box.textContent = '';
+        const img = document.createElement('img');
+        img.src = dataUrl;
+        img.alt = 'معاينة الصورة';
+        const note = document.createElement('span');
+        note.style.fontSize = '12px';
+        note.style.color = '#86efac';
+        note.textContent = 'جاهز للحفظ';
+        box.appendChild(img);
+        box.appendChild(note);
+      }
     };
     reader.readAsDataURL(file);
   }
@@ -4465,6 +4587,721 @@
     } catch (_e) {
       prompt('انسخ النص:', txt);
     }
+  }
+
+  // ==========================================================================
+  // Phase 11: VIEW: Chat Moderation & Anti-Spam Settings
+  // ==========================================================================
+  async function renderChatModerationView(el) {
+    const data = await api('/api/admin/chat/overview');
+    const st = data.stats || {};
+    const cfg = data.settings || {};
+
+    el.innerHTML = `
+      <div class="page-head">
+        <div>
+          <div class="page-title">إدارة الدردشة والإشراف (الشبكة المحلية)</div>
+          <div class="page-desc">مراقبة الغرفة العامة، إخفاء وحذف الرسائل، كتم وحظر المستخدمين، وضبط الحماية من الإزعاج</div>
+        </div>
+        <button class="btn btn-sky" onclick="renderCurrentView()">↻ تحديث البيانات</button>
+      </div>
+
+      <div class="stats-grid" style="margin-bottom:18px;">
+        <div class="stat-card"><div class="stat-label">المتصلون الآن</div><div class="stat-value">${Number(st.onlineUsers || 0)}</div></div>
+        <div class="stat-card"><div class="stat-label">إجمالي الرسائل المحفوظة</div><div class="stat-value">${Number(st.totalMessages || 0)}</div></div>
+        <div class="stat-card"><div class="stat-label">المحادثات الخاصة النشطة</div><div class="stat-value">${Number(st.totalPrivateRooms || 0)}</div></div>
+        <div class="stat-card"><div class="stat-label">مكتومون / محظورون</div><div class="stat-value">${Number(st.mutedCount || 0)} / ${Number(st.bannedCount || 0)}</div></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:18px;">
+        <div class="panel-title">إعدادات الدردشة والحماية من الرسائل المتكررة (Anti-Spam)</div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-top:12px;">
+          <label class="field"><input id="chatCfgEnabled" type="checkbox" ${cfg.enabled ? 'checked' : ''} /> تفعيل الدردشة على الشبكة</label>
+          <label class="field"><input id="chatCfgGuests" type="checkbox" ${cfg.allowGuests ? 'checked' : ''} /> السماح للضيوف بالمشاركة بأسماء مستعارة</label>
+          <div class="field"><label>أقصى طول للرسالة (حرف)</label><input id="chatCfgMaxLen" type="number" min="50" max="2000" value="${Number(cfg.maxMessageLength || 600)}" /></div>
+          <div class="field"><label>الحد الأقصى للرسائل في النافذة</label><input id="chatCfgRateMax" type="number" min="2" max="30" value="${Number(cfg.rateLimitMax || 5)}" /></div>
+          <div class="field"><label>نافذة التكرار (ثانية)</label><input id="chatCfgRateWin" type="number" min="3" max="120" value="${Number(cfg.rateLimitWindowSec || 10)}" /></div>
+          <div class="field"><label>منع الرسالة المكررة (ثانية)</label><input id="chatCfgDupSec" type="number" min="3" max="120" value="${Number(cfg.duplicateCooldownSec || 15)}" /></div>
+        </div>
+        <div style="margin-top:12px;"><button class="btn btn-primary" onclick="saveAdminChatSettings()">حفظ إعدادات الدردشة</button></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:18px;">
+        <div class="panel-title">المشاركون وحالة الكتم والحظر</div>
+        <div id="adminChatUsersList" style="display:flex; flex-direction:column; gap:8px; margin-top:10px;"></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:18px;">
+        <div class="panel-title">آخر رسائل الغرفة العامة</div>
+        <div id="adminChatMessagesList" style="display:flex; flex-direction:column; gap:8px; margin-top:10px;"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">سجل إجراءات الإشراف والحماية التلقائية</div>
+        <div id="adminChatLogsList" style="display:flex; flex-direction:column; gap:6px; margin-top:10px;"></div>
+      </div>
+    `;
+
+    // Populate participants safely via textContent + DOM event listeners
+    const usersEl = document.getElementById('adminChatUsersList');
+    const participants = Array.isArray(data.participants) ? data.participants : [];
+    if (participants.length === 0) {
+      usersEl.textContent = 'لا يوجد مشاركون في الدردشة بعد.';
+    } else {
+      for (const p of participants) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid var(--border);';
+
+        const info = document.createElement('div');
+        const title = document.createElement('strong');
+        title.textContent = `${p.nickname} (${p.role})`;
+        const meta = document.createElement('div');
+        meta.style.cssText = 'font-size:12px;color:var(--muted);margin-top:3px;';
+        meta.textContent = [
+          p.isOnline ? 'متصل الآن' : 'غير متصل',
+          p.isMuted ? `مكتوم (${p.muteReason || 'كتم إداري'})` : null,
+          p.isBanned ? `محظور (${p.banReason || 'حظر إداري'})` : null
+        ].filter(Boolean).join(' • ');
+        info.appendChild(title);
+        info.appendChild(meta);
+        row.appendChild(info);
+
+        if (p.role !== 'admin') {
+          const actions = document.createElement('div');
+          actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
+
+          const muteBtn = document.createElement('button');
+          muteBtn.type = 'button';
+          muteBtn.className = p.isMuted ? 'btn btn-green btn-sm' : 'btn btn-amber btn-sm';
+          muteBtn.textContent = p.isMuted ? 'فك الكتم' : 'كتم 15 دقيقة';
+          muteBtn.addEventListener('click', () => adminModChatUser(p.participantKey, p.isMuted ? 'unmute' : 'mute', 15));
+          actions.appendChild(muteBtn);
+
+          const banBtn = document.createElement('button');
+          banBtn.type = 'button';
+          banBtn.className = p.isBanned ? 'btn btn-sky btn-sm' : 'btn btn-red btn-sm';
+          banBtn.textContent = p.isBanned ? 'فك الحظر' : 'حظر من الدردشة';
+          banBtn.addEventListener('click', () => adminModChatUser(p.participantKey, p.isBanned ? 'unban' : 'ban', 0));
+          actions.appendChild(banBtn);
+
+          row.appendChild(actions);
+        }
+        usersEl.appendChild(row);
+      }
+    }
+
+    const msgsEl = document.getElementById('adminChatMessagesList');
+    const recentMsgs = Array.isArray(data.recentMessages) ? data.recentMessages : [];
+    if (recentMsgs.length === 0) {
+      msgsEl.textContent = 'لا توجد رسائل مسجلة بعد.';
+    } else {
+      for (const m of recentMsgs.slice(0, 50)) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid var(--border);';
+
+        const info = document.createElement('div');
+        info.style.flex = '1';
+        const head = document.createElement('div');
+        head.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:4px;';
+        head.textContent = `${m.senderName} • #${m.id} • ${m.isDeleted ? 'محذوفة' : (m.isHidden ? 'مخفية' : 'ظاهرة')}`;
+        const body = document.createElement('div');
+        body.style.cssText = 'font-size:14px;white-space:pre-wrap;word-break:break-word;';
+        body.textContent = m.originalBody || m.body || '';
+        info.appendChild(head);
+        info.appendChild(body);
+        row.appendChild(info);
+
+        if (!m.isDeleted) {
+          const actions = document.createElement('div');
+          actions.style.cssText = 'display:flex;gap:6px;';
+          const hideBtn = document.createElement('button');
+          hideBtn.type = 'button';
+          hideBtn.className = 'btn btn-amber btn-sm';
+          hideBtn.textContent = m.isHidden ? 'إظهار' : 'إخفاء';
+          hideBtn.addEventListener('click', () => adminModChatMessage(m.id, m.isHidden ? 'unhide' : 'hide'));
+          actions.appendChild(hideBtn);
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-red btn-sm';
+          delBtn.textContent = 'حذف';
+          delBtn.addEventListener('click', () => adminModChatMessage(m.id, 'delete'));
+          actions.appendChild(delBtn);
+          row.appendChild(actions);
+        }
+        msgsEl.appendChild(row);
+      }
+    }
+
+    const logsEl = document.getElementById('adminChatLogsList');
+    const logs = Array.isArray(data.logs) ? data.logs : [];
+    if (logs.length === 0) {
+      logsEl.textContent = 'لا توجد إجراءات إشراف مسجلة.';
+    } else {
+      for (const lg of logs.slice(0, 30)) {
+        const line = document.createElement('div');
+        line.style.cssText = 'font-size:12.5px;padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.45);border:1px solid var(--border);';
+        line.textContent = `[${lg.created_at || ''}] ${lg.actor_name} — ${lg.action} — ${lg.target_name || lg.target_key || ''} ${lg.reason ? `(${lg.reason})` : ''}`;
+        logsEl.appendChild(line);
+      }
+    }
+  }
+
+  async function saveAdminChatSettings() {
+    try {
+      await api('/api/admin/chat/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: document.getElementById('chatCfgEnabled').checked,
+          allowGuests: document.getElementById('chatCfgGuests').checked,
+          maxMessageLength: Number(document.getElementById('chatCfgMaxLen').value || 600),
+          rateLimitMax: Number(document.getElementById('chatCfgRateMax').value || 5),
+          rateLimitWindowSec: Number(document.getElementById('chatCfgRateWin').value || 10),
+          duplicateCooldownSec: Number(document.getElementById('chatCfgDupSec').value || 15)
+        })
+      });
+      toast('تم حفظ إعدادات الدردشة والحماية بنجاح');
+    } catch (err) {
+      toast(err.message || 'تعذر حفظ إعدادات الدردشة', true);
+    }
+  }
+
+  async function adminModChatMessage(id, action) {
+    try {
+      await api(`/api/chat/moderate/message/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        body: JSON.stringify({ action })
+      });
+      toast('تم تحديث حالة الرسالة');
+      renderCurrentView();
+    } catch (err) {
+      toast(err.message || 'تعذر تنفيذ الإجراء', true);
+    }
+  }
+
+  async function adminModChatUser(targetKey, action, durationMinutes) {
+    try {
+      await api('/api/chat/moderate/user', {
+        method: 'POST',
+        body: JSON.stringify({ targetKey, action, durationMinutes })
+      });
+      toast('تم تحديث حالة المستخدم في الدردشة');
+      renderCurrentView();
+    } catch (err) {
+      toast(err.message || 'تعذر تنفيذ الإجراء', true);
+    }
+  }
+
+  // ==========================================================================
+  // Phase 12: Admin Notifications & Scheduled Popup Announcements Panel
+  // ==========================================================================
+  async function renderNotificationsAdminView(el) {
+    const [overview, sectionsRes, usersRes] = await Promise.all([
+      api('/api/admin/notifications/overview'),
+      api('/api/admin/sections').catch(() => ({ sections: [] })),
+      api('/api/admin/users').catch(() => ({ users: [] }))
+    ]);
+
+    const settings = overview.settings || {};
+    const announcements = Array.isArray(overview.announcements) ? overview.announcements : [];
+    const notifications = Array.isArray(overview.notifications) ? overview.notifications : [];
+    const stats = overview.stats || {};
+    const sections = Array.isArray(sectionsRes.sections) ? sectionsRes.sections : [];
+    const users = Array.isArray(usersRes.users) ? usersRes.users : [];
+
+    el.innerHTML = `
+      <div class="view-head">
+        <div>
+          <h2>الإشعارات والإعلانات الداخلية</h2>
+          <p class="muted">تحكم كامل بالإشعارات الفورية داخل الصفحة، إشعارات نشر المحتوى الجديد، والنوافذ الإعلانية المجدولة مع منع التكرار المزعج.</p>
+        </div>
+        <button class="btn btn-sky" onclick="renderCurrentView()">↻ تحديث البيانات</button>
+      </div>
+
+      <div class="stats-grid" style="margin-bottom:18px;">
+        <div class="stat-card"><div class="stat-label">إعلانات نشطة الآن</div><div class="stat-value" style="color:var(--green);">${Number(stats.activeAnnouncements || 0)}</div></div>
+        <div class="stat-card"><div class="stat-label">إعلانات مجدولة</div><div class="stat-value" style="color:var(--sky);">${Number(stats.scheduledAnnouncements || 0)}</div></div>
+        <div class="stat-card"><div class="stat-label">متوقفة أو منتهية</div><div class="stat-value" style="color:var(--amber);">${Number((stats.stoppedAnnouncements || 0) + (stats.expiredAnnouncements || 0))}</div></div>
+        <div class="stat-card"><div class="stat-label">إجمالي الإشعارات</div><div class="stat-value">${Number(stats.totalNotifications || 0)}</div></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:18px;">
+        <h3 style="margin-top:0;">إعدادات التحكم العامة بالإشعارات والإعلانات</h3>
+        <div class="form-grid">
+          <label class="checkbox-row"><input type="checkbox" id="notifCfgEnabled" ${settings.notificationsEnabled !== false ? 'checked' : ''} /> <span>تفعيل نظام الإشعارات داخل المجلة</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="notifCfgNewContent" ${settings.notifyOnNewContent !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند نشر محتوى جديد</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="notifCfgAutoScan" ${settings.notifyOnAutoScan !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند اكتشاف أفلام جديدة بالماسح</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="notifCfgPopups" ${settings.popupsEnabled !== false ? 'checked' : ''} /> <span>تفعيل النوافذ الإعلانية المنبثقة</span></label>
+          <div>
+            <label>الحد الافتراضي لعدد مرات ظهور الإعلان للمستخدم</label>
+            <input type="number" id="notifCfgMaxShows" min="1" max="20" value="${Number(settings.popupDefaultMaxShows || 1)}" />
+          </div>
+          <div>
+            <label>الفاصل الافتراضي لمنع تكرار الإعلان (بالدقائق)</label>
+            <input type="number" id="notifCfgCooldown" min="0" max="43200" value="${Number(settings.popupDefaultCooldownMinutes || 1440)}" />
+          </div>
+        </div>
+        <div style="margin-top:12px;">
+          <button class="btn btn-primary" id="saveNotifCfgBtn">حفظ إعدادات الإشعارات</button>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:18px;">
+        <h3 style="margin-top:0;">إنشاء نافذة إعلان منبثقة جديدة</h3>
+        <div class="form-grid">
+          <div>
+            <label>عنوان الإعلان *</label>
+            <input type="text" id="annTitleInput" maxlength="160" placeholder="مثال: أضيفت أحدث أفلام 2025 العربية!" />
+          </div>
+          <div>
+            <label>الأولوية</label>
+            <select id="annPrioritySelect">
+              <option value="normal">عادي</option>
+              <option value="important">مهم (يظهر بارزاً)</option>
+            </select>
+          </div>
+          <div style="grid-column: 1 / -1;">
+            <label>نص الإعلان</label>
+            <textarea id="annBodyInput" rows="3" maxlength="1500" placeholder="اكتب تفاصيل الإعلان التي ستظهر للمستخدمين داخل النافذة المنبثقة..."></textarea>
+          </div>
+          <div>
+            <label>إرفاق صورة للإعلان (PNG / JPG / WEBP / GIF)</label>
+            <input type="file" id="annImageFile" accept="image/png,image/jpeg,image/webp,image/gif" />
+            <div id="annImageStatus" class="muted" style="font-size:12px;margin-top:4px;"></div>
+          </div>
+          <div>
+            <label>رابط داخلي للإعلان (اختياري — مثل #/section/1 أو #/featured)</label>
+            <input type="text" id="annInternalLinkInput" dir="ltr" placeholder="#/featured" />
+            <select id="annQuickSectionSelect" style="margin-top:6px;">
+              <option value="">— أو اختر وجهة داخلية سريعة —</option>
+              <option value="#/featured">المحتوى المميز (#/featured)</option>
+              <option value="#/exclusive">الحصريات (#/exclusive)</option>
+              <option value="#/most_viewed">الأكثر مشاهدة (#/most_viewed)</option>
+            </select>
+          </div>
+          <div>
+            <label>نص زر الرابط الداخلي</label>
+            <input type="text" id="annCtaLabelInput" maxlength="50" value="عرض الآن" />
+          </div>
+          <div>
+            <label>وقت ظهور الإعلان (اتركه فارغاً للظهور الفوري)</label>
+            <input type="datetime-local" id="annStartsAtInput" dir="ltr" />
+          </div>
+          <div>
+            <label>مدة نشاط الإعلان بالدقائق (0 = مفتوح حتى إيقافه)</label>
+            <input type="number" id="annDurationMinInput" min="0" max="525600" value="1440" />
+          </div>
+          <div>
+            <label>مدة بقاء النافذة على الشاشة بالثواني (0 = إغلاق يدوي)</label>
+            <input type="number" id="annDisplaySecInput" min="0" max="300" value="0" />
+          </div>
+          <div>
+            <label>أقصى عدد مرات ظهور لكل مستخدم (منع الإزعاج)</label>
+            <input type="number" id="annMaxShowsInput" min="1" max="20" value="${Number(settings.popupDefaultMaxShows || 1)}" />
+          </div>
+          <div>
+            <label>فاصل منع التكرار بالدقائق</label>
+            <input type="number" id="annCooldownMinInput" min="0" max="43200" value="${Number(settings.popupDefaultCooldownMinutes || 1440)}" />
+          </div>
+        </div>
+        <div style="margin-top:12px;">
+          <button class="btn btn-primary" id="createAnnouncementBtn">نشر / جدولة الإعلان المنبثق</button>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:18px;">
+        <h3 style="margin-top:0;">سجل الإعلانات المنبثقة (النشطة والمجدولة والسابقة)</h3>
+        <div id="adminAnnouncementsHistoryList" style="display:flex;flex-direction:column;gap:10px;"></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:18px;">
+        <h3 style="margin-top:0;">إرسال إشعار إداري فوري للمستخدمين</h3>
+        <div class="form-grid">
+          <div>
+            <label>عنوان الإشعار *</label>
+            <input type="text" id="admNotifTitle" maxlength="160" placeholder="مثال: تنبيه صيانة سريعة للسيرفر" />
+          </div>
+          <div>
+            <label>مستوى الإشعار</label>
+            <select id="admNotifLevel">
+              <option value="info">معلومة</option>
+              <option value="success">بشرى / جديد</option>
+              <option value="warning">تنبيه</option>
+              <option value="urgent">عاجل</option>
+            </select>
+          </div>
+          <div>
+            <label>توجيه الإشعار إلى</label>
+            <select id="admNotifAudience">
+              <option value="all">جميع المستخدمين والزوار</option>
+              <option value="role">مجموعة / دور محدد</option>
+              <option value="user">مستخدم محدد</option>
+            </select>
+          </div>
+          <div id="admNotifRoleWrap" style="display:none;">
+            <label>اختر الدور</label>
+            <select id="admNotifTargetRole">
+              <option value="admin">مدير (admin)</option>
+              <option value="moderator">مشرف (moderator)</option>
+              <option value="editor">محرر (editor)</option>
+              <option value="user">عضو (user)</option>
+            </select>
+          </div>
+          <div id="admNotifUserWrap" style="display:none;">
+            <label>اختر المستخدم</label>
+            <select id="admNotifTargetUser"></select>
+          </div>
+          <div>
+            <label>رابط داخلي اختياري</label>
+            <input type="text" id="admNotifLink" dir="ltr" placeholder="#/featured" />
+          </div>
+          <div style="grid-column: 1 / -1;">
+            <label>نص الإشعار</label>
+            <textarea id="admNotifBody" rows="2" maxlength="600" placeholder="اكتب نص الإشعار الإداري..."></textarea>
+          </div>
+        </div>
+        <div style="margin-top:12px;">
+          <button class="btn btn-primary" id="sendAdminNotifBtn">إرسال الإشعار الآن</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3 style="margin-top:0;">سجل الإشعارات المرسلة</h3>
+        <div id="adminNotificationsLogList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    `;
+
+    // Populate quick sections selector safely
+    const quickSecSelect = document.getElementById('annQuickSectionSelect');
+    for (const sec of sections) {
+      const opt = document.createElement('option');
+      opt.value = `#/section/${sec.id}`;
+      opt.textContent = `قسم: ${sec.name} (#/section/${sec.id})`;
+      quickSecSelect.appendChild(opt);
+    }
+    quickSecSelect.addEventListener('change', () => {
+      if (quickSecSelect.value) {
+        document.getElementById('annInternalLinkInput').value = quickSecSelect.value;
+      }
+    });
+
+    // Populate users dropdown safely
+    const userSelect = document.getElementById('admNotifTargetUser');
+    for (const u of users) {
+      const opt = document.createElement('option');
+      opt.value = String(u.id);
+      opt.textContent = `${u.displayName || u.username} (@${u.username} — ${u.role})`;
+      userSelect.appendChild(opt);
+    }
+
+    const audienceSelect = document.getElementById('admNotifAudience');
+    audienceSelect.addEventListener('change', () => {
+      document.getElementById('admNotifRoleWrap').style.display = audienceSelect.value === 'role' ? '' : 'none';
+      document.getElementById('admNotifUserWrap').style.display = audienceSelect.value === 'user' ? '' : 'none';
+    });
+
+    // Read uploaded announcement image as base64 Data URL
+    let pendingAnnImageDataUrl = '';
+    const imgInput = document.getElementById('annImageFile');
+    const imgStatus = document.getElementById('annImageStatus');
+    imgInput.addEventListener('change', () => {
+      const file = imgInput.files && imgInput.files[0];
+      if (!file) {
+        pendingAnnImageDataUrl = '';
+        imgStatus.textContent = '';
+        return;
+      }
+      if (file.size > 4 * 1024 * 1024) {
+        pendingAnnImageDataUrl = '';
+        imgInput.value = '';
+        imgStatus.textContent = 'حجم الصورة يتجاوز 4 ميجابايت.';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingAnnImageDataUrl = String(reader.result || '');
+        imgStatus.textContent = `تم تجهيز الصورة: ${file.name}`;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    // Save global settings handler
+    document.getElementById('saveNotifCfgBtn').addEventListener('click', async () => {
+      try {
+        await api('/api/admin/notifications/settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            notificationsEnabled: document.getElementById('notifCfgEnabled').checked,
+            notifyOnNewContent: document.getElementById('notifCfgNewContent').checked,
+            notifyOnAutoScan: document.getElementById('notifCfgAutoScan').checked,
+            popupsEnabled: document.getElementById('notifCfgPopups').checked,
+            popupDefaultMaxShows: Number(document.getElementById('notifCfgMaxShows').value || 1),
+            popupDefaultCooldownMinutes: Number(document.getElementById('notifCfgCooldown').value || 1440)
+          })
+        });
+        toast('تم حفظ إعدادات الإشعارات والإعلانات بنجاح');
+      } catch (err) {
+        toast(err.message || 'تعذر حفظ الإعدادات', true);
+      }
+    });
+
+    // Create popup announcement handler
+    document.getElementById('createAnnouncementBtn').addEventListener('click', async () => {
+      const title = document.getElementById('annTitleInput').value.trim();
+      if (!title) {
+        toast('يرجى إدخال عنوان الإعلان', true);
+        return;
+      }
+      const startsRaw = document.getElementById('annStartsAtInput').value;
+      const startsAtMs = startsRaw ? Date.parse(startsRaw) : 0;
+      try {
+        await api('/api/admin/announcements', {
+          method: 'POST',
+          body: JSON.stringify({
+            title,
+            body: document.getElementById('annBodyInput').value.trim(),
+            priority: document.getElementById('annPrioritySelect').value,
+            internalLink: document.getElementById('annInternalLinkInput').value.trim(),
+            ctaLabel: document.getElementById('annCtaLabelInput').value.trim() || 'عرض الآن',
+            startsAtMs: Number.isFinite(startsAtMs) && startsAtMs > 0 ? startsAtMs : 0,
+            durationMinutes: Number(document.getElementById('annDurationMinInput').value || 0),
+            displaySeconds: Number(document.getElementById('annDisplaySecInput').value || 0),
+            maxShowsPerUser: Number(document.getElementById('annMaxShowsInput').value || 1),
+            cooldownMinutes: Number(document.getElementById('annCooldownMinInput').value || 0),
+            imageDataUrl: pendingAnnImageDataUrl || undefined
+          })
+        });
+        toast('تم نشر/جدولة الإعلان المنبثق بنجاح');
+        renderCurrentView();
+      } catch (err) {
+        toast(err.message || 'تعذر إنشاء الإعلان', true);
+      }
+    });
+
+    // Send admin notification handler
+    document.getElementById('sendAdminNotifBtn').addEventListener('click', async () => {
+      const title = document.getElementById('admNotifTitle').value.trim();
+      if (!title) {
+        toast('يرجى إدخال عنوان الإشعار', true);
+        return;
+      }
+      const aud = audienceSelect.value;
+      const payload = {
+        title,
+        body: document.getElementById('admNotifBody').value.trim(),
+        level: document.getElementById('admNotifLevel').value,
+        internalLink: document.getElementById('admNotifLink').value.trim()
+      };
+      if (aud === 'role') payload.targetRole = document.getElementById('admNotifTargetRole').value;
+      if (aud === 'user') payload.targetUserId = Number(document.getElementById('admNotifTargetUser').value || 0) || null;
+
+      try {
+        await api('/api/admin/notifications', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+        toast('تم إرسال الإشعار الإداري بنجاح');
+        renderCurrentView();
+      } catch (err) {
+        toast(err.message || 'تعذر إرسال الإشعار', true);
+      }
+    });
+
+    // Render Announcements History safely via DOM APIs (no innerHTML)
+    const annListEl = document.getElementById('adminAnnouncementsHistoryList');
+    if (!announcements.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'لا توجد إعلانات مسجلة بعد.';
+      annListEl.appendChild(empty);
+    } else {
+      const STATE_LABELS = {
+        active: { text: 'نشط الآن', color: '#10b981' },
+        scheduled: { text: 'مجدول', color: '#38bdf8' },
+        stopped: { text: 'متوقف', color: '#f59e0b' },
+        expired: { text: 'منتهي المدة', color: '#94a3b8' }
+      };
+      for (const ann of announcements) {
+        const card = document.createElement('div');
+        card.style.cssText = 'display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:rgba(15,23,42,0.55);border:1px solid var(--border);';
+
+        const left = document.createElement('div');
+        left.style.cssText = 'display:flex;gap:12px;align-items:flex-start;flex:1;min-width:240px;';
+
+        if (ann.imageUrl && /^\/uploads\/announcements\/[a-zA-Z0-9._%-]+$/.test(ann.imageUrl)) {
+          const img = document.createElement('img');
+          img.src = ann.imageUrl;
+          img.alt = ann.title;
+          img.style.cssText = 'width:76px;height:56px;object-fit:cover;border-radius:8px;flex-shrink:0;border:1px solid var(--border);';
+          left.appendChild(img);
+        }
+
+        const info = document.createElement('div');
+        info.style.cssText = 'flex:1;min-width:0;';
+
+        const headRow = document.createElement('div');
+        headRow.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+
+        const titleEl = document.createElement('strong');
+        titleEl.textContent = ann.title;
+
+        const stMeta = STATE_LABELS[ann.lifecycleState] || STATE_LABELS.stopped;
+        const badge = document.createElement('span');
+        badge.style.cssText = `font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.08);color:${stMeta.color};`;
+        badge.textContent = stMeta.text;
+
+        headRow.append(titleEl, badge);
+        if (ann.priority === 'important') {
+          const imp = document.createElement('span');
+          imp.style.cssText = 'font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;background:rgba(239,68,68,0.18);color:#f87171;';
+          imp.textContent = 'مهم';
+          headRow.appendChild(imp);
+        }
+        info.appendChild(headRow);
+
+        if (ann.body) {
+          const bodyEl = document.createElement('div');
+          bodyEl.style.cssText = 'margin-top:4px;font-size:13px;color:var(--muted);';
+          bodyEl.textContent = ann.body;
+          info.appendChild(bodyEl);
+        }
+
+        const metaEl = document.createElement('div');
+        metaEl.style.cssText = 'margin-top:6px;font-size:12px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap;';
+        const metaParts = [
+          `مشاهدات: ${ann.viewsCount}`,
+          `نقرات: ${ann.clicksCount}`,
+          `إغلاقات: ${ann.dismissalsCount}`,
+          `الحد: ${ann.maxShowsPerUser}× / فاصل ${ann.cooldownMinutes} د`
+        ];
+        if (ann.displaySeconds > 0) metaParts.push(`عدّاد الشاشة: ${ann.displaySeconds} ث`);
+        if (ann.internalLink) metaParts.push(`الرابط: ${ann.internalLink}`);
+        if (ann.startsAtMs > 0) metaParts.push(`يبدأ: ${new Date(ann.startsAtMs).toLocaleString('ar-EG')}`);
+        if (ann.endsAtMs > 0) metaParts.push(`ينتهي: ${new Date(ann.endsAtMs).toLocaleString('ar-EG')}`);
+        metaEl.textContent = metaParts.join(' • ');
+        info.appendChild(metaEl);
+
+        left.appendChild(info);
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
+
+        if (ann.lifecycleState === 'active' || ann.lifecycleState === 'scheduled') {
+          const stopBtn = document.createElement('button');
+          stopBtn.className = 'btn btn-amber';
+          stopBtn.style.cssText = 'padding:5px 10px;font-size:12px;';
+          stopBtn.textContent = 'إيقاف الإعلان';
+          stopBtn.addEventListener('click', () => adminStopAnnouncement(ann.id));
+          actions.appendChild(stopBtn);
+        } else {
+          const resumeBtn = document.createElement('button');
+          resumeBtn.className = 'btn btn-green';
+          resumeBtn.style.cssText = 'padding:5px 10px;font-size:12px;';
+          resumeBtn.textContent = 'إعادة التفعيل';
+          resumeBtn.addEventListener('click', () => adminResumeAnnouncement(ann.id));
+          actions.appendChild(resumeBtn);
+        }
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn btn-red';
+        delBtn.style.cssText = 'padding:5px 10px;font-size:12px;';
+        delBtn.textContent = 'حذف';
+        delBtn.addEventListener('click', () => adminDeleteAnnouncement(ann.id));
+        actions.appendChild(delBtn);
+
+        card.append(left, actions);
+        annListEl.appendChild(card);
+      }
+    }
+
+    // Render Sent Notifications Log safely via DOM APIs
+    const notifLogEl = document.getElementById('adminNotificationsLogList');
+    if (!notifications.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'لا توجد إشعارات مسجلة بعد.';
+      notifLogEl.appendChild(empty);
+    } else {
+      for (const n of notifications.slice(0, 40)) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid var(--border);';
+
+        const info = document.createElement('div');
+        info.style.cssText = 'flex:1;min-width:200px;';
+        const targetText = n.targetUserId
+          ? `مستخدم #${n.targetUserId}`
+          : (n.targetRole ? `دور: ${n.targetRole}` : 'الجميع');
+        const titleLine = document.createElement('div');
+        titleLine.style.cssText = 'font-weight:700;font-size:13px;';
+        titleLine.textContent = `[${n.type === 'new_content' ? 'محتوى جديد' : 'إداري'} • ${targetText}] ${n.title}`;
+        const subLine = document.createElement('div');
+        subLine.style.cssText = 'font-size:12px;color:var(--muted);margin-top:2px;';
+        subLine.textContent = `${n.body || ''}${n.internalLink ? ` — الرابط: ${n.internalLink}` : ''}`;
+        info.append(titleLine, subLine);
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn btn-red';
+        delBtn.style.cssText = 'padding:4px 9px;font-size:11.5px;';
+        delBtn.textContent = 'حذف';
+        delBtn.addEventListener('click', () => adminDeleteNotification(n.id));
+
+        row.append(info, delBtn);
+        notifLogEl.appendChild(row);
+      }
+    }
+  }
+
+  async function adminStopAnnouncement(id) {
+    try {
+      await api(`/api/admin/announcements/${encodeURIComponent(id)}/stop`, { method: 'POST', body: '{}' });
+      toast('تم إيقاف الإعلان المنبثق فوراً');
+      renderCurrentView();
+    } catch (err) {
+      toast(err.message || 'تعذر إيقاف الإعلان', true);
+    }
+  }
+
+  async function adminResumeAnnouncement(id) {
+    try {
+      await api(`/api/admin/announcements/${encodeURIComponent(id)}/resume`, { method: 'POST', body: '{}' });
+      toast('تمت إعادة تفعيل الإعلان بنجاح');
+      renderCurrentView();
+    } catch (err) {
+      toast(err.message || 'تعذر إعادة التفعيل', true);
+    }
+  }
+
+  async function adminDeleteAnnouncement(id) {
+    if (!window.confirm('هل تريد حذف هذا الإعلان من السجل نهائياً؟')) return;
+    try {
+      await api(`/api/admin/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast('تم حذف الإعلان بنجاح');
+      renderCurrentView();
+    } catch (err) {
+      toast(err.message || 'تعذر حذف الإعلان', true);
+    }
+  }
+
+  async function adminDeleteNotification(id) {
+    try {
+      await api(`/api/admin/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast('تم حذف الإشعار');
+      renderCurrentView();
+    } catch (err) {
+      toast(err.message || 'تعذر حذف الإشعار', true);
+    }
+  }
+
+  async function renderAnalyticsView(el) {
+    if (window.AlkamelAdminReports && typeof window.AlkamelAdminReports.renderAnalyticsReportsView === 'function') {
+      return await window.AlkamelAdminReports.renderAnalyticsReportsView(el, {
+        api,
+        toast,
+        navigate,
+        triggerGlobalSync
+      });
+    }
+    el.textContent = 'تعذر تحميل وحدة التقارير.';
   }
 
   boot();

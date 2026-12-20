@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" id="metaThemeColor" content="#080d18" />
+  <meta name="description" content="مجلة الكامل — واجهة مجلة ومكتبة محلية عربية سريعة ومنظمة" />
+  <title>مجلة الكامل</title>
+  <link rel="stylesheet" href="/assets/css/magazine.css" />
+</head>
+<body>
+  <a class="skip-link" href="#mainContent">الانتقال مباشرة إلى المحتوى</a>
+
+  <!-- ====================================================================
+       1. Top Header: Logo, Navigation Bar, Global Search, Theme Toggle
+       ==================================================================== -->
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="topbar-start">
+        <button
+          id="mobileMenuBtn"
+          type="button"
+          class="icon-btn mobile-menu-btn"
+          aria-label="فتح قائمة الأقسام"
+          aria-controls="mobileDrawer"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h12" />
+          </svg>
+        </button>
+
+        <a href="#/" id="brandHomeLink" class="brand" aria-label="العودة إلى الصفحة الرئيسية لمجلة الكامل">
+          <span class="brand-mark" aria-hidden="true">
+            <!-- Custom Geometric Emblem for مجلة الكامل -->
+            <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M6.5 8.5C6.5 7.395 7.395 6.5 8.5 6.5H14.5C15.328 6.5 16 7.172 16 8V24.5C16 23.672 15.328 23 14.5 23H8.5C7.395 23 6.5 22.105 6.5 21V8.5Z" fill="#ffffff" fill-opacity="0.95"/>
+              <path d="M25.5 8.5C25.5 7.395 24.605 6.5 23.5 6.5H17.5C16.672 6.5 16 7.172 16 8V24.5C16 23.672 16.672 23 17.5 23H23.5C24.605 23 25.5 22.105 25.5 21V8.5Z" fill="#bae6fd" fill-opacity="0.92"/>
+              <circle cx="21" cy="11.5" r="2.1" fill="#f59e0b"/>
+              <path d="M9.5 11.5H13.2M9.5 15.2H13.2M9.5 18.8H12.2" stroke="#0284c7" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="brand-text">
+            <span id="brandTitle" class="brand-name">مجلة الكامل</span>
+            <span id="brandSubtitle" class="brand-subtitle">المكتبة المحلية</span>
+          </span>
+        </a>
+
+        <nav class="main-nav" aria-label="التنقل الرئيسي">
+          <button type="button" class="nav-link active" data-nav="root">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5Z"/>
+            </svg>
+            <span>الرئيسية</span>
+          </button>
+          <button type="button" class="nav-link" data-nav="exclusive">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3l2.6 5.4 6 .9-4.3 4.2 1 6-5.3-2.8-5.3 2.8 1-6-4.3-4.2 6-.9L12 3Z"/>
+            </svg>
+            <span>الحصريات</span>
+          </button>
+          <button type="button" class="nav-link" data-nav="featured">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8Z"/>
+            </svg>
+            <span>المميزة</span>
+          </button>
+          <button type="button" class="nav-link" data-nav="favorites">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 21s-7-4.35-9.33-8.55A5.4 5.4 0 0 1 12 6.09a5.4 5.4 0 0 1 9.33 6.36C19 16.65 12 21 12 21Z"/>
+            </svg>
+            <span>المفضلة</span>
+          </button>
+          <button type="button" class="nav-link" data-nav="most_viewed">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+            <span>الأكثر مشاهدة</span>
+          </button>
+          <button type="button" id="topLiveNavBtn" class="nav-link" data-action="open-live">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span>البث المباشر</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Global Search (Desktop & Tablet) with Live Autocomplete Suggestions -->
+      <div class="topbar-search" role="search">
+        <label for="globalSearchInput" class="sr-only">البحث العام في مجلة الكامل</label>
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="M20 20l-3.6-3.6"/>
+        </svg>
+        <input
+          id="globalSearchInput"
+          type="search"
+          class="search-field"
+          placeholder="ابحث عن فيلم، قسم، تصنيف، أو سنة... (اضغط /)"
+          autocomplete="off"
+          spellcheck="false"
+          aria-autocomplete="list"
+          aria-controls="globalSearchSuggestions"
+          aria-expanded="false"
+        />
+        <button id="globalSearchClear" type="button" class="search-clear hidden" aria-label="مسح البحث">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+        <div id="globalSearchSuggestions" class="search-suggestions hidden" role="listbox" aria-label="اقتراحات البحث"></div>
+      </div>
+
+      <!-- Topbar Utility Actions -->
+      <div class="topbar-actions">
+        <button
+          id="mobileSearchToggle"
+          type="button"
+          class="icon-btn mobile-search-trigger"
+          aria-label="فتح مربع البحث العام"
+          aria-controls="mobileSearchBar"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="M20 20l-3.6-3.6"/>
+          </svg>
+        </button>
+
+        <button
+          id="themeToggleBtn"
+          type="button"
+          class="icon-btn"
+          aria-label="تبديل الوضع الداكن والفاتح"
+          title="تبديل الوضع الداكن والفاتح"
+        >
+          <svg id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>
+          </svg>
+        </button>
+
+        <button
+          id="openNotifBtn"
+          type="button"
+          class="icon-btn notif-bell-btn"
+          aria-label="الإشعارات والتنبيهات"
+          title="الإشعارات وإعداداتها"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+          </svg>
+          <span id="notifBellBadge" class="notif-bell-badge hidden" title="إشعارات غير مقروءة">0</span>
+        </button>
+
+        <button
+          id="openChatBtn"
+          type="button"
+          class="chat-topbar-btn"
+          aria-label="فتح الدردشة المحلية"
+          title="الدردشة والتفاعل عبر الشبكة المحلية"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/>
+          </svg>
+          <span class="chat-topbar-label">الدردشة</span>
+          <span id="chatTopOnlineBadge" class="chat-online-pill hidden" title="المتصلون الآن">0</span>
+          <span id="chatTopUnreadBadge" class="chat-unread-dot hidden" title="رسائل أو طلبات جديدة">0</span>
+        </button>
+
+        <button
+          id="userAccountBtn"
+          type="button"
+          class="user-account-btn"
+          aria-label="تسجيل الدخول أو إدارة الحساب"
+          title="حسابي وتسجيل الدخول"
+        >
+          <span id="userAccountAvatar" class="user-avatar-chip" aria-hidden="true">د</span>
+          <span id="userAccountLabel" class="user-account-label">دخول</span>
+        </button>
+
+        <a href="/admin" class="admin-pill" data-admin-link="1" title="الدخول إلى لوحة الإدارة">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.31.13.65.19 1 .19H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+          <span>الإدارة</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Global Search Panel -->
+  <div id="mobileSearchBar" class="mobile-search-bar hidden" role="search">
+    <div class="mobile-search-inner">
+      <label for="mobileSearchInput" class="sr-only">البحث في مجلة الكامل</label>
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"/>
+        <path d="M20 20l-3.6-3.6"/>
+      </svg>
+      <input
+        id="mobileSearchInput"
+        type="search"
+        class="search-field"
+        placeholder="ابحث عن فيلم، مسلسل، قسم، أو مقالة..."
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button id="mobileSearchClear" type="button" class="search-clear hidden" aria-label="مسح البحث">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+      <div id="mobileSearchSuggestions" class="search-suggestions hidden" role="listbox" aria-label="اقتراحات البحث"></div>
+    </div>
+  </div>
+
+  <!-- Optional Live Announcements Strip (Hidden unless server returns real active news) -->
+  <section id="newsBar" class="news-bar hidden" aria-label="آخر التنبيهات">
+    <div class="news-bar-inner">
+      <span class="news-pill">جديد</span>
+      <span id="newsBarText" class="news-text"></span>
+    </div>
+  </section>
+
+  <!-- ====================================================================
+       2. Main Magazine Layout Shell: Persistent Sidebar + Content Stage
+       ==================================================================== -->
+  <div class="app-shell">
+    <!-- Persistent Desktop Sections Sidebar (Dynamically populated from /api/library/sections) -->
+    <aside id="sectionsSidebar" class="sections-sidebar" aria-label="قائمة الأقسام الجانبية">
+      <div class="sidebar-group">
+        <div class="sidebar-heading">
+          <span>أقسام المجلة</span>
+          <span id="sidebarSectionsCount" class="sidebar-count-chip">0</span>
+        </div>
+        <div id="desktopSectionsList" class="sidebar-list" role="navigation" aria-label="الأقسام الرئيسية">
+          <!-- Dynamically rendered from real server sections -->
+        </div>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-heading">
+          <span>تصفح سريع</span>
+        </div>
+        <div class="sidebar-list">
+          <button type="button" class="sidebar-item" data-nav="root">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              </span>
+              <span class="sidebar-item-label">كل المكتبة</span>
+            </span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="favorites">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.35-9.33-8.55A5.4 5.4 0 0 1 12 6.09a5.4 5.4 0 0 1 9.33 6.36C19 16.65 12 21 12 21Z"/></svg>
+              </span>
+              <span class="sidebar-item-label">المفضلة</span>
+            </span>
+            <span id="sidebarFavCount" class="sidebar-count-chip hidden">0</span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="recent">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              </span>
+              <span class="sidebar-item-label">آخر المشاهدات</span>
+            </span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="most_viewed">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </span>
+              <span class="sidebar-item-label">الأكثر مشاهدة</span>
+            </span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="exclusive">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.6 5.4 6 .9-4.3 4.2 1 6-5.3-2.8-5.3 2.8 1-6-4.3-4.2 6-.9L12 3Z"/></svg>
+              </span>
+              <span class="sidebar-item-label">الحصريات</span>
+            </span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="featured">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8Z"/></svg>
+              </span>
+              <span class="sidebar-item-label">العناصر المميزة</span>
+            </span>
+          </button>
+          <button type="button" id="sidebarLiveBtn" class="sidebar-item" data-action="open-live">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+              </span>
+              <span class="sidebar-item-label">البث المباشر</span>
+            </span>
+            <span class="live-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-heading">
+          <span>خدمات وإدارة</span>
+        </div>
+        <div class="sidebar-list">
+          <button type="button" class="sidebar-item" data-action="open-request">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+              </span>
+              <span class="sidebar-item-label">طلب محتوى جديد</span>
+            </span>
+          </button>
+          <button type="button" class="sidebar-item" data-action="open-message">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16v12H4z"/><path d="M4 7l8 6 8-6"/></svg>
+              </span>
+              <span class="sidebar-item-label">مراسلة الإدارة</span>
+            </span>
+          </button>
+          <button type="button" class="sidebar-item" data-action="open-terms">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>
+              </span>
+              <span class="sidebar-item-label">الشروط والأحكام</span>
+            </span>
+          </button>
+          <a href="/admin/sections" class="sidebar-item" data-admin-link="1">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+              </span>
+              <span class="sidebar-item-label">إدارة الأقسام</span>
+            </span>
+          </a>
+          <a href="/admin" class="sidebar-item" data-admin-link="1">
+            <span class="sidebar-item-main">
+              <span class="sidebar-item-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </span>
+              <span class="sidebar-item-label">لوحة الإدارة</span>
+            </span>
+          </a>
+        </div>
+      </div>
+
+      <a href="/status" class="sidebar-status-box" title="فتح صفحة فحص حالة السيرفر">
+        <div class="sidebar-status-row">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>حالة السيرفر: متصل</span>
+        </div>
+        <div id="sidebarServerUrl" class="sidebar-status-url">http://10.10.10.10:8080</div>
+      </a>
+    </aside>
+
+    <!-- Main Editorial Content Area -->
+    <main id="mainContent" class="main-content" tabindex="-1">
+      <!-- Mobile Quick Sections Strip (Visible < 1024px) -->
+      <div id="mobileSectionsStrip" class="mobile-sections-strip" aria-label="الأقسام السريعة">
+        <!-- Dynamically rendered from real server sections -->
+      </div>
+
+      <!-- Location Header, Breadcrumbs & Sort Controls -->
+      <section class="view-header" aria-label="شريط المسار والفرز">
+        <div class="view-header-start">
+          <div class="view-title-row">
+            <button id="backBtn" type="button" class="back-btn hidden" aria-label="العودة للمستوى السابق">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18l6-6-6-6"/>
+              </svg>
+              <span>رجوع</span>
+            </button>
+            <h1 id="viewTitle" class="view-title">المكتبة</h1>
+            <span id="itemsCountBadge" class="count-badge">0 عنصر</span>
+          </div>
+          <nav id="breadcrumbsNav" class="breadcrumbs" aria-label="مسار التصفح">
+            <span class="crumb-current">المكتبة</span>
+          </nav>
+        </div>
+
+        <div class="view-controls">
+          <button id="clearRecentBtn" type="button" class="btn btn-danger-ghost btn-sm hidden" aria-label="مسح قائمة آخر المشاهدات">
+            مسح السجل
+          </button>
+          <button id="refreshLibraryBtn" type="button" class="refresh-btn" aria-label="تحديث المكتبة وإعادة الفحص" title="تحديث المكتبة وإعادة الفحص">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"/>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+            <span>تحديث المكتبة</span>
+          </button>
+          <div class="sort-group" role="group" aria-label="ترتيب المحتوى">
+            <button type="button" class="sort-btn active" data-sort="default">الافتراضي</button>
+            <button type="button" class="sort-btn" data-sort="name">الاسم</button>
+            <button type="button" class="sort-btn" data-sort="date">التاريخ</button>
+            <button type="button" class="sort-btn" data-sort="views">الأكثر مشاهدة</button>
+            <button type="button" class="sort-btn" data-sort="year">السنة</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Comprehensive Discovery & Search Filters Bar (Section, Category, Year, Content Type) -->
+      <section id="searchFiltersBar" class="filters-bar" aria-label="تصفية النتائج حسب القسم والتصنيف والسنة">
+        <div class="filters-bar-inner">
+          <div class="filter-field">
+            <label for="filterSectionSelect">القسم</label>
+            <select id="filterSectionSelect" class="filter-select" aria-label="تصفية حسب القسم">
+              <option value="">كل الأقسام</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="filterCategorySelect">التصنيف</label>
+            <select id="filterCategorySelect" class="filter-select" aria-label="تصفية حسب التصنيف">
+              <option value="">كل التصنيفات</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="filterYearSelect">السنة</label>
+            <select id="filterYearSelect" class="filter-select" aria-label="تصفية حسب السنة">
+              <option value="">كل السنوات</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="filterTypeSelect">النوع</label>
+            <select id="filterTypeSelect" class="filter-select" aria-label="تصفية حسب نوع المحتوى">
+              <option value="">كل الأنواع</option>
+              <option value="movie">أفلام وفيديو</option>
+              <option value="article">مقالات</option>
+              <option value="audio">صوتيات</option>
+              <option value="download">ملفات وبرامج</option>
+              <option value="image">صور</option>
+              <option value="link">روابط</option>
+            </select>
+          </div>
+          <div class="filters-actions">
+            <span id="searchSpeedBadge" class="search-speed-badge hidden" aria-live="polite"></span>
+            <button id="resetSearchFiltersBtn" type="button" class="btn btn-secondary btn-sm hidden">إعادة ضبط الفلاتر</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- In-Section Scoped Search Bar (Visible when browsing inside a section) -->
+      <section id="sectionSearchBar" class="section-search-bar hidden" role="search" aria-label="البحث داخل القسم الحالي">
+        <div class="section-search-inner">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="M20 20l-3.6-3.6"/>
+          </svg>
+          <label for="sectionSearchInput" class="sr-only">البحث داخل القسم الحالي</label>
+          <input
+            id="sectionSearchInput"
+            type="search"
+            class="search-field"
+            placeholder="ابحث داخل هذا القسم وأقسامه الفرعية..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <span id="sectionSearchScopeLabel" class="section-search-scope">داخل القسم</span>
+          <button id="sectionSearchClear" type="button" class="search-clear hidden" aria-label="مسح البحث داخل القسم">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <!-- Recently Watched Showcase on Home Page (Shown only when user/device has real watch history) -->
+      <section id="recentWatchedSection" class="pinned-section hidden" aria-label="آخر المشاهدات">
+        <div class="pinned-header">
+          <div class="pinned-title-wrap">
+            <span class="pinned-star showcase-icon-recent" aria-hidden="true">⏱</span>
+            <h2 class="pinned-heading">آخر المشاهدات</h2>
+            <span id="recentCountChip" class="count-badge">0</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-nav="recent">عرض السجل الكامل</button>
+        </div>
+        <div id="recentWatchedGrid" class="cards-grid pinned-grid" aria-live="polite"></div>
+      </section>
+
+      <!-- Most Viewed Showcase on Home Page (Shown only when real items have views > 0) -->
+      <section id="mostViewedSection" class="pinned-section hidden" aria-label="المحتوى الأكثر مشاهدة">
+        <div class="pinned-header">
+          <div class="pinned-title-wrap">
+            <span class="pinned-star showcase-icon-views" aria-hidden="true">🔥</span>
+            <h2 class="pinned-heading">الأكثر مشاهدة</h2>
+            <span id="mostViewedCountChip" class="count-badge">0</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-nav="most_viewed">عرض الأكثر مشاهدة</button>
+        </div>
+        <div id="mostViewedGrid" class="cards-grid pinned-grid" aria-live="polite"></div>
+      </section>
+
+      <!-- Pinned Featured Showcase on Home Page (Hidden unless server returns pinned featured items) -->
+      <section id="pinnedFeaturedSection" class="pinned-section hidden" aria-label="المحتوى المميّز والمثبّت">
+        <div class="pinned-header">
+          <div class="pinned-title-wrap">
+            <span class="pinned-star" aria-hidden="true">★</span>
+            <h2 class="pinned-heading">المحتوى المميّز والمثبّت</h2>
+            <span id="pinnedCountChip" class="count-badge">0</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-nav="featured">عرض كل المميز</button>
+        </div>
+        <div id="pinnedFeaturedGrid" class="cards-grid pinned-grid" aria-live="polite">
+          <!-- Dynamically rendered pinned featured items -->
+        </div>
+      </section>
+
+      <!-- Responsive Content Cards Grid -->
+      <section id="cardsGrid" class="cards-grid" aria-live="polite" aria-label="بطاقات المحتوى">
+        <!-- Dynamically rendered cards or skeleton loaders -->
+      </section>
+    </main>
+  </div>
+
+  <!-- Footer -->
+  <footer class="site-footer" role="contentinfo">
+    <div>
+      <strong id="footerSiteName">مجلة الكامل</strong>
+      <span> — منصة محلية منظمة للشبكة الداخلية</span>
+    </div>
+    <div class="footer-links">
+      <button type="button" class="footer-link" data-action="open-request">طلب محتوى</button>
+      <button type="button" class="footer-link" data-action="open-message">تواصل معنا</button>
+      <button type="button" class="footer-link" data-action="open-terms">الشروط والأحكام</button>
+      <a href="/status" class="footer-link">حالة السيرفر</a>
+      <a href="/admin/sections" class="footer-link" data-admin-link="1">ترتيب الأقسام</a>
+      <a href="/admin" class="footer-link" data-admin-link="1">لوحة الإدارة</a>
+    </div>
+  </footer>
+
+  <!-- ====================================================================
+       3. Mobile Slide-Out Navigation & Sections Drawer
+       ==================================================================== -->
+  <div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
+  <aside id="mobileDrawer" class="mobile-drawer" aria-label="القائمة الجانبية" aria-hidden="true">
+    <div class="drawer-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M6.5 8.5C6.5 7.395 7.395 6.5 8.5 6.5H14.5C15.328 6.5 16 7.172 16 8V24.5C16 23.672 15.328 23 14.5 23H8.5C7.395 23 6.5 22.105 6.5 21V8.5Z" fill="#ffffff" fill-opacity="0.95"/>
+            <path d="M25.5 8.5C25.5 7.395 24.605 6.5 23.5 6.5H17.5C16.672 6.5 16 7.172 16 8V24.5C16 23.672 16.672 23 17.5 23H23.5C24.605 23 25.5 22.105 25.5 21V8.5Z" fill="#bae6fd" fill-opacity="0.92"/>
+            <circle cx="21" cy="11.5" r="2.1" fill="#f59e0b"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span id="drawerBrandTitle" class="brand-name">مجلة الكامل</span>
+          <span id="drawerServerUrl" class="brand-subtitle">http://10.10.10.10:8080</span>
+        </span>
+      </div>
+      <button id="closeDrawerBtn" type="button" class="icon-btn" aria-label="إغلاق القائمة الجانبية">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="sidebar-group">
+        <div class="sidebar-heading">
+          <span>أقسام المجلة</span>
+          <span id="drawerSectionsCount" class="sidebar-count-chip">0</span>
+        </div>
+        <div id="mobileDrawerSectionsList" class="sidebar-list">
+          <!-- Dynamically rendered from real server sections -->
+        </div>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-heading">
+          <span>تصفح سريع</span>
+        </div>
+        <div class="sidebar-list">
+          <button type="button" class="sidebar-item" data-nav="root">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">كل المكتبة</span></span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="favorites">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">المفضلة</span></span>
+            <span id="drawerFavCount" class="sidebar-count-chip hidden">0</span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="recent">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">آخر المشاهدات</span></span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="most_viewed">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">الأكثر مشاهدة</span></span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="exclusive">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">الحصريات</span></span>
+          </button>
+          <button type="button" class="sidebar-item" data-nav="featured">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">العناصر المميزة</span></span>
+          </button>
+          <button type="button" id="drawerLiveBtn" class="sidebar-item" data-action="open-live">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">البث المباشر</span></span>
+            <span class="live-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-heading">
+          <span>الخدمات والإدارة</span>
+        </div>
+        <div class="sidebar-list">
+          <button type="button" class="sidebar-item" data-action="open-request">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">طلب محتوى جديد</span></span>
+          </button>
+          <button type="button" class="sidebar-item" data-action="open-message">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">مراسلة الإدارة</span></span>
+          </button>
+          <button type="button" class="sidebar-item" data-action="open-terms">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">الشروط والأحكام</span></span>
+          </button>
+          <a href="/admin/sections" class="sidebar-item" data-admin-link="1">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">إدارة الأقسام</span></span>
+          </a>
+          <a href="/admin" class="sidebar-item" data-admin-link="1">
+            <span class="sidebar-item-main"><span class="sidebar-item-label">لوحة الإدارة</span></span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ====================================================================
+       4. Modals: Media Player, Live TV, Article Reader, Utility Dialogs
+       ==================================================================== -->
+  <!-- Media Player Modal (Integrated Cinema Video & Audio Player) -->
+  <div id="playerModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="playerModalTitle">
+    <div class="modal-card player-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="playerModalTitle" class="modal-title">مشغل الفيديو المتكامل</h2>
+          <div id="playerModalMeta" class="modal-subtitle"></div>
+        </div>
+        <div class="player-header-nav">
+          <button id="playerPrevTopBtn" type="button" class="btn btn-secondary btn-sm hidden" aria-label="الفيلم أو الحلقة السابقة">السابق</button>
+          <button id="playerNextTopBtn" type="button" class="btn btn-secondary btn-sm hidden" aria-label="الفيلم أو الحلقة التالية">التالي</button>
+          <button type="button" class="icon-btn" data-close-modal="playerModal" aria-label="إغلاق المشغل">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="playerStage" class="player-stage"></div>
+        <div id="playerInfoCard" class="player-info-card hidden"></div>
+        <div id="playerMovieControls" class="movie-controls-bar hidden" aria-label="ملفات الفيلم والترجمة والصور"></div>
+        <div id="playerActions" class="player-actions-row"></div>
+        <p id="playerDescription" class="player-desc hidden"></p>
+        <div id="playerSiblingsWrap" class="hidden">
+          <div class="siblings-section-title">قائمة التشغيل في نفس القسم / المجلد</div>
+          <div id="playerSiblingsList" class="siblings-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live TV Modal -->
+  <div id="liveModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="liveModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="liveModalTitle" class="modal-title">البث المباشر</h2>
+          <div class="modal-subtitle">القنوات الفعّالة على السيرفر المحلي</div>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="liveModal" aria-label="إغلاق البث المباشر">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="livePlayerWrap" class="player-stage hidden"></div>
+        <div id="liveChannelsGrid" class="live-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Article Reader Modal -->
+  <div id="articleModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="articleModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="articleModalTitle" class="modal-title">قراءة المقالة</h2>
+          <div id="articleModalMeta" class="modal-subtitle"></div>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="articleModal" aria-label="إغلاق المقالة">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="article-toolbar">
+          <div class="sort-group">
+            <button id="fontMinusBtn" type="button" class="sort-btn" aria-label="تصغير حجم الخط">أ-</button>
+            <button id="fontResetBtn" type="button" class="sort-btn active" aria-label="الحجم الافتراضي للخط">افتراضي</button>
+            <button id="fontPlusBtn" type="button" class="sort-btn" aria-label="تكبير حجم الخط">أ+</button>
+          </div>
+          <a id="articleDownloadBtn" href="#" class="btn btn-secondary hidden" download>تحميل الملف</a>
+        </div>
+        <article id="articleBody" class="article-body"></article>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox, File & Link Detail Modal -->
+  <div id="imageModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="imageModalTitle">
+    <div class="modal-card player-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="imageModalTitle" class="modal-title">عرض المحتوى</h2>
+          <div id="imageModalMeta" class="modal-subtitle"></div>
+        </div>
+        <div class="player-header-nav">
+          <button id="imagePrevBtn" type="button" class="btn btn-secondary btn-sm hidden" aria-label="العنصر السابق">السابق</button>
+          <button id="imageNextBtn" type="button" class="btn btn-secondary btn-sm hidden" aria-label="العنصر التالي">التالي</button>
+          <button type="button" class="icon-btn" data-close-modal="imageModal" aria-label="إغلاق المعاينة">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="imageViewerToolbar" class="image-viewer-toolbar hidden" role="toolbar" aria-label="أدوات عرض الصورة"></div>
+        <div id="imageModalStage" class="image-modal-stage"></div>
+        <p id="imageModalDesc" class="player-desc hidden"></p>
+        <div id="imageModalActions" class="player-actions-row"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Utility Modal (Request Content / Report Issue / Contact Admin / Terms) -->
+  <div id="utilityModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="utilityModalTitle">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="utilityModalTitle" class="modal-title">خدمة</h2>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="utilityModal" aria-label="إغلاق النافذة">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="utilityModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- User Login Modal -->
+  <div id="loginModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="loginModalTitle" class="modal-title">تسجيل الدخول إلى مجلة الكامل</h2>
+          <div class="modal-subtitle">حفظ إعداداتك وسجل مشاهداتك والوصول إلى أقسامك</div>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="loginModal" aria-label="إغلاق نافذة الدخول">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="loginErrorBox" class="auth-alert-error hidden" role="alert"></div>
+        <form id="loginForm" class="account-form">
+          <div class="form-group">
+            <label for="loginUsername">اسم المستخدم</label>
+            <input id="loginUsername" class="form-input" dir="ltr" type="text" autocomplete="username" placeholder="username" required />
+          </div>
+          <div class="form-group">
+            <label for="loginPassword">كلمة المرور</label>
+            <input id="loginPassword" class="form-input" dir="ltr" type="password" autocomplete="current-password" placeholder="••••••••" required />
+          </div>
+          <label class="form-check-row">
+            <input id="loginRemember" type="checkbox" checked />
+            <span>حفظ الجلسة على هذا الجهاز في الشبكة المحلية</span>
+          </label>
+          <button id="loginSubmitBtn" type="submit" class="btn btn-primary">تسجيل الدخول</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- User Account Hub Modal (Profile, Preferences, Password, Sessions & Logs) -->
+  <div id="accountModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="accountModalTitle" class="modal-title">حسابي وإعداداتي</h2>
+          <div id="accountModalSubtitle" class="modal-subtitle">إدارة الملف الشخصي والتفضيلات والأمان</div>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="accountModal" aria-label="إغلاق نافذة الحساب">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="accountHero" class="account-hero"></div>
+        <div id="accountTabsBar" class="account-tabs" role="tablist" aria-label="أقسام الحساب"></div>
+        <div id="accountTabBody" class="account-tab-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 10: Floating Resumable Download Manager Tray -->
+  <aside id="downloadManagerTray" class="download-tray hidden" aria-label="مدير التنزيلات">
+    <div class="download-tray-header">
+      <button id="downloadTrayToggle" type="button" class="download-tray-title-btn" aria-expanded="true">
+        <span class="download-tray-icon" aria-hidden="true">⬇</span>
+        <span>مدير التنزيلات</span>
+        <span id="downloadTrayCount" class="download-tray-badge">0</span>
+      </button>
+      <div class="download-tray-head-actions">
+        <button id="downloadTrayClearBtn" type="button" class="btn btn-secondary btn-xs" title="مسح المكتملة">مسح المكتملة</button>
+        <button id="downloadTrayCollapseBtn" type="button" class="icon-btn icon-btn-sm" aria-label="تصغير أو توسيع مدير التنزيلات">▾</button>
+      </div>
+    </div>
+    <div id="downloadTrayList" class="download-tray-list"></div>
+  </aside>
+
+  <!-- Phase 11: Real-Time LAN Chat & Interaction Modal (WebSocket) -->
+  <div id="chatModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="chatModalHeading" data-mobile-tab="chat">
+    <div class="modal-card chat-modal-card">
+      <div class="chat-modal-header">
+        <div class="chat-header-start">
+          <h2 id="chatModalHeading" class="modal-title">دردشة مجلة الكامل</h2>
+          <span id="chatConnBadge" class="chat-conn-badge is-connecting" role="status">
+            <span class="chat-conn-dot" aria-hidden="true"></span>
+            <span id="chatConnText">جاري الاتصال...</span>
+          </span>
+        </div>
+        <div class="chat-header-controls">
+          <label for="chatPresenceSelect" class="sr-only">حالة الظهور</label>
+          <select id="chatPresenceSelect" class="chat-presence-select" title="حالة الظهور">
+            <option value="online">🟢 متصل</option>
+            <option value="busy">🔴 مشغول</option>
+            <option value="away">🟡 بعيد</option>
+          </select>
+          <button id="chatProfileToggleBtn" type="button" class="btn btn-secondary btn-xs" title="تعديل الاسم المستعار والصورة">
+            الاسم والصورة
+          </button>
+          <button id="chatCloseBtn" type="button" class="icon-btn" aria-label="إغلاق الدردشة">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Nickname & Avatar Customization Drawer -->
+      <div id="chatProfilePanel" class="chat-profile-panel hidden">
+        <div class="chat-profile-grid">
+          <div class="form-group">
+            <label for="chatNicknameInput">الاسم المستعار في الدردشة</label>
+            <input id="chatNicknameInput" type="text" class="form-input" maxlength="32" placeholder="اكتب اسمك المستعار..." />
+          </div>
+          <div class="form-group">
+            <label>لون الصورة الرمزية</label>
+            <div id="chatAvatarPresetsRow" class="chat-presets-row"></div>
+          </div>
+          <div class="form-group">
+            <label for="chatAvatarFileInput">أو رفع صورة شخصية محلية (اختياري)</label>
+            <div class="chat-avatar-upload-row">
+              <input id="chatAvatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="form-input" />
+              <button id="chatAvatarClearBtn" type="button" class="btn btn-secondary btn-xs">إزالة</button>
+            </div>
+          </div>
+        </div>
+        <div class="chat-profile-actions">
+          <button id="chatProfileSaveBtn" type="button" class="btn btn-primary btn-xs">حفظ الاسم والصورة</button>
+        </div>
+      </div>
+
+      <!-- Mobile Tabs Switcher -->
+      <div id="chatMobileTabs" class="chat-mobile-tabs" role="tablist" aria-label="أقسام الدردشة">
+        <button type="button" class="chat-mobile-tab active" data-chat-tab="chat">المحادثة</button>
+        <button type="button" class="chat-mobile-tab" data-chat-tab="rooms">الغرف والطلبات</button>
+        <button type="button" class="chat-mobile-tab" data-chat-tab="online">المتصلون</button>
+      </div>
+
+      <div class="chat-shell">
+        <!-- Sidebar: Public Room, DM Requests, Accepted Private Chats, Online Users -->
+        <aside id="chatSidebarPane" class="chat-sidebar" aria-label="غرف الدردشة والمتصلون">
+          <div class="chat-side-block chat-rooms-block">
+            <div class="chat-side-heading">الغرف والمحادثات</div>
+            <button id="chatPublicRoomBtn" type="button" class="chat-room-btn active">
+              <span class="chat-avatar chat-avatar-sm chat-preset-sky" aria-hidden="true">#</span>
+              <div class="chat-room-meta">
+                <div class="chat-room-title">الغرفة العامة</div>
+                <div class="chat-room-preview">مفتوحة لجميع أعضاء الشبكة</div>
+              </div>
+              <span id="chatPublicUnreadBadge" class="chat-unread-pill hidden">0</span>
+            </button>
+
+            <div id="chatDmRequestsWrap" class="chat-dm-requests-wrap hidden">
+              <div class="chat-side-subheading">
+                <span>طلبات محادثة خاصة</span>
+                <span id="chatDmRequestsCount" class="chat-count-chip">0</span>
+              </div>
+              <div id="chatDmRequestsList" class="chat-dm-requests-list"></div>
+            </div>
+
+            <div class="chat-side-subheading">
+              <span>المحادثات الخاصة</span>
+            </div>
+            <div id="chatDmRoomsList" class="chat-dm-rooms-list"></div>
+          </div>
+
+          <div class="chat-side-block chat-online-block">
+            <div class="chat-side-heading">
+              <span>المستخدمون المتصلون</span>
+              <span id="chatOnlineCountBadge" class="chat-count-chip">0</span>
+            </div>
+            <div id="chatOnlineUsersList" class="chat-online-list"></div>
+          </div>
+        </aside>
+
+        <!-- Main Chat Stage -->
+        <section id="chatStagePane" class="chat-stage" aria-label="منطقة الرسائل">
+          <div class="chat-stage-header">
+            <div id="chatActiveRoomTitle" class="chat-stage-title">غرفة الدردشة العامة</div>
+            <div id="chatActiveRoomSub" class="chat-stage-sub">دردشة مشتركي مجلة الكامل على الشبكة المحلية</div>
+          </div>
+
+          <div id="chatModerationBanner" class="chat-mod-banner hidden" role="alert"></div>
+
+          <div id="chatMessagesFeed" class="chat-messages-feed" aria-live="polite"></div>
+
+          <div class="chat-composer-wrap">
+            <div id="chatEmojiPopover" class="chat-emoji-popover hidden" role="dialog" aria-label="اختيار رمز تعبيري"></div>
+            <form id="chatComposerForm" class="chat-composer-form">
+              <button id="chatEmojiToggleBtn" type="button" class="icon-btn chat-emoji-trigger" aria-label="إدراج رمز تعبيري" title="رموز تعبيرية">😊</button>
+              <label for="chatMessageInput" class="sr-only">اكتب رسالتك هنا</label>
+              <textarea
+                id="chatMessageInput"
+                class="chat-input"
+                rows="1"
+                maxlength="600"
+                placeholder="اكتب رسالتك هنا... (Enter للإرسال)"
+              ></textarea>
+              <button id="chatSendBtn" type="submit" class="btn btn-primary chat-send-btn">إرسال</button>
+            </form>
+            <div class="chat-composer-meta">
+              <span class="chat-anti-spam-note">الدردشة محمية تلقائياً من الرسائل المتكررة والإزعاج</span>
+              <span id="chatCharCounter" class="chat-char-counter">0 / 600</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 12: In-Page Live Floating Notification Stack -->
+  <section id="inPageNotifStack" class="inpage-notif-stack" aria-label="إشعارات مباشرة داخل الصفحة" aria-live="polite"></section>
+
+  <!-- Phase 12: Notification Center & User Notification Preferences Modal -->
+  <div id="notifModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="notifModalTitle">
+    <div class="modal-card notif-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="notifModalTitle" class="modal-title">الإشعارات والتنبيهات</h2>
+          <div class="modal-subtitle">إشعارات المحتوى الجديد وتنبيهات الإدارة داخل مجلة الكامل</div>
+        </div>
+        <button id="notifCloseBtn" type="button" class="icon-btn" aria-label="إغلاق نافذة الإشعارات">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="notif-tabs-bar" role="tablist" aria-label="أقسام الإشعارات">
+          <button id="notifTabListBtn" type="button" class="notif-tab-btn active" role="tab">الإشعارات</button>
+          <button id="notifTabSettingsBtn" type="button" class="notif-tab-btn" role="tab">إعدادات الإشعارات</button>
+        </div>
+
+        <div id="notifListPane" class="notif-pane">
+          <div id="notifGlobalBanner" class="notif-global-banner hidden" role="status"></div>
+          <div class="notif-list-toolbar">
+            <div class="sort-group">
+              <button id="notifFilterAllBtn" type="button" class="sort-btn active">الكل</button>
+              <button id="notifFilterUnreadBtn" type="button" class="sort-btn">غير المقروءة</button>
+            </div>
+            <button id="notifMarkAllReadBtn" type="button" class="btn btn-secondary btn-xs">تحديد الكل كمقروء</button>
+          </div>
+          <div id="notifListWrap" class="notif-list-wrap"></div>
+        </div>
+
+        <div id="notifSettingsPane" class="notif-pane hidden">
+          <div class="notif-prefs-card">
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">تفعيل الإشعارات داخل الصفحة</div>
+                <div class="notif-pref-sub">استقبال التنبيهات الفورية أثناء تصفح المجلة على الشبكة المحلية</div>
+              </div>
+              <input id="notifPrefEnabled" type="checkbox" checked />
+            </label>
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">إشعارات نشر المحتوى الجديد</div>
+                <div class="notif-pref-sub">التنبيه فور إضافة فيلم أو عنصر جديد في أقسام المجلة</div>
+              </div>
+              <input id="notifPrefNewContent" type="checkbox" checked />
+            </label>
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">إشعارات وتنبيهات الإدارة</div>
+                <div class="notif-pref-sub">استقبال الرسائل والتنبيهات المرسلة من إدارة المجلة</div>
+              </div>
+              <input id="notifPrefAdmin" type="checkbox" checked />
+            </label>
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">النوافذ الإعلانية المنبثقة</div>
+                <div class="notif-pref-sub">عرض الإعلانات المصورة المجدولة من الإدارة (مع منع التكرار المزعج)</div>
+              </div>
+              <input id="notifPrefPopups" type="checkbox" checked />
+            </label>
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">صوت تنبيه خفيف</div>
+                <div class="notif-pref-sub">تشغيل نغمة هادئة عند وصول إشعار جديد</div>
+              </div>
+              <input id="notifPrefSound" type="checkbox" />
+            </label>
+          </div>
+          <div id="notifPrefSaveStatus" class="notif-pref-status" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 12: Scheduled Popup Announcement Modal -->
+  <div id="announcementPopupModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="announcementPopupTitle">
+    <div id="announcementPopupCard" class="modal-card ann-popup-card">
+      <div class="ann-popup-topbar">
+        <div class="ann-popup-badges">
+          <span id="announcementPriorityBadge" class="ann-priority-badge">إعلان من الإدارة</span>
+          <span id="announcementTimerChip" class="ann-timer-chip hidden"></span>
+        </div>
+        <button id="announcementCloseBtn" type="button" class="icon-btn" aria-label="إغلاق الإعلان">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="announcementProgressTrack" class="ann-progress-track hidden" aria-hidden="true">
+        <div id="announcementProgressFill" class="ann-progress-fill"></div>
+      </div>
+      <div id="announcementMediaWrap" class="ann-popup-media hidden"></div>
+      <div class="ann-popup-body-wrap">
+        <h2 id="announcementPopupTitle" class="ann-popup-title"></h2>
+        <p id="announcementPopupBody" class="ann-popup-body"></p>
+        <div id="announcementPopupMeta" class="ann-popup-meta hidden"></div>
+        <div class="ann-popup-actions">
+          <button id="announcementCtaBtn" type="button" class="btn btn-primary hidden">عرض التفاصيل</button>
+          <button id="announcementDismissBtn" type="button" class="btn btn-secondary">إغلاق وعدم الإزعاج</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/assets/js/magazine.js" defer></script>
+  <script src="/assets/js/chat.js" defer></script>
+  <script src="/assets/js/notifications.js" defer></script>
+</body>
+</html>

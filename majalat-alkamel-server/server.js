@@ -74,6 +74,8 @@ const {
 
 const {
   createSecurityMiddleware,
+  createCompressionMiddleware,
+  hasValidImageMagicBytes,
   resolveRealPathSafe,
   resolveSafeChildFile
 } = require('./server/security');
@@ -117,6 +119,20 @@ const {
   getImageCacheStats
 } = require('./lib/media-files');
 
+const {
+  createChatEngine,
+  canModerateChat
+} = require('./lib/chat-ws');
+
+const {
+  createNotificationsService
+} = require('./lib/notifications');
+
+const {
+  createReportsService,
+  classifyUserAgent
+} = require('./lib/reports');
+
 // ============================================================================
 // 1. Centralized Configuration & pkg-safe Runtime Paths
 // ============================================================================
@@ -134,6 +150,7 @@ const UPLOADS_DIR = APP_CONFIG.storage.uploadsDir;
 const POSTERS_DIR = APP_CONFIG.storage.postersDir;
 const FILES_UPLOAD_DIR = path.join(UPLOADS_DIR, 'files');
 const AVATARS_DIR = path.join(UPLOADS_DIR, 'avatars');
+const ANNOUNCEMENTS_DIR = path.join(UPLOADS_DIR, 'announcements');
 const LOGS_DIR = APP_CONFIG.storage.logsDir;
 const PID_FILE = APP_CONFIG.storage.pidFile;
 const DEFAULT_LIBRARY_DIR = APP_CONFIG.storage.defaultLibraryDir;
@@ -145,7 +162,7 @@ const BIND_RESOLUTION = resolveBindHost(APP_CONFIG.server.bindAddress, APP_CONFI
 const HOST = BIND_RESOLUTION.bindHost;
 const PORT = APP_CONFIG.server.port;
 
-for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, LOGS_DIR, BACKUPS_DIR, path.dirname(PID_FILE)]) {
+for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, ANNOUNCEMENTS_DIR, LOGS_DIR, BACKUPS_DIR, path.dirname(PID_FILE)]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -154,12 +171,27 @@ const logger = createLogger(LOGS_DIR);
 let db = null;
 let activeDbPath = DB_PATH;
 let activeBackupsDir = BACKUPS_DIR;
+
+const chatEngine = createChatEngine({
+  getDb: () => db,
+  getAuthUserFromRequest: (req) => getOptionalAuthUser(req),
+  getClientIp: (req) => extractClientIp(req),
+  logger
+});
+
+const notificationsService = createNotificationsService({
+  getDb: () => db,
+  announcementsDir: ANNOUNCEMENTS_DIR,
+  broadcastEvent: (type, payload, opts) => chatEngine.broadcastSystemEvent(type, payload, opts),
+  logger
+});
 const serverRuntime = {
   startedAtMs: Date.now(),
   activeStreams: 0,
   activeConnections: 0,
   peakConnections: 0,
   recentClients: new Map(),
+  recentDevices: new Map(),
   scanTimer: null,
   lastSyncSummary: null,
   configuredHost: CONFIGURED_HOST,
@@ -176,6 +208,18 @@ function recordClientActivity(req) {
   if (!ip) return;
   const now = Date.now();
   serverRuntime.recentClients.set(ip, now);
+
+  const ua = String(req.headers?.['user-agent'] || '').slice(0, 160);
+  const deviceHash = crypto.createHash('sha1').update(`${ip}|${ua}`).digest('hex').slice(0, 12);
+  const deviceKey = `dev:${deviceHash}`;
+  serverRuntime.recentDevices.set(deviceKey, {
+    deviceKey,
+    ip,
+    deviceLabel: classifyUserAgent(ua),
+    lastPath: String(req.path || req.originalUrl || '/').slice(0, 80),
+    lastSeenMs: now
+  });
+
   // Prune clients inactive for > 5 minutes when map grows
   if (serverRuntime.recentClients.size > 128) {
     const cutoff = now - 5 * 60 * 1000;
@@ -183,6 +227,22 @@ function recordClientActivity(req) {
       if (ts < cutoff) serverRuntime.recentClients.delete(k);
     }
   }
+  if (serverRuntime.recentDevices.size > 200) {
+    const cutoff = now - 5 * 60 * 1000;
+    for (const [k, rec] of serverRuntime.recentDevices.entries()) {
+      if (rec.lastSeenMs < cutoff) serverRuntime.recentDevices.delete(k);
+    }
+  }
+}
+
+function getRecentActiveDevices(nowMs = Date.now(), windowMs = 5 * 60 * 1000) {
+  const cutoff = nowMs - windowMs;
+  const list = [];
+  for (const [k, rec] of serverRuntime.recentDevices.entries()) {
+    if (rec.lastSeenMs >= cutoff) list.push(rec);
+    else serverRuntime.recentDevices.delete(k);
+  }
+  return list;
 }
 
 function getRecentActiveClientsCount(windowMs = 5 * 60 * 1000) {
@@ -194,6 +254,31 @@ function getRecentActiveClientsCount(windowMs = 5 * 60 * 1000) {
   }
   return count;
 }
+
+const reportsService = createReportsService({
+  getDb: () => db,
+  getRuntimeState: () => ({
+    ...serverRuntime,
+    primaryLanUrl: getPrimaryServerUrl(),
+    configuredHost: getConfiguredHost()
+  }),
+  getActiveDevices: (nowMs) => getRecentActiveDevices(nowMs),
+  getOnlineChatUsers: () => (chatEngine && typeof chatEngine.getOnlineUsers === 'function' ? chatEngine.getOnlineUsers() : []),
+  getLogStats: () => logger.getLogStats(),
+  getLogsDir: () => serverRuntime.logsDir || LOGS_DIR,
+  uploadsDir: UPLOADS_DIR,
+  getBackupsDir: () => activeBackupsDir,
+  getDbPath: () => activeDbPath,
+  moviesRootPath: MOVIES_ROOT_PATH,
+  defaultMoviesScanPath: DEFAULT_MOVIES_SCAN_PATH,
+  listBackups: () => {
+    try {
+      return listBackupSnapshots(activeBackupsDir);
+    } catch (_e) {
+      return [];
+    }
+  }
+});
 
 // ============================================================================
 // 2. Real Byte-Rate Bandwidth Throttler (KB/s)
@@ -264,7 +349,11 @@ function saveBase64Poster(dataUrl, prefix = 'poster') {
   if (!match) throw new Error('صيغة الصورة غير مدعومة (استخدم JPG أو PNG أو WEBP).');
   const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
   const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0) throw new Error('ملف الصورة فارغ.');
   if (buffer.length > 6 * 1024 * 1024) throw new Error('حجم الصورة يتجاوز 6 ميجابايت.');
+  if (!hasValidImageMagicBytes(buffer, ext)) {
+    throw new Error('محتوى الصورة غير صالح أو لا يطابق الصيغة المحددة.');
+  }
   const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'poster';
   const fileName = `${safePrefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
   fs.writeFileSync(path.join(POSTERS_DIR, fileName), buffer);
@@ -287,6 +376,9 @@ function saveBase64Avatar(dataUrl, prefix = 'usr') {
   const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
   if (buffer.length === 0) throw new Error('الصورة الشخصية فارغة.');
   if (buffer.length > 4 * 1024 * 1024) throw new Error('حجم الصورة الشخصية يتجاوز 4 ميجابايت.');
+  if (!hasValidImageMagicBytes(buffer, ext)) {
+    throw new Error('محتوى الصورة الشخصية غير صالح أو لا يطابق الصيغة المحددة.');
+  }
   const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'usr';
   const fileName = `${safePrefix}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
   const baseDir = path.resolve(AVATARS_DIR);
@@ -455,16 +547,23 @@ function isTimestampNew(activityMs, fallbackIso) {
 }
 
 function getProtectedServerDirs() {
-  return [
-    path.dirname(path.resolve(activeDbPath || DB_PATH)),
+  const dirs = [
     path.resolve(BACKUPS_DIR),
+    path.resolve(activeBackupsDir || BACKUPS_DIR),
     path.resolve(LOGS_DIR),
-    path.resolve(RUNTIME_DIR),
+    path.dirname(path.resolve(PID_FILE)),
     path.join(APP_DIR, 'config'),
     path.join(APP_DIR, 'database'),
+    path.join(APP_DIR, 'lib'),
     path.join(APP_DIR, 'scripts'),
-    path.join(APP_DIR, 'server')
+    path.join(APP_DIR, 'server'),
+    path.join(APP_DIR, 'node_modules')
   ];
+  const dbDir = path.dirname(path.resolve(DB_PATH));
+  if (dbDir !== path.resolve(RUNTIME_DIR) && dbDir !== path.resolve(APP_DIR)) {
+    dirs.push(dbDir);
+  }
+  return dirs;
 }
 
 function getAllowedDownloadExtensionsSetting() {
@@ -477,6 +576,7 @@ function isDiskPathAuthorized(targetPath) {
 
   const protectedDirs = getProtectedServerDirs();
   if (isSensitiveServerFile(norm, protectedDirs)) return false;
+  if (activeDbPath && path.resolve(norm) === path.resolve(activeDbPath)) return false;
 
   // Managed uploaded files inside FILES_UPLOAD_DIR are always strictly confined and authorized
   const uploadsBase = path.resolve(FILES_UPLOAD_DIR);
@@ -1906,10 +2006,47 @@ function checkLoginRateLimit(ip) {
   return { allowed: true };
 }
 
+const PUBLIC_WRITE_WINDOW_MS = 60 * 1000;
+const PUBLIC_WRITE_MAX_PER_WINDOW = 30;
+const publicWritesByIp = new Map();
+
+function checkPublicWriteRateLimit(ip) {
+  const now = Date.now();
+  const key = String(ip || 'unknown');
+  const rec = publicWritesByIp.get(key);
+  if (!rec || now - rec.windowStart > PUBLIC_WRITE_WINDOW_MS) {
+    if (publicWritesByIp.size >= 2000) {
+      for (const [k, v] of publicWritesByIp.entries()) {
+        if (now - v.windowStart > PUBLIC_WRITE_WINDOW_MS) publicWritesByIp.delete(k);
+      }
+      if (publicWritesByIp.size >= 2000) {
+        const firstKey = publicWritesByIp.keys().next().value;
+        if (firstKey !== undefined) publicWritesByIp.delete(firstKey);
+      }
+    }
+    publicWritesByIp.set(key, { count: 1, windowStart: now });
+    return { allowed: true };
+  }
+  if (rec.count >= PUBLIC_WRITE_MAX_PER_WINDOW) {
+    return { allowed: false, retrySec: Math.max(5, Math.ceil((PUBLIC_WRITE_WINDOW_MS - (now - rec.windowStart)) / 1000)) };
+  }
+  rec.count += 1;
+  return { allowed: true };
+}
+
 function recordLoginFailure(ip) {
   const now = Date.now();
   const rec = loginAttemptsByIp.get(ip);
   if (!rec || now - rec.firstFailMs > LOGIN_WINDOW_MS) {
+    if (loginAttemptsByIp.size >= 2000) {
+      for (const [k, v] of loginAttemptsByIp.entries()) {
+        if (now - v.firstFailMs > LOGIN_WINDOW_MS) loginAttemptsByIp.delete(k);
+      }
+      if (loginAttemptsByIp.size >= 2000) {
+        const firstKey = loginAttemptsByIp.keys().next().value;
+        if (firstKey !== undefined) loginAttemptsByIp.delete(firstKey);
+      }
+    }
     loginAttemptsByIp.set(ip, { count: 1, firstFailMs: now });
   } else {
     rec.count += 1;
@@ -1940,15 +2077,32 @@ function extractToken(req) {
 }
 
 function isSameOriginMutation(req) {
-  if (req.headers['x-requested-with']) return true;
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim().toLowerCase();
   const origin = String(req.headers.origin || '').trim();
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
-  if (!origin || !host) return true;
-  try {
-    return new URL(origin).host === host;
-  } catch (_e) {
-    return false;
+  if (origin) {
+    if (origin.toLowerCase() === 'null') return false;
+    try {
+      return Boolean(host) && new URL(origin).host.toLowerCase() === host;
+    } catch (_e) {
+      return false;
+    }
   }
+
+  const referer = String(req.headers.referer || '').trim();
+  if (referer) {
+    try {
+      return Boolean(host) && new URL(referer).host.toLowerCase() === host;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  if (req.headers['x-requested-with']) return true;
+  // Direct non-browser API clients on LAN without Origin/Referer/Sec-Fetch-Site
+  return !secFetchSite || secFetchSite === 'same-origin' || secFetchSite === 'same-site' || secFetchSite === 'none';
 }
 
 function getOptionalAuthUser(req) {
@@ -2041,6 +2195,7 @@ function requirePermission(permission) {
 const app = express();
 app.disable('x-powered-by');
 app.use(createSecurityMiddleware(logger));
+app.use(createCompressionMiddleware(1024));
 app.use(logger.requestMiddleware());
 app.use((req, _res, next) => {
   recordClientActivity(req);
@@ -2049,10 +2204,21 @@ app.use((req, _res, next) => {
 app.use(express.json({ limit: '28mb' }));
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 
-app.use('/uploads/posters', express.static(POSTERS_DIR, { maxAge: '7d', dotfiles: 'deny' }));
-app.use('/uploads/avatars', express.static(AVATARS_DIR, { maxAge: '7d', dotfiles: 'deny' }));
-app.use('/posters', express.static(POSTERS_DIR, { maxAge: '7d', dotfiles: 'deny' }));
-app.use(express.static(PUBLIC_DIR, { index: 'index.html', dotfiles: 'deny' }));
+app.use('/uploads/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/uploads/avatars', express.static(AVATARS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/uploads/announcements', express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), { maxAge: '1h', etag: true, dotfiles: 'deny' }));
+app.use(express.static(PUBLIC_DIR, {
+  index: 'index.html',
+  dotfiles: 'deny',
+  etag: true,
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
 
 // ============================================================================
 // 8. Health, Live Status Page, Config & Public Library APIs
@@ -2183,6 +2349,8 @@ app.get('/api/public/config', (_req, res) => {
     showViewsCounter: getSetting(db, 'show_views_counter', '1') !== '0',
     globalAllowDownloads: getSetting(db, 'global_allow_downloads', '1') !== '0',
     allowedDownloadExtensions: Array.from(parseAllowedExtensions(getAllowedDownloadExtensionsSetting())),
+    chatEnabled: getSetting(db, 'chat_enabled', '1') !== '0',
+    chatOnlineCount: chatEngine.getStats().onlineUsers,
     primaryLanUrl,
     termsText: getSetting(db, 'terms_text', ''),
     teamText: getSetting(db, 'team_text', ''),
@@ -3727,8 +3895,12 @@ app.post('/api/live/:id/view', (req, res) => {
   res.json({ id, views: Number(row?.views || 0) });
 });
 
-// Subscriber Requests, Reports & Messages
+// Subscriber Requests, Reports & Messages (protected by per-IP flood limiter)
 app.post('/api/public/requests', (req, res) => {
+  const rl = checkPublicWriteRateLimit(extractClientIp(req));
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `تم تجاوز الحد المسموح للإرسال. يرجى الانتظار ${rl.retrySec} ثانية.` });
+  }
   const requesterName = String(req.body?.requesterName || 'مشترك').trim().slice(0, 60) || 'مشترك';
   const itemTitle = String(req.body?.itemTitle || '').trim().slice(0, 140);
   const sectionName = String(req.body?.sectionName || '').trim().slice(0, 80);
@@ -3744,6 +3916,10 @@ app.post('/api/public/requests', (req, res) => {
 });
 
 app.post('/api/public/reports', (req, res) => {
+  const rl = checkPublicWriteRateLimit(extractClientIp(req));
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `تم تجاوز الحد المسموح للإرسال. يرجى الانتظار ${rl.retrySec} ثانية.` });
+  }
   const itemId = req.body?.itemId ? Number.parseInt(req.body.itemId, 10) : null;
   const itemTitle = String(req.body?.itemTitle || '').trim().slice(0, 140);
   const reason = String(req.body?.reason || '').trim().slice(0, 120);
@@ -3759,6 +3935,10 @@ app.post('/api/public/reports', (req, res) => {
 });
 
 app.post('/api/public/messages', (req, res) => {
+  const rl = checkPublicWriteRateLimit(extractClientIp(req));
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `تم تجاوز الحد المسموح للإرسال. يرجى الانتظار ${rl.retrySec} ثانية.` });
+  }
   const senderName = String(req.body?.senderName || 'مشترك').trim().slice(0, 60) || 'مشترك';
   const subject = String(req.body?.subject || 'رسالة من مشترك').trim().slice(0, 120);
   const body = String(req.body?.body || '').trim().slice(0, 1000);
@@ -3802,6 +3982,13 @@ function getRequestSessionMeta(req) {
 }
 
 function handleSelfChangePassword(req, res, currentUser) {
+  const clientIp = extractClientIp(req);
+  const rateCheck = checkLoginRateLimit(clientIp);
+  if (!rateCheck.allowed) {
+    return res.status(429).json({
+      error: `تم تجاوز عدد المحاولات المسموح بها. يرجى المحاولة بعد ${rateCheck.waitMin} دقيقة.`
+    });
+  }
   const currentPassword = String(req.body?.currentPassword || '');
   const newPassword = String(req.body?.newPassword || '').trim();
   if (!currentPassword || !newPassword) {
@@ -3816,8 +4003,10 @@ function handleSelfChangePassword(req, res, currentUser) {
 
   const row = db.prepare('SELECT * FROM admin_users WHERE id = ? AND is_active = 1').get(currentUser.id);
   if (!row || !verifyPassword(currentPassword, row.password_salt, row.password_hash)) {
+    recordLoginFailure(clientIp);
     return res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
   }
+  clearLoginFailures(clientIp);
 
   const { salt, hash } = hashPassword(newPassword);
   db.prepare('UPDATE admin_users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, row.id);
@@ -4399,13 +4588,478 @@ app.get('/api/admin/settings', requireAdminAuth, (_req, res) => {
   });
 });
 
+// ============================================================================
+// Phase 11: Real-Time LAN Chat, Private Messaging & Moderation REST APIs
+// ============================================================================
+function resolveChatContext(req) {
+  const authUser = getOptionalAuthUser(req);
+  const cfg = chatEngine.getChatSettings();
+  if (!cfg.enabled && (!authUser || authUser.role !== 'admin')) {
+    return { ok: false, status: 503, error: 'CHAT_DISABLED', message: 'الدردشة معطلة حالياً من قبل الإدارة.' };
+  }
+  if (!authUser && !cfg.allowGuests) {
+    return { ok: false, status: 401, error: 'LOGIN_REQUIRED', message: 'يرجى تسجيل الدخول للمشاركة في الدردشة.' };
+  }
+  const guestToken = String(
+    req.headers['x-chat-guest-token'] || req.query?.guestToken || req.body?.guestToken || ''
+  ).trim();
+  const participant = chatEngine.ensureParticipant(authUser, guestToken, extractClientIp(req));
+  if (!participant) {
+    return { ok: false, status: 500, error: 'CHAT_UNAVAILABLE', message: 'تعذر تهيئة جلسة الدردشة.' };
+  }
+  return { ok: true, authUser, participant, cfg };
+}
+
+function requireChatModerator(req, res, next) {
+  requireAdminAuth(req, res, () => {
+    if (!canModerateChat(req.adminUser)) {
+      return res.status(403).json({ error: 'FORBIDDEN', message: 'ليست لديك صلاحية الإشراف على الدردشة.' });
+    }
+    return next();
+  });
+}
+
+app.get('/api/chat/bootstrap', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const { authUser, participant, cfg } = ctx;
+  const me = chatEngine.serializeParticipant(participant, true);
+  if (me.isBanned) {
+    return res.status(403).json({
+      error: 'CHAT_BANNED',
+      message: me.banReason ? `تم حظرك من الدردشة: ${me.banReason}` : 'تم حظرك من الدردشة بواسطة الإدارة.',
+      me
+    });
+  }
+
+  const publicHistory = chatEngine.getRoomMessages(participant, authUser, { roomType: 'public', roomId: 'public', limit: 80 });
+  const onlineUsers = chatEngine.getOnlineParticipantsList();
+  const privateRooms = chatEngine.listPrivateRoomsForParticipant(participant.participant_key);
+
+  return res.json({
+    ok: true,
+    me,
+    canModerate: canModerateChat(authUser),
+    onlineCount: onlineUsers.length,
+    onlineUsers,
+    messages: publicHistory.ok ? publicHistory.messages : [],
+    privateRooms,
+    settings: cfg
+  });
+});
+
+app.post('/api/chat/profile', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const { authUser, participant } = ctx;
+  if (participant.is_banned) {
+    return res.status(403).json({ error: 'CHAT_BANNED', message: 'تم حظرك من الدردشة.' });
+  }
+
+  let uploadedAvatarUrl;
+  if (req.body?.avatarDataUrl) {
+    try {
+      const fileName = saveBase64Avatar(req.body.avatarDataUrl, authUser ? authUser.username : 'guest');
+      uploadedAvatarUrl = `/uploads/avatars/${encodeURIComponent(fileName)}`;
+      if (authUser && authUser.id) {
+        db.prepare('UPDATE admin_users SET avatar_path = ? WHERE id = ?').run(fileName, authUser.id);
+      }
+    } catch (err) {
+      return res.status(400).json({ error: 'INVALID_AVATAR', message: err.message });
+    }
+  } else if (req.body?.clearAvatar === true) {
+    uploadedAvatarUrl = '';
+  }
+
+  const result = chatEngine.updateParticipantProfile(participant, {
+    nickname: req.body?.nickname,
+    avatarPreset: req.body?.avatarPreset,
+    avatarUrl: uploadedAvatarUrl,
+    presenceStatus: req.body?.presenceStatus
+  });
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'PROFILE_UPDATE_FAILED', message: result.message });
+  return res.json({ ok: true, me: result.participant });
+});
+
+app.get('/api/chat/messages', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+  if (ctx.participant.is_banned) {
+    return res.status(403).json({ error: 'CHAT_BANNED', message: 'تم حظرك من الدردشة.' });
+  }
+
+  const roomType = req.query.roomType === 'private' ? 'private' : 'public';
+  const roomId = String(req.query.roomId || 'public').trim();
+  const limit = Number.parseInt(req.query.limit || '80', 10) || 80;
+
+  const result = chatEngine.getRoomMessages(ctx.participant, ctx.authUser, { roomType, roomId, limit });
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'MESSAGES_ERROR', message: result.message });
+  return res.json({ ok: true, roomType, roomId, messages: result.messages });
+});
+
+app.post('/api/chat/messages', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const result = chatEngine.sendMessage(ctx.participant, {
+    roomType: req.body?.roomType === 'private' ? 'private' : 'public',
+    roomId: req.body?.roomId || 'public',
+    body: req.body?.body
+  });
+  if (!result.ok) {
+    return res.status(result.status || 400).json({ error: result.code || 'SEND_FAILED', message: result.message });
+  }
+  return res.status(201).json({ ok: true, message: result.message });
+});
+
+app.get('/api/chat/dm/rooms', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+  if (ctx.participant.is_banned) {
+    return res.status(403).json({ error: 'CHAT_BANNED', message: 'تم حظرك من الدردشة.' });
+  }
+  const rooms = chatEngine.listPrivateRoomsForParticipant(ctx.participant.participant_key);
+  return res.json({ ok: true, rooms });
+});
+
+app.post('/api/chat/dm/request', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const result = chatEngine.requestPrivateChat(ctx.participant, req.body?.targetKey);
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'DM_REQUEST_FAILED', message: result.message });
+  return res.status(201).json(result);
+});
+
+app.post('/api/chat/dm/:roomId/respond', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const result = chatEngine.respondPrivateChat(ctx.participant, req.params.roomId, req.body?.decision);
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'DM_RESPOND_FAILED', message: result.message });
+  return res.json(result);
+});
+
+app.post('/api/chat/moderate/message/:id', requireChatModerator, (req, res) => {
+  const result = chatEngine.moderateMessage(req.adminUser, req.params.id, req.body?.action, req.body?.reason);
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'MOD_FAILED', message: result.message });
+  return res.json(result);
+});
+
+app.post('/api/chat/moderate/user', requireChatModerator, (req, res) => {
+  const result = chatEngine.moderateParticipant(req.adminUser, {
+    targetKey: req.body?.targetKey,
+    action: req.body?.action,
+    durationMinutes: req.body?.durationMinutes,
+    reason: req.body?.reason
+  });
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'MOD_FAILED', message: result.message });
+  return res.json(result);
+});
+
+app.get('/api/admin/chat/overview', requireChatModerator, (_req, res) => {
+  const stats = chatEngine.getStats();
+  const recentMessages = db.prepare(`
+    SELECT * FROM chat_messages
+    WHERE room_type = 'public'
+    ORDER BY id DESC LIMIT 100
+  `).all().map((r) => chatEngine.serializeMessage(r, true));
+
+  const participants = db.prepare(`
+    SELECT * FROM chat_participants
+    ORDER BY is_banned DESC, is_muted DESC, last_seen_ms DESC
+    LIMIT 150
+  `).all().map((p) => chatEngine.serializeParticipant(p, false));
+
+  const logs = db.prepare(`
+    SELECT * FROM chat_moderation_logs
+    ORDER BY id DESC LIMIT 80
+  `).all();
+
+  const totalMessages = db.prepare('SELECT COUNT(*) AS cnt FROM chat_messages').get()?.cnt || 0;
+  const totalPrivateRooms = db.prepare("SELECT COUNT(*) AS cnt FROM chat_private_rooms WHERE status = 'accepted'").get()?.cnt || 0;
+
+  return res.json({
+    ok: true,
+    stats: {
+      onlineUsers: stats.onlineUsers,
+      activeSockets: stats.activeSockets,
+      totalMessages: Number(totalMessages),
+      totalPrivateRooms: Number(totalPrivateRooms),
+      mutedCount: participants.filter((p) => p.isMuted).length,
+      bannedCount: participants.filter((p) => p.isBanned).length
+    },
+    settings: chatEngine.getChatSettings(),
+    recentMessages,
+    participants,
+    logs
+  });
+});
+
+app.put('/api/admin/chat/settings', requireChatModerator, (req, res) => {
+  const body = req.body || {};
+  if (body.enabled !== undefined) setSetting(db, 'chat_enabled', body.enabled ? '1' : '0');
+  if (body.allowGuests !== undefined) setSetting(db, 'chat_allow_guests', body.allowGuests ? '1' : '0');
+  if (body.maxMessageLength !== undefined) {
+    const v = Math.max(50, Math.min(2000, Number.parseInt(body.maxMessageLength, 10) || 600));
+    setSetting(db, 'chat_max_message_length', String(v));
+  }
+  if (body.rateLimitMax !== undefined) {
+    const v = Math.max(2, Math.min(30, Number.parseInt(body.rateLimitMax, 10) || 5));
+    setSetting(db, 'chat_rate_limit_max', String(v));
+  }
+  if (body.rateLimitWindowSec !== undefined) {
+    const v = Math.max(3, Math.min(120, Number.parseInt(body.rateLimitWindowSec, 10) || 10));
+    setSetting(db, 'chat_rate_limit_window_sec', String(v));
+  }
+  if (body.duplicateCooldownSec !== undefined) {
+    const v = Math.max(3, Math.min(120, Number.parseInt(body.duplicateCooldownSec, 10) || 15));
+    setSetting(db, 'chat_duplicate_cooldown_sec', String(v));
+  }
+  logActivity(db, req.adminUser.username, 'تحديث إعدادات الدردشة', 'تم حفظ إعدادات الدردشة والحماية من الإزعاج');
+  return res.json({ ok: true, settings: chatEngine.getChatSettings() });
+});
+
+// ============================================================================
+// Phase 12: Internal Notifications & Scheduled Popup Announcements APIs
+// ============================================================================
+function resolveNotificationViewerKey(req, authUser) {
+  if (authUser && authUser.id) return `user:${authUser.id}`;
+  const rawDevice = String(
+    req.headers['x-alkamel-viewer-id'] ||
+    req.headers['x-device-id'] ||
+    req.query?.viewerId ||
+    req.body?.viewerId ||
+    ''
+  ).trim();
+  const cleanDevice = rawDevice.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  if (cleanDevice.length >= 6) return `device:${cleanDevice}`;
+  const ipHash = crypto.createHash('sha256').update(String(extractClientIp(req) || 'lan')).digest('hex').slice(0, 16);
+  return `ip:${ipHash}`;
+}
+
+app.get('/api/notifications/bootstrap', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const limit = Number.parseInt(req.query.limit || '50', 10) || 50;
+  const notifState = notificationsService.listNotificationsForViewer({ viewerKey, authUser, limit });
+  const activeAnnouncements = notificationsService.listActiveAnnouncementsForViewer(viewerKey, Date.now());
+  const settings = notificationsService.getNotificationSettings();
+
+  return res.json({
+    ok: true,
+    viewerKey,
+    settings,
+    preferences: notifState.preferences,
+    unreadCount: notifState.unreadCount,
+    notifications: notifState.notifications,
+    announcements: activeAnnouncements,
+    activeAnnouncements
+  });
+});
+
+app.post('/api/notifications/:id/read', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const ok = notificationsService.markNotificationRead(viewerKey, req.params.id);
+  return res.json({ ok });
+});
+
+app.post('/api/notifications/read-all', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const marked = notificationsService.markAllNotificationsRead(viewerKey, authUser);
+  return res.json({ ok: true, marked });
+});
+
+app.put('/api/notifications/preferences', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const preferences = notificationsService.saveViewerPreferences(viewerKey, req.body || {});
+  return res.json({ ok: true, preferences });
+});
+
+app.get('/api/announcements/active', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const nowParam = req.query.nowMs ? Number.parseInt(req.query.nowMs, 10) : Date.now();
+  const effectiveNow = Number.isFinite(nowParam) && nowParam > 0 && authUser?.role === 'admin' ? nowParam : Date.now();
+  const activeAnnouncements = notificationsService.listActiveAnnouncementsForViewer(viewerKey, effectiveNow);
+  return res.json({ ok: true, announcements: activeAnnouncements, activeAnnouncements });
+});
+
+app.post('/api/announcements/:id/track', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const eventType = String(req.body?.event || 'impression').trim().toLowerCase();
+  const result = notificationsService.trackAnnouncementEvent(req.params.id, viewerKey, eventType, Date.now());
+  if (!result.ok) return res.status(400).json({ error: 'INVALID_EVENT', message: 'تعذر تسجيل حالة الإعلان.' });
+  return res.json({ ok: true });
+});
+
+// Admin-controlled Notifications & Announcements Management
+app.get('/api/admin/notifications/overview', requireAdminAuth, requirePermission('news'), (_req, res) => {
+  const nowMs = Date.now();
+  const settings = notificationsService.getNotificationSettings();
+  const notifications = notificationsService.listAllNotificationsAdmin(120);
+  const announcements = notificationsService.listAllAnnouncements(nowMs);
+  const users = db.prepare('SELECT id, username, display_name, role, is_active FROM admin_users ORDER BY id ASC').all()
+    .map((u) => ({ id: Number(u.id), username: u.username, displayName: u.display_name || u.username, role: u.role, isActive: Boolean(u.is_active) }));
+  const sections = db.prepare('SELECT id, name FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC').all()
+    .map((s) => ({ id: Number(s.id), name: s.name }));
+
+  const counts = {
+    totalNotifications: notifications.length,
+    totalAnnouncements: announcements.length,
+    activeAnnouncements: announcements.filter((a) => a.lifecycleState === 'active').length,
+    scheduledAnnouncements: announcements.filter((a) => a.lifecycleState === 'scheduled').length,
+    stoppedAnnouncements: announcements.filter((a) => a.lifecycleState === 'stopped').length,
+    expiredAnnouncements: announcements.filter((a) => a.lifecycleState === 'expired').length
+  };
+
+  return res.json({ ok: true, counts, stats: counts, settings, notifications, announcements, users, sections });
+});
+
+app.put('/api/admin/notifications/settings', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const settings = notificationsService.updateNotificationSettings(req.body || {}, req.adminUser.username);
+  return res.json({ ok: true, settings });
+});
+
+app.post('/api/admin/notifications', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const notification = notificationsService.createNotification({
+      type: req.body?.type === 'system' ? 'system' : 'admin',
+      title: req.body?.title,
+      body: req.body?.body || '',
+      level: req.body?.level || 'info',
+      internalLink: req.body?.internalLink || '',
+      targetUserId: req.body?.targetUserId || null,
+      targetRole: req.body?.targetRole || '',
+      createdBy: req.adminUser.displayName || req.adminUser.username
+    });
+    logActivity(db, req.adminUser.username, 'إرسال إشعار إداري', notification.title);
+    return res.status(201).json({ ok: true, notification });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_NOTIFICATION', message: err.message });
+  }
+});
+
+app.delete('/api/admin/notifications/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const deleted = notificationsService.deleteNotification(req.params.id, req.adminUser.username);
+  if (!deleted) return res.status(404).json({ error: 'NOT_FOUND', message: 'الإشعار غير موجود.' });
+  return res.json({ ok: true });
+});
+
+app.post('/api/admin/announcements', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const announcement = notificationsService.createAnnouncement(
+      req.body || {},
+      req.adminUser.displayName || req.adminUser.username
+    );
+    return res.status(201).json({ ok: true, announcement });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_ANNOUNCEMENT', message: err.message });
+  }
+});
+
+app.put('/api/admin/announcements/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const announcement = notificationsService.updateAnnouncement(
+      req.params.id,
+      req.body || {},
+      req.adminUser.displayName || req.adminUser.username
+    );
+    return res.json({ ok: true, announcement });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_ANNOUNCEMENT', message: err.message });
+  }
+});
+
+app.post('/api/admin/announcements/:id/stop', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const announcement = notificationsService.stopAnnouncement(
+    req.params.id,
+    req.adminUser.displayName || req.adminUser.username
+  );
+  if (!announcement) return res.status(404).json({ error: 'NOT_FOUND', message: 'الإعلان غير موجود.' });
+  return res.json({ ok: true, announcement });
+});
+
+app.post('/api/admin/announcements/:id/resume', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const announcement = notificationsService.resumeAnnouncement(
+    req.params.id,
+    req.adminUser.displayName || req.adminUser.username
+  );
+  if (!announcement) return res.status(404).json({ error: 'NOT_FOUND', message: 'الإعلان غير موجود.' });
+  return res.json({ ok: true, announcement });
+});
+
+app.delete('/api/admin/announcements/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const deleted = notificationsService.deleteAnnouncement(
+    req.params.id,
+    req.adminUser.displayName || req.adminUser.username
+  );
+  if (!deleted) return res.status(404).json({ error: 'NOT_FOUND', message: 'الإعلان غير موجود.' });
+  return res.json({ ok: true });
+});
+
+// ============================================================================
+// Phase 13: Executive Dashboard, Real Analytics, Audit/Error Logs & Exports
+// ============================================================================
+app.get('/api/admin/reports/overview', requireAdminAuth, requirePermission('dashboard'), (req, res) => {
+  const period = reportsService.normalizePeriod(req.query.period);
+  const overview = reportsService.getExecutiveOverview(period);
+  return res.json({ ok: true, ...overview });
+});
+
+app.get('/api/admin/reports/period', requireAdminAuth, requirePermission('dashboard'), (req, res) => {
+  const period = reportsService.normalizePeriod(req.query.period);
+  const report = reportsService.getPeriodReport(period);
+  return res.json({ ok: true, report });
+});
+
+app.get('/api/admin/reports/errors', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  const source = String(req.query.source || 'all');
+  const limit = Number.parseInt(req.query.limit || '100', 10) || 100;
+  const data = reportsService.getErrorLogs({ source, limit });
+  return res.json({ ok: true, ...data });
+});
+
+app.get('/api/admin/reports/operations', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  const source = String(req.query.source || 'all');
+  const limit = Number.parseInt(req.query.limit || '120', 10) || 120;
+  const data = reportsService.getAdminOperationsLog({ source, limit });
+  return res.json({ ok: true, ...data });
+});
+
+app.get('/api/admin/reports/export', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  const period = reportsService.normalizePeriod(req.query.period);
+  const format = reportsService.normalizeFormat(req.query.format);
+  const payload = reportsService.buildExportPayload(period, format);
+  logActivity(
+    db,
+    req.adminUser.username,
+    'تصدير تقرير لوحة التحكم',
+    `صيغة: ${payload.format.toUpperCase()} — فترة: ${period}`
+  );
+  res.setHeader('Content-Type', payload.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${payload.filename}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  return res.send(payload.body);
+});
+
 app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), (req, res) => {
   const allowedKeys = new Set([
     'site_name', 'site_subtitle', 'server_host', 'server_bind_host', 'server_port',
     'default_theme', 'accent_color', 'new_badge_days', 'show_live_button',
     'show_new_badge', 'show_views_counter', 'enable_speed_limit',
     'global_view_speed_kbps', 'global_download_speed_kbps', 'global_allow_downloads',
-    'allowed_download_extensions', 'auto_scan_interval_minutes', 'terms_text', 'team_text'
+    'allowed_download_extensions', 'chat_enabled', 'chat_allow_guests',
+    'chat_max_message_length', 'chat_rate_limit_max', 'chat_rate_limit_window_sec',
+    'chat_duplicate_cooldown_sec', 'auto_scan_interval_minutes', 'terms_text', 'team_text',
+    'notifications_enabled', 'popups_enabled', 'movies_root_path', 'default_movies_scan_path'
   ]);
   const updates = req.body?.settings || req.body || {};
   let networkConfigTouched = false;
@@ -4458,7 +5112,7 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
   });
 });
 
-app.get('/api/admin/events', requireAdminAuth, (_req, res) => {
+app.get('/api/admin/events', requireAdminAuth, requirePermission('logs'), (_req, res) => {
   const logs = db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 200').all();
   res.json({ logs });
 });
@@ -4470,7 +5124,7 @@ app.delete('/api/admin/events', requireAdminAuth, requirePermission('logs'), (re
 });
 
 // Watch & View History APIs
-app.get('/api/admin/watch-history', requireAdminAuth, (req, res) => {
+app.get('/api/admin/watch-history', requireAdminAuth, requirePermission('logs'), (req, res) => {
   const limit = Math.min(500, Math.max(10, Number.parseInt(req.query.limit || '150', 10) || 150));
   const history = db.prepare('SELECT * FROM watch_history ORDER BY id DESC LIMIT ?').all(limit);
   const totalCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM watch_history').get()?.cnt || 0);
@@ -4484,7 +5138,7 @@ app.delete('/api/admin/watch-history', requireAdminAuth, requirePermission('logs
 });
 
 // Scan Errors (Unreadable Files / Folders / Offline Drives) APIs
-app.get('/api/admin/scan-errors', requireAdminAuth, (req, res) => {
+app.get('/api/admin/scan-errors', requireAdminAuth, requirePermission('logs'), (req, res) => {
   const limit = Math.min(300, Math.max(10, Number.parseInt(req.query.limit || '150', 10) || 150));
   const errors = db.prepare('SELECT * FROM scan_errors ORDER BY id DESC LIMIT ?').all(limit);
   const totalCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM scan_errors').get()?.cnt || 0);
@@ -4709,8 +5363,8 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
   }
 });
 
-// Windows Drives & Directory Browser
-app.post('/api/admin/fs/browse', requireAdminAuth, (req, res) => {
+// Windows Drives & Directory Browser (RBAC paths permission + realpath symlink & sensitive-dir confinement)
+app.post('/api/admin/fs/browse', requireAdminAuth, requirePermission('paths'), (req, res) => {
   const rawPath = String(req.body?.path || '').trim();
   if (!rawPath) {
     return res.json({
@@ -4722,39 +5376,52 @@ app.post('/api/admin/fs/browse', requireAdminAuth, (req, res) => {
     });
   }
 
+  const protectedDirs = getProtectedServerDirs();
   const norm = normalizeDiskPath(rawPath);
-  if (isBlockedSystemPath(norm) || !isWithinAllowedEnvRoots(norm)) {
+  if (!norm || isBlockedSystemPath(norm) || !isWithinAllowedEnvRoots(norm) || isSensitiveServerFile(norm, protectedDirs)) {
     return res.status(403).json({ error: 'الوصول لهذا المسار محظور لحماية النظام.' });
   }
   if (!fs.existsSync(norm)) {
     return res.status(404).json({ error: 'المسار غير موجود على القرص.' });
   }
+  const realNorm = normalizeDiskPath(resolveRealPathSafe(norm) || norm);
+  if (!realNorm || isBlockedSystemPath(realNorm) || !isWithinAllowedEnvRoots(realNorm) || isSensitiveServerFile(realNorm, protectedDirs)) {
+    return res.status(403).json({ error: 'الوصول لهذا المسار أو الرابط الرمزي محظور لحماية النظام.' });
+  }
 
   try {
-    const stat = fs.statSync(norm);
+    const stat = fs.statSync(realNorm);
     if (!stat.isDirectory()) return res.status(400).json({ error: 'المسار المحدد ليس مجلداً.' });
 
-    const dirents = fs.readdirSync(norm, { withFileTypes: true });
+    const dirents = fs.readdirSync(realNorm, { withFileTypes: true });
     const entries = [];
     for (const d of dirents) {
       if (shouldIgnoreEntry(d.name)) continue;
-      const full = normalizeDiskPath(path.join(norm, d.name));
-      if (isBlockedSystemPath(full)) continue;
+      const full = normalizeDiskPath(path.join(realNorm, d.name));
+      const realFull = normalizeDiskPath(resolveRealPathSafe(full) || full);
+      if (
+        isBlockedSystemPath(full) ||
+        isBlockedSystemPath(realFull) ||
+        isSensitiveServerFile(full, protectedDirs) ||
+        isSensitiveServerFile(realFull, protectedDirs)
+      ) {
+        continue;
+      }
       if (d.isDirectory()) {
         entries.push({ name: d.name, path: full, isDirectory: true, sizeFormatted: '' });
       } else if (d.isFile()) {
         let sz = 0;
-        try { sz = fs.statSync(full).size; } catch (_e) { /* ignore */ }
+        try { sz = fs.statSync(realFull).size; } catch (_e) { /* ignore */ }
         entries.push({ name: d.name, path: full, isDirectory: false, sizeFormatted: formatFileSize(sz) });
       }
     }
     entries.sort((a, b) => (a.isDirectory === b.isDirectory ? naturalCompare(a.name, b.name) : a.isDirectory ? -1 : 1));
 
-    const parent = path.dirname(norm);
+    const parent = path.dirname(realNorm);
     return res.json({
       mode: 'dir',
-      currentPath: norm,
-      parentPath: parent !== norm ? parent : '',
+      currentPath: realNorm,
+      parentPath: parent !== realNorm ? parent : '',
       drives: listAvailableDrives(DEFAULT_LIBRARY_DIR),
       entries: entries.slice(0, 300)
     });
@@ -4763,22 +5430,27 @@ app.post('/api/admin/fs/browse', requireAdminAuth, (req, res) => {
   }
 });
 
-app.post('/api/admin/fs/verify', requireAdminAuth, (req, res) => {
+app.post('/api/admin/fs/verify', requireAdminAuth, requirePermission('paths'), (req, res) => {
+  const protectedDirs = getProtectedServerDirs();
   const norm = normalizeDiskPath(req.body?.path || '');
   if (!norm) return res.status(400).json({ ok: false, error: 'أدخل المسار أولاً.' });
-  if (isBlockedSystemPath(norm) || !isWithinAllowedEnvRoots(norm)) {
+  if (isBlockedSystemPath(norm) || !isWithinAllowedEnvRoots(norm) || isSensitiveServerFile(norm, protectedDirs)) {
     return res.status(403).json({ ok: false, error: 'مسار غير مسموح به.' });
   }
   if (!fs.existsSync(norm)) return res.json({ ok: false, exists: false, error: 'المسار غير موجود على القرص.' });
-  const stat = fs.statSync(norm);
+  const realNorm = normalizeDiskPath(resolveRealPathSafe(norm) || norm);
+  if (!realNorm || isBlockedSystemPath(realNorm) || !isWithinAllowedEnvRoots(realNorm) || isSensitiveServerFile(realNorm, protectedDirs)) {
+    return res.status(403).json({ ok: false, error: 'مسار أو رابط رمزي غير مسموح به.' });
+  }
+  const stat = fs.statSync(realNorm);
   res.json({
     ok: true,
     exists: true,
     isDirectory: stat.isDirectory(),
     isFile: stat.isFile(),
     sizeFormatted: stat.isFile() ? formatFileSize(stat.size) : '',
-    normalizedPath: norm,
-    suggestedName: cleanDisplayTitle(path.basename(norm), stat.isDirectory())
+    normalizedPath: realNorm,
+    suggestedName: cleanDisplayTitle(path.basename(realNorm), stat.isDirectory())
   });
 });
 
@@ -5041,6 +5713,16 @@ app.post('/api/admin/sections/:id/sync', requireAdminAuth, requirePermission('se
     'مزامنة قسم',
     `${sec.name}: ${summary.moviesIndexed || 0} فيلم، ${summary.foldersIndexed || 0} مجلد، ${summary.filesIndexed || 0} ملف (${summary.addedCount || 0} جديد)`
   );
+  if (Number(summary.addedCount || 0) > 0) {
+    notificationsService.notifyNewContentPublished({
+      title: sec.name,
+      sectionName: sec.name,
+      sectionId: sec.id,
+      createdBy: req.adminUser.displayName || req.adminUser.username,
+      isAutoScan: true,
+      count: Number(summary.addedCount)
+    });
+  }
   res.json({ ok: true, summary });
 });
 
@@ -5194,8 +5876,29 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
     const rawDiskPath = String(req.body?.fullPath || '').trim();
     fullPath = rawDiskPath ? normalizeDiskPath(rawDiskPath) : '';
     if (fullPath) {
-      if (isBlockedSystemPath(fullPath) || !isWithinAllowedEnvRoots(fullPath)) {
-        return res.status(403).json({ error: 'المسار على القرص محظور.' });
+      const protectedDirs = getProtectedServerDirs();
+      const realFullPath = resolveRealPathSafe(fullPath);
+      const checkReal = realFullPath ? normalizeDiskPath(realFullPath) : fullPath;
+      if (
+        isBlockedSystemPath(fullPath) ||
+        !isWithinAllowedEnvRoots(fullPath) ||
+        isSensitiveServerFile(fullPath, protectedDirs) ||
+        (activeDbPath && path.resolve(fullPath) === path.resolve(activeDbPath)) ||
+        isBlockedSystemPath(checkReal) ||
+        !isWithinAllowedEnvRoots(checkReal) ||
+        isSensitiveServerFile(checkReal, protectedDirs)
+      ) {
+        return res.status(403).json({ error: 'المسار على القرص محظور أو يشير إلى ملف حساس.' });
+      }
+      const secScanPaths = parseScanPaths(sec.scan_paths_json);
+      if (secScanPaths.length > 0) {
+        const insideConfiguredRoot = secScanPaths.some((root) => {
+          const realRoot = resolveRealPathSafe(root) || root;
+          return isPathInsideRoot(fullPath, root) && isPathInsideRoot(checkReal, realRoot);
+        });
+        if (!insideConfiguredRoot) {
+          return res.status(403).json({ error: 'المسار يقع خارج المجلدات المصرح بها لهذا القسم.' });
+        }
       }
       if (itemType !== 'folder' && !fs.existsSync(fullPath)) {
         return res.status(400).json({ error: 'الملف غير موجود على قرص السيرفر بهذا المسار.' });
@@ -5250,6 +5953,18 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
 
   logActivity(db, req.adminUser.username, 'نشر محتوى جديد', `${title} (${sec.name})`);
   const created = db.prepare('SELECT * FROM library_items WHERE id = ?').get(inserted.lastInsertRowid);
+  if (created && !created.is_hidden && !sec.is_hidden) {
+    notificationsService.notifyNewContentPublished({
+      title: created.title,
+      sectionName: sec.name,
+      sectionId: sec.id,
+      itemId: created.id,
+      itemType: created.item_type,
+      createdBy: req.adminUser.displayName || req.adminUser.username,
+      isAutoScan: false,
+      count: 1
+    });
+  }
   res.status(201).json({ ok: true, item: serializeItemCard(created, sec, null) });
 });
 
@@ -5884,7 +6599,7 @@ app.delete('/api/admin/sessions/:sessionId', requireAdminAuth, requirePermission
 });
 
 // Login & Logout Audit Logs Administration
-app.get('/api/admin/auth-logs', requireAdminAuth, (req, res) => {
+app.get('/api/admin/auth-logs', requireAdminAuth, requirePermission('logs'), (req, res) => {
   if (!hasPermission(req.adminUser, 'users') && !hasPermission(req.adminUser, 'logs')) {
     return res.status(403).json({ error: 'FORBIDDEN', message: 'ليست لديك صلاحية عرض سجل الدخول والخروج.' });
   }
@@ -6103,6 +6818,11 @@ async function startServer(options = {}) {
     });
   });
 
+  // Phase 11: Attach native RFC 6455 WebSocket server on /ws/chat
+  server.on('upgrade', (req, socket, head) => {
+    chatEngine.handleUpgrade(req, socket, head);
+  });
+
   const actualPort = server.address()?.port || effectivePort;
   serverRuntime.port = actualPort;
 
@@ -6160,6 +6880,7 @@ async function startServer(options = {}) {
       clearInterval(serverRuntime.scanTimer);
       serverRuntime.scanTimer = null;
     }
+    chatEngine.closeAll();
     server.close(() => {
       if (!options.skipPidFile) removePidFile();
       if (db) {

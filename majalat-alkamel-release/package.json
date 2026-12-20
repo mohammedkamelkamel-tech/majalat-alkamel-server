@@ -1,0 +1,54 @@
+{
+  "name": "majalat-alkamel-server",
+  "version": "2.0.0",
+  "description": "مجلة الكامل - منصة المجلدات الهرمية المتداخلة ولوحة الإدارة المستقلة للشبكة المحلية (Windows LAN)",
+  "main": "server.js",
+  "bin": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "check": "node --check server.js && node --check config/index.js && node --check database/index.js && node --check database/backup.js && node --check server/network.js && node --check server/logger.js && node --check server/security.js && node --check lib/db.js && node --check lib/scanner.js && node --check lib/media-files.js && node --check lib/chat-ws.js && node --check lib/notifications.js && node --check lib/reports.js && node --check public/assets/js/magazine.js && node --check public/assets/js/chat.js && node --check public/assets/js/notifications.js && node --check public/assets/js/admin-reports.js && node --check public/assets/js/status.js && node --check scripts/init-release-db.js && node --check scripts/build-final-release.js && node --check scripts/smoke-test.js && node --check scripts/phase4-db-admin-test.js && node --check scripts/phase5-movies-library-test.js && node --check scripts/phase6-video-player-test.js && node --check scripts/phase7-sections-cms-test.js && node --check scripts/phase8-users-rbac-test.js && node --check scripts/phase9-search-favorites-test.js && node --check scripts/phase10-files-downloads-test.js && node --check scripts/phase11-chat-websocket-test.js && node --check scripts/phase12-notifications-announcements-test.js && node --check scripts/phase13-dashboard-reports-test.js && node --check scripts/phase14-security-stress-test.js && node --check scripts/phase15-final-release-test.js && node --check scripts/phase16-full-audit-test.js",
+    "test": "node scripts/smoke-test.js && node scripts/phase4-db-admin-test.js && node scripts/phase5-movies-library-test.js && node scripts/phase6-video-player-test.js && node scripts/phase7-sections-cms-test.js && node scripts/phase8-users-rbac-test.js && node scripts/phase9-search-favorites-test.js && node scripts/phase10-files-downloads-test.js && node scripts/phase11-chat-websocket-test.js && node scripts/phase12-notifications-announcements-test.js && node scripts/phase13-dashboard-reports-test.js && node scripts/phase14-security-stress-test.js && node scripts/phase15-final-release-test.js && node scripts/phase16-full-audit-test.js",
+    "release:build": "node scripts/build-final-release.js",
+    "build:exe": "pkg . --targets node18-win-x64 --output dist/Alkamel-Magazine.exe"
+  },
+  "pkg": {
+    "targets": [
+      "node18-win-x64"
+    ],
+    "scripts": [
+      "config/**/*.js",
+      "database/**/*.js",
+      "server/**/*.js",
+      "lib/**/*.js"
+    ],
+    "assets": [
+      "config/server.config.json",
+      "public/**/*",
+      "node_modules/sql.js/dist/sql-wasm.wasm"
+    ],
+    "outputPath": "dist"
+  },
+  "keywords": [
+    "majalat-alkamel",
+    "express",
+    "sql.js",
+    "sqlite",
+    "lan-media-server",
+    "http-range",
+    "arabic-rtl"
+  ],
+  "author": "مجلة الكامل",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "mime-types": "^2.1.35",
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.0.0"
+  }
+}

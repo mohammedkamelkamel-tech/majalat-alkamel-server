@@ -144,6 +144,35 @@
         </button>
 
         <button
+          id="openNotifBtn"
+          type="button"
+          class="icon-btn notif-bell-btn"
+          aria-label="الإشعارات والتنبيهات"
+          title="الإشعارات وإعداداتها"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+          </svg>
+          <span id="notifBellBadge" class="notif-bell-badge hidden" title="إشعارات غير مقروءة">0</span>
+        </button>
+
+        <button
+          id="openChatBtn"
+          type="button"
+          class="chat-topbar-btn"
+          aria-label="فتح الدردشة المحلية"
+          title="الدردشة والتفاعل عبر الشبكة المحلية"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/>
+          </svg>
+          <span class="chat-topbar-label">الدردشة</span>
+          <span id="chatTopOnlineBadge" class="chat-online-pill hidden" title="المتصلون الآن">0</span>
+          <span id="chatTopUnreadBadge" class="chat-unread-dot hidden" title="رسائل أو طلبات جديدة">0</span>
+        </button>
+
+        <button
           id="userAccountBtn"
           type="button"
           class="user-account-btn"
@@ -700,6 +729,7 @@
         </div>
       </div>
       <div class="modal-body">
+        <div id="imageViewerToolbar" class="image-viewer-toolbar hidden" role="toolbar" aria-label="أدوات عرض الصورة"></div>
         <div id="imageModalStage" class="image-modal-stage"></div>
         <p id="imageModalDesc" class="player-desc hidden"></p>
         <div id="imageModalActions" class="player-actions-row"></div>
@@ -775,8 +805,261 @@
     </div>
   </div>
 
+  <!-- Phase 10: Floating Resumable Download Manager Tray -->
+  <aside id="downloadManagerTray" class="download-tray hidden" aria-label="مدير التنزيلات">
+    <div class="download-tray-header">
+      <button id="downloadTrayToggle" type="button" class="download-tray-title-btn" aria-expanded="true">
+        <span class="download-tray-icon" aria-hidden="true">⬇</span>
+        <span>مدير التنزيلات</span>
+        <span id="downloadTrayCount" class="download-tray-badge">0</span>
+      </button>
+      <div class="download-tray-head-actions">
+        <button id="downloadTrayClearBtn" type="button" class="btn btn-secondary btn-xs" title="مسح المكتملة">مسح المكتملة</button>
+        <button id="downloadTrayCollapseBtn" type="button" class="icon-btn icon-btn-sm" aria-label="تصغير أو توسيع مدير التنزيلات">▾</button>
+      </div>
+    </div>
+    <div id="downloadTrayList" class="download-tray-list"></div>
+  </aside>
+
+  <!-- Phase 11: Real-Time LAN Chat & Interaction Modal (WebSocket) -->
+  <div id="chatModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="chatModalHeading" data-mobile-tab="chat">
+    <div class="modal-card chat-modal-card">
+      <div class="chat-modal-header">
+        <div class="chat-header-start">
+          <h2 id="chatModalHeading" class="modal-title">دردشة مجلة الكامل</h2>
+          <span id="chatConnBadge" class="chat-conn-badge is-connecting" role="status">
+            <span class="chat-conn-dot" aria-hidden="true"></span>
+            <span id="chatConnText">جاري الاتصال...</span>
+          </span>
+        </div>
+        <div class="chat-header-controls">
+          <label for="chatPresenceSelect" class="sr-only">حالة الظهور</label>
+          <select id="chatPresenceSelect" class="chat-presence-select" title="حالة الظهور">
+            <option value="online">🟢 متصل</option>
+            <option value="busy">🔴 مشغول</option>
+            <option value="away">🟡 بعيد</option>
+          </select>
+          <button id="chatProfileToggleBtn" type="button" class="btn btn-secondary btn-xs" title="تعديل الاسم المستعار والصورة">
+            الاسم والصورة
+          </button>
+          <button id="chatCloseBtn" type="button" class="icon-btn" aria-label="إغلاق الدردشة">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Nickname & Avatar Customization Drawer -->
+      <div id="chatProfilePanel" class="chat-profile-panel hidden">
+        <div class="chat-profile-grid">
+          <div class="form-group">
+            <label for="chatNicknameInput">الاسم المستعار في الدردشة</label>
+            <input id="chatNicknameInput" type="text" class="form-input" maxlength="32" placeholder="اكتب اسمك المستعار..." />
+          </div>
+          <div class="form-group">
+            <label>لون الصورة الرمزية</label>
+            <div id="chatAvatarPresetsRow" class="chat-presets-row"></div>
+          </div>
+          <div class="form-group">
+            <label for="chatAvatarFileInput">أو رفع صورة شخصية محلية (اختياري)</label>
+            <div class="chat-avatar-upload-row">
+              <input id="chatAvatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="form-input" />
+              <button id="chatAvatarClearBtn" type="button" class="btn btn-secondary btn-xs">إزالة</button>
+            </div>
+          </div>
+        </div>
+        <div class="chat-profile-actions">
+          <button id="chatProfileSaveBtn" type="button" class="btn btn-primary btn-xs">حفظ الاسم والصورة</button>
+        </div>
+      </div>
+
+      <!-- Mobile Tabs Switcher -->
+      <div id="chatMobileTabs" class="chat-mobile-tabs" role="tablist" aria-label="أقسام الدردشة">
+        <button type="button" class="chat-mobile-tab active" data-chat-tab="chat">المحادثة</button>
+        <button type="button" class="chat-mobile-tab" data-chat-tab="rooms">الغرف والطلبات</button>
+        <button type="button" class="chat-mobile-tab" data-chat-tab="online">المتصلون</button>
+      </div>
+
+      <div class="chat-shell">
+        <!-- Sidebar: Public Room, DM Requests, Accepted Private Chats, Online Users -->
+        <aside id="chatSidebarPane" class="chat-sidebar" aria-label="غرف الدردشة والمتصلون">
+          <div class="chat-side-block chat-rooms-block">
+            <div class="chat-side-heading">الغرف والمحادثات</div>
+            <button id="chatPublicRoomBtn" type="button" class="chat-room-btn active">
+              <span class="chat-avatar chat-avatar-sm chat-preset-sky" aria-hidden="true">#</span>
+              <div class="chat-room-meta">
+                <div class="chat-room-title">الغرفة العامة</div>
+                <div class="chat-room-preview">مفتوحة لجميع أعضاء الشبكة</div>
+              </div>
+              <span id="chatPublicUnreadBadge" class="chat-unread-pill hidden">0</span>
+            </button>
+
+            <div id="chatDmRequestsWrap" class="chat-dm-requests-wrap hidden">
+              <div class="chat-side-subheading">
+                <span>طلبات محادثة خاصة</span>
+                <span id="chatDmRequestsCount" class="chat-count-chip">0</span>
+              </div>
+              <div id="chatDmRequestsList" class="chat-dm-requests-list"></div>
+            </div>
+
+            <div class="chat-side-subheading">
+              <span>المحادثات الخاصة</span>
+            </div>
+            <div id="chatDmRoomsList" class="chat-dm-rooms-list"></div>
+          </div>
+
+          <div class="chat-side-block chat-online-block">
+            <div class="chat-side-heading">
+              <span>المستخدمون المتصلون</span>
+              <span id="chatOnlineCountBadge" class="chat-count-chip">0</span>
+            </div>
+            <div id="chatOnlineUsersList" class="chat-online-list"></div>
+          </div>
+        </aside>
+
+        <!-- Main Chat Stage -->
+        <section id="chatStagePane" class="chat-stage" aria-label="منطقة الرسائل">
+          <div class="chat-stage-header">
+            <div id="chatActiveRoomTitle" class="chat-stage-title">غرفة الدردشة العامة</div>
+            <div id="chatActiveRoomSub" class="chat-stage-sub">دردشة مشتركي مجلة الكامل على الشبكة المحلية</div>
+          </div>
+
+          <div id="chatModerationBanner" class="chat-mod-banner hidden" role="alert"></div>
+
+          <div id="chatMessagesFeed" class="chat-messages-feed" aria-live="polite"></div>
+
+          <div class="chat-composer-wrap">
+            <div id="chatEmojiPopover" class="chat-emoji-popover hidden" role="dialog" aria-label="اختيار رمز تعبيري"></div>
+            <form id="chatComposerForm" class="chat-composer-form">
+              <button id="chatEmojiToggleBtn" type="button" class="icon-btn chat-emoji-trigger" aria-label="إدراج رمز تعبيري" title="رموز تعبيرية">😊</button>
+              <label for="chatMessageInput" class="sr-only">اكتب رسالتك هنا</label>
+              <textarea
+                id="chatMessageInput"
+                class="chat-input"
+                rows="1"
+                maxlength="600"
+                placeholder="اكتب رسالتك هنا... (Enter للإرسال)"
+              ></textarea>
+              <button id="chatSendBtn" type="submit" class="btn btn-primary chat-send-btn">إرسال</button>
+            </form>
+            <div class="chat-composer-meta">
+              <span class="chat-anti-spam-note">الدردشة محمية تلقائياً من الرسائل المتكررة والإزعاج</span>
+              <span id="chatCharCounter" class="chat-char-counter">0 / 600</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 12: In-Page Live Floating Notification Stack -->
+  <section id="inPageNotifStack" class="inpage-notif-stack" aria-label="إشعارات مباشرة داخل الصفحة" aria-live="polite"></section>
+
+  <!-- Phase 12: Notification Center & User Notification Preferences Modal -->
+  <div id="notifModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="notifModalTitle">
+    <div class="modal-card notif-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="notifModalTitle" class="modal-title">الإشعارات والتنبيهات</h2>
+          <div class="modal-subtitle">إشعارات المحتوى الجديد وتنبيهات الإدارة داخل مجلة الكامل</div>
+        </div>
+        <button id="notifCloseBtn" type="button" class="icon-btn" aria-label="إغلاق نافذة الإشعارات">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="notif-tabs-bar" role="tablist" aria-label="أقسام الإشعارات">
+          <button id="notifTabListBtn" type="button" class="notif-tab-btn active" role="tab">الإشعارات</button>
+          <button id="notifTabSettingsBtn" type="button" class="notif-tab-btn" role="tab">إعدادات الإشعارات</button>
+        </div>
+
+        <div id="notifListPane" class="notif-pane">
+          <div id="notifGlobalBanner" class="notif-global-banner hidden" role="status"></div>
+          <div class="notif-list-toolbar">
+            <div class="sort-group">
+              <button id="notifFilterAllBtn" type="button" class="sort-btn active">الكل</button>
+              <button id="notifFilterUnreadBtn" type="button" class="sort-btn">غير المقروءة</button>
+            </div>
+            <button id="notifMarkAllReadBtn" type="button" class="btn btn-secondary btn-xs">تحديد الكل كمقروء</button>
+          </div>
+          <div id="notifListWrap" class="notif-list-wrap"></div>
+        </div>
+
+        <div id="notifSettingsPane" class="notif-pane hidden">
+          <div class="notif-prefs-card">
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">تفعيل الإشعارات داخل الصفحة</div>
+                <div class="notif-pref-sub">استقبال التنبيهات الفورية أثناء تصفح المجلة على الشبكة المحلية</div>
+              </div>
+              <input id="notifPrefEnabled" type="checkbox" checked />
+            </label>
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">إشعارات نشر المحتوى الجديد</div>
+                <div class="notif-pref-sub">التنبيه فور إضافة فيلم أو عنصر جديد في أقسام المجلة</div>
+              </div>
+              <input id="notifPrefNewContent" type="checkbox" checked />
+            </label>
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">إشعارات وتنبيهات الإدارة</div>
+                <div class="notif-pref-sub">استقبال الرسائل والتنبيهات المرسلة من إدارة المجلة</div>
+              </div>
+              <input id="notifPrefAdmin" type="checkbox" checked />
+            </label>
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">النوافذ الإعلانية المنبثقة</div>
+                <div class="notif-pref-sub">عرض الإعلانات المصورة المجدولة من الإدارة (مع منع التكرار المزعج)</div>
+              </div>
+              <input id="notifPrefPopups" type="checkbox" checked />
+            </label>
+            <label class="notif-pref-row">
+              <div>
+                <div class="notif-pref-title">صوت تنبيه خفيف</div>
+                <div class="notif-pref-sub">تشغيل نغمة هادئة عند وصول إشعار جديد</div>
+              </div>
+              <input id="notifPrefSound" type="checkbox" />
+            </label>
+          </div>
+          <div id="notifPrefSaveStatus" class="notif-pref-status" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 12: Scheduled Popup Announcement Modal -->
+  <div id="announcementPopupModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="announcementPopupTitle">
+    <div id="announcementPopupCard" class="modal-card ann-popup-card">
+      <div class="ann-popup-topbar">
+        <div class="ann-popup-badges">
+          <span id="announcementPriorityBadge" class="ann-priority-badge">إعلان من الإدارة</span>
+          <span id="announcementTimerChip" class="ann-timer-chip hidden"></span>
+        </div>
+        <button id="announcementCloseBtn" type="button" class="icon-btn" aria-label="إغلاق الإعلان">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="announcementProgressTrack" class="ann-progress-track hidden" aria-hidden="true">
+        <div id="announcementProgressFill" class="ann-progress-fill"></div>
+      </div>
+      <div id="announcementMediaWrap" class="ann-popup-media hidden"></div>
+      <div class="ann-popup-body-wrap">
+        <h2 id="announcementPopupTitle" class="ann-popup-title"></h2>
+        <p id="announcementPopupBody" class="ann-popup-body"></p>
+        <div id="announcementPopupMeta" class="ann-popup-meta hidden"></div>
+        <div class="ann-popup-actions">
+          <button id="announcementCtaBtn" type="button" class="btn btn-primary hidden">عرض التفاصيل</button>
+          <button id="announcementDismissBtn" type="button" class="btn btn-secondary">إغلاق وعدم الإزعاج</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="/assets/js/magazine.js" defer></script>
+  <script src="/assets/js/chat.js" defer></script>
+  <script src="/assets/js/notifications.js" defer></script>
 </body>
 </html>

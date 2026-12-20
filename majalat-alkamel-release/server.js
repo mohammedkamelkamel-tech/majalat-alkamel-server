@@ -1,0 +1,6928 @@
+'use strict';
+
+const express = require('express');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { Transform } = require('stream');
+
+const {
+  loadConfig,
+  saveServerConfig,
+  sanitizeHost,
+  sanitizeBindAddress,
+  sanitizePort
+} = require('./config');
+
+const {
+  ROLE_PERMISSIONS,
+  ALL_PERMISSION_KEYS,
+  getRolePermissions,
+  hasPermission,
+  canAccessAdminPanel,
+  parseAllowedSectionIds,
+  sanitizeUserPreferences,
+  parseUserPreferences,
+  parseSectionAcl,
+  canUserPublishInSection,
+  canUserEditInSection,
+  createDatabase,
+  hashPassword,
+  verifyPassword,
+  getSetting,
+  setSetting,
+  logActivity,
+  logAuthEvent,
+  logWatchEvent,
+  normalizeArabicSearchText,
+  extractReleaseYear,
+  extractItemCategory,
+  tokenizeNormalizedText,
+  indexLibraryItemSearch,
+  rebuildAllSearchIndexes,
+  toggleFavoriteItem,
+  getFavoriteItemIds,
+  isItemFavorited,
+  removeFavoriteItem,
+  clearAllScanErrors,
+  savePlaybackProgress,
+  getPlaybackProgress,
+  getDevicePlaybackProgressMap,
+  deletePlaybackProgress,
+  ensureDefaultSettings,
+  createAdminSession,
+  validateAdminSession,
+  resolveSafeBackupPath,
+  listBackupSnapshots,
+  createBackupSnapshot,
+  deleteBackupSnapshot,
+  restoreBackupBuffer,
+  restoreBackupSnapshot
+} = require('./database');
+
+const {
+  formatServerUrl,
+  getLanAddresses: collectLanAddresses,
+  resolveBindHost
+} = require('./server/network');
+
+const {
+  createLogger,
+  extractClientIp
+} = require('./server/logger');
+
+const {
+  createSecurityMiddleware,
+  createCompressionMiddleware,
+  hasValidImageMagicBytes,
+  resolveRealPathSafe,
+  resolveSafeChildFile
+} = require('./server/security');
+
+const {
+  getMimeType,
+  classifyFileExtension,
+  normalizeDiskPath,
+  canonicalPathKey,
+  isPathInsideRoot,
+  isBlockedSystemPath,
+  isWithinAllowedEnvRoots,
+  shouldIgnoreEntry,
+  cleanDisplayTitle,
+  formatFileSize,
+  naturalCompare,
+  parseIsoMs,
+  parseScanPaths,
+  parseMovieAssetsJson,
+  convertSubtitleBufferToVtt,
+  findFolderPosterFile,
+  listAvailableDrives,
+  syncSection,
+  syncAllAutoSections
+} = require('./lib/scanner');
+
+const {
+  DEFAULT_ALLOWED_DOWNLOAD_EXTENSIONS,
+  parseAllowedExtensions,
+  serializeAllowedExtensions,
+  isSensitiveServerFile,
+  evaluateDownloadPermission,
+  getFilePreviewInfo,
+  buildStrongFileEtag,
+  getCachedImageMeta,
+  matchesIfNoneMatch,
+  matchesIfModifiedSince,
+  evaluateIfRange,
+  parseSingleByteRange,
+  readTextPreviewStreamSafe,
+  getImageCacheStats
+} = require('./lib/media-files');
+
+const {
+  createChatEngine,
+  canModerateChat
+} = require('./lib/chat-ws');
+
+const {
+  createNotificationsService
+} = require('./lib/notifications');
+
+const {
+  createReportsService,
+  classifyUserAgent
+} = require('./lib/reports');
+
+// ============================================================================
+// 1. Centralized Configuration & pkg-safe Runtime Paths
+// ============================================================================
+const APP_CONFIG = loadConfig();
+const IS_PKG = APP_CONFIG.isPkg;
+const APP_DIR = APP_CONFIG.appDir;
+const RUNTIME_DIR = APP_CONFIG.runtimeDir;
+
+const PUBLIC_DIR = APP_CONFIG.publicDir;
+const SQL_WASM_PATH = APP_CONFIG.sqlWasmPath;
+
+const DB_PATH = APP_CONFIG.storage.dbPath;
+const BACKUPS_DIR = APP_CONFIG.storage.backupsDir;
+const UPLOADS_DIR = APP_CONFIG.storage.uploadsDir;
+const POSTERS_DIR = APP_CONFIG.storage.postersDir;
+const FILES_UPLOAD_DIR = path.join(UPLOADS_DIR, 'files');
+const AVATARS_DIR = path.join(UPLOADS_DIR, 'avatars');
+const ANNOUNCEMENTS_DIR = path.join(UPLOADS_DIR, 'announcements');
+const LOGS_DIR = APP_CONFIG.storage.logsDir;
+const PID_FILE = APP_CONFIG.storage.pidFile;
+const DEFAULT_LIBRARY_DIR = APP_CONFIG.storage.defaultLibraryDir;
+const MOVIES_ROOT_PATH = normalizeDiskPath(APP_CONFIG.storage.moviesRootPath);
+const DEFAULT_MOVIES_SCAN_PATH = normalizeDiskPath(APP_CONFIG.storage.defaultMoviesScanPath);
+
+const CONFIGURED_HOST = APP_CONFIG.server.host;
+const BIND_RESOLUTION = resolveBindHost(APP_CONFIG.server.bindAddress, APP_CONFIG.server.autoFallbackBind);
+const HOST = BIND_RESOLUTION.bindHost;
+const PORT = APP_CONFIG.server.port;
+
+for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, ANNOUNCEMENTS_DIR, LOGS_DIR, BACKUPS_DIR, path.dirname(PID_FILE)]) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+const logger = createLogger(LOGS_DIR);
+
+let db = null;
+let activeDbPath = DB_PATH;
+let activeBackupsDir = BACKUPS_DIR;
+
+const chatEngine = createChatEngine({
+  getDb: () => db,
+  getAuthUserFromRequest: (req) => getOptionalAuthUser(req),
+  getClientIp: (req) => extractClientIp(req),
+  logger
+});
+
+const notificationsService = createNotificationsService({
+  getDb: () => db,
+  announcementsDir: ANNOUNCEMENTS_DIR,
+  broadcastEvent: (type, payload, opts) => chatEngine.broadcastSystemEvent(type, payload, opts),
+  logger
+});
+const serverRuntime = {
+  startedAtMs: Date.now(),
+  activeStreams: 0,
+  activeConnections: 0,
+  peakConnections: 0,
+  recentClients: new Map(),
+  recentDevices: new Map(),
+  scanTimer: null,
+  lastSyncSummary: null,
+  configuredHost: CONFIGURED_HOST,
+  bindHost: HOST,
+  port: PORT,
+  configPath: APP_CONFIG.configPath,
+  logsDir: LOGS_DIR,
+  pidFile: PID_FILE,
+  skipConfigFileSave: false
+};
+
+function recordClientActivity(req) {
+  const ip = extractClientIp(req);
+  if (!ip) return;
+  const now = Date.now();
+  serverRuntime.recentClients.set(ip, now);
+
+  const ua = String(req.headers?.['user-agent'] || '').slice(0, 160);
+  const deviceHash = crypto.createHash('sha1').update(`${ip}|${ua}`).digest('hex').slice(0, 12);
+  const deviceKey = `dev:${deviceHash}`;
+  serverRuntime.recentDevices.set(deviceKey, {
+    deviceKey,
+    ip,
+    deviceLabel: classifyUserAgent(ua),
+    lastPath: String(req.path || req.originalUrl || '/').slice(0, 80),
+    lastSeenMs: now
+  });
+
+  // Prune clients inactive for > 5 minutes when map grows
+  if (serverRuntime.recentClients.size > 128) {
+    const cutoff = now - 5 * 60 * 1000;
+    for (const [k, ts] of serverRuntime.recentClients.entries()) {
+      if (ts < cutoff) serverRuntime.recentClients.delete(k);
+    }
+  }
+  if (serverRuntime.recentDevices.size > 200) {
+    const cutoff = now - 5 * 60 * 1000;
+    for (const [k, rec] of serverRuntime.recentDevices.entries()) {
+      if (rec.lastSeenMs < cutoff) serverRuntime.recentDevices.delete(k);
+    }
+  }
+}
+
+function getRecentActiveDevices(nowMs = Date.now(), windowMs = 5 * 60 * 1000) {
+  const cutoff = nowMs - windowMs;
+  const list = [];
+  for (const [k, rec] of serverRuntime.recentDevices.entries()) {
+    if (rec.lastSeenMs >= cutoff) list.push(rec);
+    else serverRuntime.recentDevices.delete(k);
+  }
+  return list;
+}
+
+function getRecentActiveClientsCount(windowMs = 5 * 60 * 1000) {
+  const cutoff = Date.now() - windowMs;
+  let count = 0;
+  for (const [k, ts] of serverRuntime.recentClients.entries()) {
+    if (ts >= cutoff) count += 1;
+    else serverRuntime.recentClients.delete(k);
+  }
+  return count;
+}
+
+const reportsService = createReportsService({
+  getDb: () => db,
+  getRuntimeState: () => ({
+    ...serverRuntime,
+    primaryLanUrl: getPrimaryServerUrl(),
+    configuredHost: getConfiguredHost()
+  }),
+  getActiveDevices: (nowMs) => getRecentActiveDevices(nowMs),
+  getOnlineChatUsers: () => (chatEngine && typeof chatEngine.getOnlineUsers === 'function' ? chatEngine.getOnlineUsers() : []),
+  getLogStats: () => logger.getLogStats(),
+  getLogsDir: () => serverRuntime.logsDir || LOGS_DIR,
+  uploadsDir: UPLOADS_DIR,
+  getBackupsDir: () => activeBackupsDir,
+  getDbPath: () => activeDbPath,
+  moviesRootPath: MOVIES_ROOT_PATH,
+  defaultMoviesScanPath: DEFAULT_MOVIES_SCAN_PATH,
+  listBackups: () => {
+    try {
+      return listBackupSnapshots(activeBackupsDir);
+    } catch (_e) {
+      return [];
+    }
+  }
+});
+
+// ============================================================================
+// 2. Real Byte-Rate Bandwidth Throttler (KB/s)
+// ============================================================================
+class RateLimitStream extends Transform {
+  constructor(kbps) {
+    super();
+    this.bytesPerSecond = Math.max(16, Number(kbps || 0)) * 1024;
+    this.chunkBytes = Math.min(64 * 1024, Math.max(8 * 1024, Math.floor(this.bytesPerSecond / 4)));
+    this.tokens = this.bytesPerSecond;
+    this.lastRefill = Date.now();
+  }
+
+  _transform(chunk, _encoding, callback) {
+    let offset = 0;
+    const pump = () => {
+      if (offset >= chunk.length) return callback();
+      const now = Date.now();
+      const elapsedSec = (now - this.lastRefill) / 1000;
+      if (elapsedSec > 0) {
+        this.tokens = Math.min(this.bytesPerSecond, this.tokens + elapsedSec * this.bytesPerSecond);
+        this.lastRefill = now;
+      }
+
+      const sliceEnd = Math.min(offset + this.chunkBytes, chunk.length);
+      const slice = chunk.subarray(offset, sliceEnd);
+
+      if (this.tokens >= slice.length) {
+        this.tokens -= slice.length;
+        offset = sliceEnd;
+        this.push(slice);
+        setImmediate(pump);
+      } else {
+        const deficit = slice.length - this.tokens;
+        const waitMs = Math.max(10, Math.ceil((deficit / this.bytesPerSecond) * 1000));
+        setTimeout(pump, waitMs);
+      }
+    };
+    pump();
+  }
+}
+
+// ============================================================================
+// 3. LAN IPv4 Detection & Configured Server URL Helpers (10.10.10.10 default)
+// ============================================================================
+function getConfiguredHost() {
+  if (db) {
+    return sanitizeHost(getSetting(db, 'server_host', serverRuntime.configuredHost), serverRuntime.configuredHost);
+  }
+  return serverRuntime.configuredHost;
+}
+
+function getLanAddresses() {
+  return collectLanAddresses(serverRuntime.port, getConfiguredHost());
+}
+
+function getPrimaryServerUrl() {
+  const configuredHost = getConfiguredHost();
+  const lanList = getLanAddresses();
+  const exactMatch = lanList.find((item) => item.address === configuredHost);
+  if (exactMatch) return exactMatch.url;
+  return formatServerUrl(configuredHost, serverRuntime.port);
+}
+
+function saveBase64Poster(dataUrl, prefix = 'poster') {
+  const raw = String(dataUrl || '').trim();
+  const match = raw.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) throw new Error('صيغة الصورة غير مدعومة (استخدم JPG أو PNG أو WEBP).');
+  const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0) throw new Error('ملف الصورة فارغ.');
+  if (buffer.length > 6 * 1024 * 1024) throw new Error('حجم الصورة يتجاوز 6 ميجابايت.');
+  if (!hasValidImageMagicBytes(buffer, ext)) {
+    throw new Error('محتوى الصورة غير صالح أو لا يطابق الصيغة المحددة.');
+  }
+  const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'poster';
+  const fileName = `${safePrefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  fs.writeFileSync(path.join(POSTERS_DIR, fileName), buffer);
+  return fileName;
+}
+
+function deletePosterFile(fileName) {
+  if (!fileName) return;
+  const full = path.resolve(POSTERS_DIR, path.basename(fileName));
+  if (full.startsWith(path.resolve(POSTERS_DIR) + path.sep) && fs.existsSync(full)) {
+    try { fs.unlinkSync(full); } catch (_e) { /* ignore */ }
+  }
+}
+
+function saveBase64Avatar(dataUrl, prefix = 'usr') {
+  const raw = String(dataUrl || '').trim();
+  const match = raw.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) throw new Error('صيغة الصورة الشخصية غير مدعومة (استخدم JPG أو PNG أو WEBP).');
+  const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0) throw new Error('الصورة الشخصية فارغة.');
+  if (buffer.length > 4 * 1024 * 1024) throw new Error('حجم الصورة الشخصية يتجاوز 4 ميجابايت.');
+  if (!hasValidImageMagicBytes(buffer, ext)) {
+    throw new Error('محتوى الصورة الشخصية غير صالح أو لا يطابق الصيغة المحددة.');
+  }
+  const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'usr';
+  const fileName = `${safePrefix}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
+  const baseDir = path.resolve(AVATARS_DIR);
+  const fullPath = path.resolve(baseDir, fileName);
+  if (!fullPath.startsWith(baseDir + path.sep)) {
+    throw new Error('مسار الصورة الشخصية غير مسموح به.');
+  }
+  fs.writeFileSync(fullPath, buffer);
+  return fileName;
+}
+
+function deleteAvatarFile(fileName) {
+  if (!fileName) return;
+  const baseDir = path.resolve(AVATARS_DIR);
+  const full = path.resolve(baseDir, path.basename(String(fileName)));
+  if (full.startsWith(baseDir + path.sep) && fs.existsSync(full)) {
+    try { fs.unlinkSync(full); } catch (_e) { /* ignore */ }
+  }
+}
+
+const ALLOWED_UPLOAD_EXTS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.gif',
+  '.pdf', '.txt', '.md', '.csv', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.zip', '.rar', '.7z', '.apk',
+  '.mp3', '.m4a', '.wav', '.ogg', '.aac',
+  '.mp4', '.webm', '.mov', '.m4v'
+]);
+
+function saveUploadedItemFile(dataUrl, originalName = '') {
+  const raw = String(dataUrl || '').trim();
+  const match = raw.match(/^data:([a-zA-Z0-9.+/-]+)(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) {
+    throw new Error('صيغة الملف المرفوع غير صالحة.');
+  }
+  const mime = String(match[1] || '').toLowerCase();
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0) throw new Error('الملف المرفوع فارغ.');
+  if (buffer.length > 20 * 1024 * 1024) {
+    throw new Error('حجم الملف المرفوع يتجاوز الحد المسموح عبر المتصفح (20 ميجابايت). للملفات الأكبر اربط مسارها مباشرة على القرص.');
+  }
+
+  let ext = path.extname(path.basename(String(originalName || '').trim())).toLowerCase();
+  if (!ext) {
+    const mimeToExt = {
+      'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif',
+      'application/pdf': '.pdf', 'text/plain': '.txt', 'application/zip': '.zip',
+      'video/mp4': '.mp4', 'video/webm': '.webm', 'audio/mpeg': '.mp3', 'audio/ogg': '.ogg'
+    };
+    ext = mimeToExt[mime] || '';
+  }
+  if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+    throw new Error(`نوع الملف (${ext || mime}) غير مسموح رفعه عبر المتصفح لأسباب أمنية.`);
+  }
+
+  const fileName = `item_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`;
+  const baseDir = path.resolve(FILES_UPLOAD_DIR);
+  const targetPath = path.resolve(baseDir, fileName);
+  if (!targetPath.startsWith(baseDir + path.sep)) {
+    throw new Error('مسار حفظ الملف غير مصرح به.');
+  }
+  fs.mkdirSync(baseDir, { recursive: true });
+  fs.writeFileSync(targetPath, buffer);
+  return {
+    fullPath: targetPath,
+    fileSize: buffer.length,
+    extension: ext,
+    mimeType: getMimeType(targetPath)
+  };
+}
+
+function deleteManagedUploadedFile(fullPath) {
+  if (!fullPath) return;
+  try {
+    const baseDir = path.resolve(FILES_UPLOAD_DIR);
+    const resolved = path.resolve(fullPath);
+    if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+  } catch (_e) { /* ignore */ }
+}
+
+function validateSafeExternalUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch (_e) {
+    throw new Error('الرابط غير صالح. يجب أن يبدأ بـ http:// أو https://');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('يُسمح فقط بروابط http:// أو https:// لأسباب أمنية.');
+  }
+  return parsed.href;
+}
+
+function sanitizeAclList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const validRoleSet = new Set(Object.keys(ROLE_PERMISSIONS));
+  const out = [];
+  for (const entry of raw) {
+    const val = String(entry || '').trim().toLowerCase();
+    if (!val) continue;
+    if (validRoleSet.has(val) || /^user:[a-z0-9._-]{3,32}$/.test(val) || /^uid:\d+$/.test(val)) {
+      if (!out.includes(val)) out.push(val);
+    }
+  }
+  return out;
+}
+
+function isSectionEffectivelyHidden(sectionRow) {
+  if (!sectionRow) return true;
+  if (sectionRow.is_hidden) return true;
+  let parentId = sectionRow.parent_id;
+  let guard = 0;
+  while (parentId && guard < 25) {
+    const p = db.prepare('SELECT id, parent_id, is_hidden FROM sections WHERE id = ?').get(parentId);
+    if (!p || p.is_hidden) return true;
+    parentId = p.parent_id;
+    guard++;
+  }
+  return false;
+}
+
+function collectVisibleSectionSubtreeIds(rootSectionId) {
+  const ids = [];
+  const visited = new Set();
+  const queue = [Number(rootSectionId)];
+  while (queue.length > 0) {
+    const sid = queue.shift();
+    if (!Number.isInteger(sid) || visited.has(sid)) continue;
+    const sec = db.prepare('SELECT id, parent_id, is_hidden FROM sections WHERE id = ?').get(sid);
+    if (!sec || sec.is_hidden) continue;
+    visited.add(sid);
+    ids.push(sid);
+    const children = db.prepare('SELECT id FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC').all(sid);
+    for (const ch of children) queue.push(Number(ch.id));
+  }
+  return ids;
+}
+
+function wouldCreateSectionCycle(sectionId, candidateParentId) {
+  if (!candidateParentId) return false;
+  if (Number(sectionId) === Number(candidateParentId)) return true;
+  let cursor = Number(candidateParentId);
+  let guard = 0;
+  while (cursor && guard < 30) {
+    if (cursor === Number(sectionId)) return true;
+    const row = db.prepare('SELECT parent_id FROM sections WHERE id = ?').get(cursor);
+    cursor = row && row.parent_id ? Number(row.parent_id) : 0;
+    guard++;
+  }
+  return false;
+}
+
+function getNewBadgeWindowMs() {
+  const days = Math.max(1, Number.parseInt(getSetting(db, 'new_badge_days', '7'), 10) || 7);
+  return days * 24 * 60 * 60 * 1000;
+}
+
+function isTimestampNew(activityMs, fallbackIso) {
+  if (getSetting(db, 'show_new_badge', '1') === '0') return false;
+  const ts = Math.max(Number(activityMs || 0), parseIsoMs(fallbackIso));
+  if (!ts) return false;
+  return (Date.now() - ts) <= getNewBadgeWindowMs();
+}
+
+function getProtectedServerDirs() {
+  const dirs = [
+    path.resolve(BACKUPS_DIR),
+    path.resolve(activeBackupsDir || BACKUPS_DIR),
+    path.resolve(LOGS_DIR),
+    path.dirname(path.resolve(PID_FILE)),
+    path.join(APP_DIR, 'config'),
+    path.join(APP_DIR, 'database'),
+    path.join(APP_DIR, 'lib'),
+    path.join(APP_DIR, 'scripts'),
+    path.join(APP_DIR, 'server'),
+    path.join(APP_DIR, 'node_modules')
+  ];
+  const dbDir = path.dirname(path.resolve(DB_PATH));
+  if (dbDir !== path.resolve(RUNTIME_DIR) && dbDir !== path.resolve(APP_DIR)) {
+    dirs.push(dbDir);
+  }
+  return dirs;
+}
+
+function getAllowedDownloadExtensionsSetting() {
+  return getSetting(db, 'allowed_download_extensions', DEFAULT_ALLOWED_DOWNLOAD_EXTENSIONS.join(','));
+}
+
+function isDiskPathAuthorized(targetPath) {
+  const norm = normalizeDiskPath(targetPath);
+  if (!norm || isBlockedSystemPath(norm)) return false;
+
+  const protectedDirs = getProtectedServerDirs();
+  if (isSensitiveServerFile(norm, protectedDirs)) return false;
+  if (activeDbPath && path.resolve(norm) === path.resolve(activeDbPath)) return false;
+
+  // Managed uploaded files inside FILES_UPLOAD_DIR are always strictly confined and authorized
+  const uploadsBase = path.resolve(FILES_UPLOAD_DIR);
+  const resolvedNorm = path.resolve(norm);
+  if (resolvedNorm.startsWith(uploadsBase + path.sep)) {
+    const realTarget = resolveRealPathSafe(resolvedNorm);
+    if (!realTarget) return false;
+    const realResolved = path.resolve(realTarget);
+    if (isSensitiveServerFile(realResolved, protectedDirs)) return false;
+    return realResolved.startsWith(uploadsBase + path.sep);
+  }
+
+  if (!isWithinAllowedEnvRoots(norm)) return false;
+
+  // Resolve symlinks/junctions so symlinks can NEVER escape into system or sensitive directories
+  const realTarget = resolveRealPathSafe(norm) || norm;
+  const checkTarget = normalizeDiskPath(realTarget);
+  if (!checkTarget || isBlockedSystemPath(checkTarget) || !isWithinAllowedEnvRoots(checkTarget)) return false;
+  if (isSensitiveServerFile(checkTarget, protectedDirs)) return false;
+
+  // Check if path sits inside any configured section scan path (both raw & realpath must stay inside root)
+  const allSections = db.prepare('SELECT scan_paths_json FROM sections').all();
+  for (const s of allSections) {
+    for (const p of parseScanPaths(s.scan_paths_json)) {
+      const realRoot = resolveRealPathSafe(p) || p;
+      if (isPathInsideRoot(norm, p) && isPathInsideRoot(checkTarget, realRoot)) return true;
+    }
+  }
+
+  // For explicit manual items, reject symlinks pointing to a different path outside scan roots
+  const targetKey = canonicalPathKey(norm);
+  const realTargetKey = canonicalPathKey(checkTarget);
+  if (targetKey !== realTargetKey) return false;
+
+  const manualItems = db.prepare("SELECT full_path FROM library_items WHERE full_path != ''").all();
+  return manualItems.some((m) => {
+    const manualKey = canonicalPathKey(m.full_path);
+    return manualKey === targetKey;
+  });
+}
+
+// ============================================================================
+// 4. First-Boot Seeding (Matches Preview Tree Structure with Real Disk Folders)
+// ============================================================================
+function bootstrapInitialData() {
+  // Seed admin from .env if provided and no admins exist yet
+  const adminCount = db.prepare('SELECT COUNT(*) AS cnt FROM admin_users').get();
+  if (!adminCount || adminCount.cnt === 0) {
+    const envUser = String(process.env.ADMIN_USERNAME || 'admin').trim() || 'admin';
+    const envPass = String(process.env.ADMIN_PASSWORD || '').trim();
+    if (envPass.length >= 4) {
+      const { salt, hash } = hashPassword(envPass);
+      db.prepare(`
+        INSERT INTO admin_users (username, display_name, role, password_salt, password_hash, is_active)
+        VALUES (?, 'المدير العام', 'admin', ?, ?, 1)
+      `).run(envUser, salt, hash);
+    }
+  }
+
+  // Seed starter sections matching the interactive preview if sections table is empty
+  const secCount = db.prepare('SELECT COUNT(*) AS cnt FROM sections').get();
+  if (secCount && secCount.cnt > 0) return;
+
+  const starterDirs = [
+    path.join(DEFAULT_LIBRARY_DIR, 'الواحة الإسلامية'),
+    path.join(DEFAULT_LIBRARY_DIR, 'المسيرة القرآنية'),
+    path.join(DEFAULT_LIBRARY_DIR, 'مسلسلات', 'مسلسلات عربية', 'رمضانية 2026'),
+    path.join(DEFAULT_LIBRARY_DIR, 'مسلسلات', 'مسلسلات تركية'),
+    path.join(DEFAULT_LIBRARY_DIR, 'مسلسلات', 'مسلسلات أجنبية'),
+    path.join(DEFAULT_LIBRARY_DIR, 'برامج وألعاب', 'تطبيقات أندرويد APK'),
+    path.join(DEFAULT_LIBRARY_DIR, 'برامج وألعاب', 'برامج كمبيوتر Windows'),
+    path.join(DEFAULT_LIBRARY_DIR, 'مقالات وتقارير')
+  ];
+  for (const d of starterDirs) fs.mkdirSync(d, { recursive: true });
+
+  const guideFile = path.join(DEFAULT_LIBRARY_DIR, 'مقالات وتقارير', 'دليل تشغيل مجلة الكامل.txt');
+  if (!fs.existsSync(guideFile)) {
+    fs.writeFileSync(
+      guideFile,
+      [
+        'مرحباً بكم في منصة مجلة الكامل المحلية!',
+        '',
+        'تتيح لك مجلة الكامل تصفح المجلدات الهرمية ومشاهدة الأفلام والمسلسلات وتحميل البرامج بسرعة الشبكة المحلية الكاملة.',
+        '',
+        'لإدارة الأقسام والمجلدات:',
+        '1. ادخل إلى لوحة الإدارة عبر /admin وسجّل الدخول.',
+        '2. افتح قسم «ترتيب الأقسام» (/admin/sections) لربط أقسامك بمسارات قرص Windows مثل H:\\افلام\\افلام عربي\\2025 عربي.',
+        '3. قسم «أفلام» مربوط تلقائياً بمسار قرص ADATA (H:\\افلام\\افلام عربي\\2025 عربي) مع تفعيل الفحص التلقائي والإضافة اليدوية معاً.',
+        '4. للمشاهدة السلسة على أندرويد، تتوفر أزرار الفتح المباشر في VLC و MX Player بجانب المشغل المدمج.'
+      ].join('\n'),
+      'utf8'
+    );
+  }
+
+  const insertSec = db.prepare(`
+    INSERT INTO sections (
+      parent_id, name, subtitle, section_type, gradient, icon,
+      scan_paths_json, auto_scan_enabled, content_mode, sort_order
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const runSeed = db.transaction(() => {
+    const moviesRootId = insertSec.run(
+      null, 'أفلام', 'مكتبة الأفلام', 'movies',
+      'from-sky-700 via-slate-900 to-slate-950', 'film',
+      JSON.stringify(MOVIES_ROOT_PATH ? [MOVIES_ROOT_PATH] : []), 1, 'both', 0
+    ).lastInsertRowid;
+
+    if (DEFAULT_MOVIES_SCAN_PATH && canonicalPathKey(DEFAULT_MOVIES_SCAN_PATH) !== canonicalPathKey(MOVIES_ROOT_PATH)) {
+      insertSec.run(
+        moviesRootId, 'أفلام عربي 2025', 'أفلام عربية', 'movies',
+        'from-cyan-700 via-slate-900 to-slate-950', 'film',
+        JSON.stringify([DEFAULT_MOVIES_SCAN_PATH]), 1, 'both', 0
+      );
+    }
+
+    insertSec.run(
+      null, 'الواحة الإسلامية', 'قسم رئيسي', 'audio',
+      'from-amber-700 via-indigo-950 to-slate-950', 'mosque',
+      JSON.stringify([path.join(DEFAULT_LIBRARY_DIR, 'الواحة الإسلامية')]), 1, 'both', 1
+    );
+    insertSec.run(
+      null, 'المسيرة القرآنية', 'قسم رئيسي', 'video',
+      'from-stone-700 via-red-950 to-slate-950', 'book',
+      JSON.stringify([path.join(DEFAULT_LIBRARY_DIR, 'المسيرة القرآنية')]), 1, 'both', 2
+    );
+
+    const seriesId = insertSec.run(
+      null, 'مسلسلات', 'قسم رئيسي', 'main',
+      'from-orange-700 via-amber-950 to-slate-950', 'tv',
+      '[]', 0, 'both', 3
+    ).lastInsertRowid;
+
+    insertSec.run(
+      seriesId, 'مسلسلات عربية', 'مسلسلات', 'series',
+      'from-orange-600 via-red-950 to-slate-950', 'moon',
+      JSON.stringify([path.join(DEFAULT_LIBRARY_DIR, 'مسلسلات', 'مسلسلات عربية')]), 1, 'both', 0
+    );
+    insertSec.run(
+      seriesId, 'مسلسلات تركية', 'مسلسلات', 'series',
+      'from-amber-600 via-red-900 to-slate-950', 'crown',
+      JSON.stringify([path.join(DEFAULT_LIBRARY_DIR, 'مسلسلات', 'مسلسلات تركية')]), 1, 'both', 1
+    );
+    insertSec.run(
+      seriesId, 'مسلسلات أجنبية', 'مسلسلات', 'series',
+      'from-yellow-700 via-slate-900 to-slate-950', 'globe',
+      JSON.stringify([path.join(DEFAULT_LIBRARY_DIR, 'مسلسلات', 'مسلسلات أجنبية')]), 1, 'both', 2
+    );
+
+    insertSec.run(
+      null, 'برامج وألعاب', 'قسم رئيسي', 'apps',
+      'from-emerald-700 via-cyan-950 to-slate-950', 'gamepad',
+      JSON.stringify([path.join(DEFAULT_LIBRARY_DIR, 'برامج وألعاب')]), 1, 'both', 4
+    );
+
+    insertSec.run(
+      null, 'مقالات وتقارير', 'قسم رئيسي', 'articles',
+      'from-purple-700 via-slate-900 to-slate-950', 'newspaper',
+      JSON.stringify([path.join(DEFAULT_LIBRARY_DIR, 'مقالات وتقارير')]), 1, 'both', 5
+    );
+
+    db.prepare(`
+      INSERT INTO news_items (title, body, level, is_active)
+      VALUES (?, ?, 'success', 1)
+    `).run(
+      'أهلاً بكم في الإصدار الجديد من مجلة الكامل',
+      'تم ربط قسم «أفلام» بمسار مكتبة الأفلام العربية 2025 مع الفحص التلقائي الهرمي للمجلدات والمشغل السريع.'
+    );
+  });
+
+  runSeed();
+  logActivity(db, 'system', 'تهيئة أولية للمكتبة', `تم إنشاء الأقسام الافتراضية وربط قسم «أفلام» بالمسار ${DEFAULT_MOVIES_SCAN_PATH}`);
+}
+
+/**
+ * Ensures the main «أفلام» section (H:\افلام) and its Arabic 2025 subsection
+ * (H:\افلام\افلام عربي\2025 عربي) exist and are linked to their real Windows drive paths
+ * without duplicating movies or adding any fake/mock entries.
+ */
+function ensurePrimaryMoviesSection() {
+  if (!MOVIES_ROOT_PATH && !DEFAULT_MOVIES_SCAN_PATH) return;
+  const rootPath = MOVIES_ROOT_PATH || DEFAULT_MOVIES_SCAN_PATH;
+  const rootKey = canonicalPathKey(rootPath);
+  const arabic2025Key = canonicalPathKey(DEFAULT_MOVIES_SCAN_PATH);
+
+  let moviesMain = db.prepare(`
+    SELECT * FROM sections
+    WHERE parent_id IS NULL AND (name = 'أفلام' OR name = 'افلام')
+    ORDER BY id ASC LIMIT 1
+  `).get();
+
+  if (!moviesMain) {
+    const ins = db.prepare(`
+      INSERT INTO sections (
+        parent_id, name, subtitle, section_type, gradient, icon,
+        scan_paths_json, auto_scan_enabled, content_mode, allow_downloads, is_hidden, sort_order
+      ) VALUES (NULL, 'أفلام', 'مكتبة الأفلام', 'movies', 'from-sky-700 via-slate-900 to-slate-950', 'film', ?, 1, 'both', 1, 0, 0)
+    `).run(JSON.stringify([rootPath]));
+    moviesMain = db.prepare('SELECT * FROM sections WHERE id = ?').get(ins.lastInsertRowid);
+    logActivity(db, 'system', 'ربط قسم أفلام تلقائياً', rootPath);
+  } else {
+    const currentPaths = parseScanPaths(moviesMain.scan_paths_json);
+    const hasRoot = currentPaths.some((p) => canonicalPathKey(p) === rootKey);
+    // If parent still directly points to the Arabic 2025 subpath, migrate it cleanly to MOVIES_ROOT_PATH
+    const filteredPaths = currentPaths.filter((p) => canonicalPathKey(p) !== arabic2025Key || rootKey === arabic2025Key);
+    if (!hasRoot || filteredPaths.length !== currentPaths.length) {
+      const updatedPaths = hasRoot ? filteredPaths : [rootPath, ...filteredPaths];
+      const nextContentMode = moviesMain.content_mode === 'manual' ? 'both' : (moviesMain.content_mode || 'both');
+      db.prepare(`
+        UPDATE sections SET
+          name = 'أفلام',
+          section_type = 'movies',
+          scan_paths_json = ?,
+          auto_scan_enabled = 1,
+          content_mode = ?,
+          is_hidden = 0,
+          updated_at = datetime('now')
+        WHERE id = ?
+      `).run(JSON.stringify(updatedPaths), nextContentMode, moviesMain.id);
+      logActivity(db, 'system', 'تحديث مسار قسم أفلام الرئيسي', rootPath);
+    }
+  }
+
+  // Ensure dedicated «أفلام عربي 2025» subsection under «أفلام» pointing to H:\افلام\افلام عربي\2025 عربي
+  if (DEFAULT_MOVIES_SCAN_PATH && arabic2025Key !== rootKey && moviesMain) {
+    const childMatch = db.prepare(`
+      SELECT * FROM sections
+      WHERE parent_id = ? AND (name = 'أفلام عربي 2025' OR name = 'افلام عربي 2025' OR scan_paths_json LIKE ?)
+      ORDER BY id ASC LIMIT 1
+    `).get(moviesMain.id, `%${DEFAULT_MOVIES_SCAN_PATH}%`);
+
+    if (!childMatch) {
+      db.prepare(`
+        INSERT INTO sections (
+          parent_id, name, subtitle, section_type, gradient, icon,
+          scan_paths_json, auto_scan_enabled, content_mode, allow_downloads, is_hidden, sort_order
+        ) VALUES (?, 'أفلام عربي 2025', 'أفلام عربية', 'movies', 'from-cyan-700 via-slate-900 to-slate-950', 'film', ?, 1, 'both', 1, 0, 0)
+      `).run(moviesMain.id, JSON.stringify([DEFAULT_MOVIES_SCAN_PATH]));
+      logActivity(db, 'system', 'ربط قسم أفلام عربي 2025 تلقائياً', DEFAULT_MOVIES_SCAN_PATH);
+    } else {
+      const childPaths = parseScanPaths(childMatch.scan_paths_json);
+      if (!childPaths.some((p) => canonicalPathKey(p) === arabic2025Key)) {
+        db.prepare(`
+          UPDATE sections SET
+            section_type = 'movies',
+            scan_paths_json = ?,
+            auto_scan_enabled = 1,
+            content_mode = CASE WHEN content_mode = 'manual' THEN 'both' ELSE content_mode END,
+            updated_at = datetime('now')
+          WHERE id = ?
+        `).run(JSON.stringify([DEFAULT_MOVIES_SCAN_PATH, ...childPaths]), childMatch.id);
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 5. Serialization, Counting & Breadcrumb Helpers
+// ============================================================================
+function getSectionPosterInfo(sec) {
+  if (sec.poster_path) {
+    const safe = path.basename(sec.poster_path);
+    if (fs.existsSync(path.join(POSTERS_DIR, safe))) {
+      return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}` };
+    }
+  }
+  const paths = parseScanPaths(sec.scan_paths_json);
+  for (const p of paths) {
+    const norm = normalizeDiskPath(p);
+    if (norm && fs.existsSync(norm)) {
+      try {
+        const entries = fs.readdirSync(norm, { withFileTypes: true });
+        const found = findFolderPosterFile(entries, norm);
+        if (found) return { hasPoster: true, posterUrl: `/api/section-poster/${sec.id}` };
+      } catch (_e) { /* ignore */ }
+    }
+  }
+  return { hasPoster: false, posterUrl: '' };
+}
+
+function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
+  if (item.custom_poster_path) {
+    const safe = path.basename(item.custom_poster_path);
+    if (fs.existsSync(path.join(POSTERS_DIR, safe))) {
+      return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}`, source: 'custom' };
+    }
+  }
+  if (item.item_type === 'image') {
+    if (item.full_path && fs.existsSync(item.full_path)) {
+      const cacheBust = `${item.disk_mtime_ms || item.file_size || 1}`;
+      return { hasPoster: true, posterUrl: `/api/image/${item.id}?variant=mobile&v=${encodeURIComponent(cacheBust)}`, source: 'image' };
+    }
+    if (item.external_url) {
+      return { hasPoster: true, posterUrl: item.external_url, source: 'external' };
+    }
+  }
+  const activeDiskPoster = item.selected_poster_path || item.disk_poster_path;
+  if (activeDiskPoster && fs.existsSync(activeDiskPoster)) {
+    const cacheBust = `${item.disk_mtime_ms || 1}_${path.basename(activeDiskPoster).length}`;
+    return { hasPoster: true, posterUrl: `/api/item-poster/${item.id}?v=${encodeURIComponent(cacheBust)}`, source: 'disk' };
+  }
+  if (item.item_type !== 'folder' && parentItem) {
+    const p = getItemPosterInfo(parentItem, null, null);
+    if (p.hasPoster) return { ...p, source: 'inherited' };
+  }
+  if (item.item_type !== 'folder' && sectionRow) {
+    const s = getSectionPosterInfo(sectionRow);
+    if (s.hasPoster) return { ...s, source: 'inherited' };
+  }
+  return { hasPoster: false, posterUrl: '', source: 'default' };
+}
+
+function getSectionSubCounts(sectionId) {
+  const childSections = db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id = ? AND is_hidden = 0').get(sectionId);
+  const directItems = db.prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE section_id = ? AND is_hidden = 0').get(sectionId);
+  const latestItem = db.prepare('SELECT MAX(latest_activity_ms) AS m FROM library_items WHERE section_id = ?').get(sectionId);
+  return {
+    subSectionsCount: Number(childSections?.cnt || 0),
+    itemsCount: Number(directItems?.cnt || 0),
+    latestActivityMs: Number(latestItem?.m || 0)
+  };
+}
+
+function getSectionTypeLabel(t) {
+  const map = {
+    main: 'رئيسي',
+    movies: 'أفلام',
+    series: 'مسلسلات',
+    apps: 'برامج وألعاب',
+    audio: 'صوتيات وإسلاميات',
+    articles: 'مقالات وتقارير',
+    video: 'مرئيات',
+    gallery: 'صور ومعارض',
+    links: 'روابط ومراجع',
+    files: 'ملفات ومستندات',
+    mixed: 'منوعات'
+  };
+  return map[t] || 'قسم';
+}
+
+function serializeSectionCard(sec, includeAdminFields = false, adminUser = null) {
+  const poster = getSectionPosterInfo(sec);
+  const counts = getSectionSubCounts(sec.id);
+  const scanPaths = parseScanPaths(sec.scan_paths_json);
+  const base = {
+    kind: 'section',
+    id: sec.id,
+    sectionId: sec.id,
+    parentId: sec.parent_id,
+    type: 'folder',
+    sectionType: sec.section_type,
+    sectionTypeLabel: getSectionTypeLabel(sec.section_type),
+    badgeLabel: 'قسم',
+    title: sec.name,
+    subtitle: sec.subtitle || (sec.parent_id ? getSectionTypeLabel(sec.section_type) : 'قسم رئيسي'),
+    posterUrl: poster.posterUrl,
+    hasPoster: poster.hasPoster,
+    gradient: sec.gradient || 'from-sky-700 via-slate-900 to-slate-950',
+    icon: sec.icon || 'folder',
+    views: Number(sec.views || 0),
+    childCount: counts.subSectionsCount + counts.itemsCount,
+    subSectionsCount: counts.subSectionsCount,
+    itemsCount: counts.itemsCount,
+    isNew: isTimestampNew(counts.latestActivityMs, sec.created_at),
+    latestActivityMs: Math.max(counts.latestActivityMs, parseIsoMs(sec.created_at)),
+    allowDownloads: Boolean(sec.allow_downloads),
+    isHidden: Boolean(sec.is_hidden),
+    sortOrder: Number(sec.sort_order || 0)
+  };
+
+  if (includeAdminFields) {
+    return {
+      ...base,
+      scanPaths,
+      autoScanEnabled: Boolean(sec.auto_scan_enabled),
+      contentMode: sec.content_mode || 'both',
+      viewSpeedKbps: Number(sec.view_speed_kbps || 0),
+      downloadSpeedKbps: Number(sec.download_speed_kbps || 0),
+      allowedPublishers: parseSectionAcl(sec.allowed_publishers_json),
+      allowedEditors: parseSectionAcl(sec.allowed_editors_json),
+      canPublish: adminUser ? canUserPublishInSection(adminUser, sec) : true,
+      canEdit: adminUser ? canUserEditInSection(adminUser, sec) : true,
+      lastSyncAt: sec.last_sync_at || null
+    };
+  }
+  return base;
+}
+
+function getItemBadgeLabel(itemType) {
+  switch (itemType) {
+    case 'folder': return 'مجلد';
+    case 'movie': return 'فيلم';
+    case 'video': return 'فيديو';
+    case 'audio': return 'صوت';
+    case 'image': return 'صورة';
+    case 'article': return 'مقالة';
+    case 'link': return 'رابط';
+    case 'file': return 'ملف';
+    default: return 'ملف';
+  }
+}
+
+const BROWSER_NATIVE_VIDEO_EXTS = new Set(['.mp4', '.webm', '.m4v', '.ogg', '.ogv', '.mov']);
+
+function inferVideoQualityLabel(fileName, ext, sizeFormatted) {
+  const name = String(fileName || '');
+  const parts = [];
+  if (/(?:2160p|4k|uhd)/i.test(name)) parts.push('4K (2160p)');
+  else if (/(?:1440p|2k)/i.test(name)) parts.push('2K (1440p)');
+  else if (/(?:1080p|fhd|full[\s._-]?hd)/i.test(name)) parts.push('1080p HD');
+  else if (/720p/i.test(name)) parts.push('720p HD');
+  else if (/480p/i.test(name)) parts.push('480p SD');
+  else if (/360p/i.test(name)) parts.push('360p');
+  else if (/240p/i.test(name)) parts.push('240p');
+
+  if (/bluray|bdrip|brrip/i.test(name)) parts.push('BluRay');
+  else if (/web[\s._-]?(?:dl|rip)/i.test(name)) parts.push('WEB-DL');
+  else if (/hdtv/i.test(name)) parts.push('HDTV');
+  else if (/hdr/i.test(name)) parts.push('HDR');
+
+  const cleanExt = String(ext || '').replace(/^\./, '').toUpperCase();
+  if (parts.length > 0) {
+    return `${parts.join(' • ')}${cleanExt ? ` (${cleanExt})` : ''}`;
+  }
+  return `${cleanExt || 'VIDEO'}${sizeFormatted ? ` • ${sizeFormatted}` : ''}`;
+}
+
+const SUBTITLE_EXTS_SET = new Set(['.srt', '.vtt', '.ass', '.ssa', '.sub']);
+
+function discoverSiblingSubtitlesForVideo(item) {
+  if (!item || item.item_type !== 'video' || !item.full_path) return [];
+  const norm = normalizeDiskPath(item.full_path);
+  if (!norm || !isDiskPathAuthorized(norm) || !fs.existsSync(norm)) return [];
+  try {
+    const dir = path.dirname(norm);
+    if (!isDiskPathAuthorized(dir)) return [];
+    const videoBase = path.basename(norm, path.extname(norm)).toLowerCase();
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const allSubs = [];
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      const ext = path.extname(ent.name).toLowerCase();
+      if (!SUBTITLE_EXTS_SET.has(ext)) continue;
+      const full = path.join(dir, ent.name);
+      if (!isDiskPathAuthorized(full)) continue;
+      const base = path.basename(ent.name, ext).toLowerCase();
+      const matchesBase = base === videoBase || base.startsWith(`${videoBase}.`) || base.startsWith(`${videoBase}_`);
+      allSubs.push({
+        name: ent.name,
+        displayName: cleanDisplayTitle(ent.name),
+        path: full,
+        ext,
+        matchesBase
+      });
+    }
+    const matched = allSubs.filter((s) => s.matchesBase);
+    const chosen = matched.length > 0 ? matched : allSubs;
+    return chosen.sort((a, b) => naturalCompare(a.name, b.name));
+  } catch (_e) {
+    return [];
+  }
+}
+
+function serializeMovieAssets(item, allowDownloads) {
+  if (item.item_type === 'video') {
+    const siblingSubs = discoverSiblingSubtitlesForVideo(item);
+    const ext = (item.extension || path.extname(item.full_path || '')).toLowerCase();
+    const sizeFormatted = formatFileSize(item.file_size);
+    const fileName = item.full_path ? path.basename(item.full_path) : item.title;
+    return {
+      videos: item.full_path
+        ? [{
+            index: 0,
+            name: fileName,
+            displayName: item.title,
+            path: item.full_path,
+            ext,
+            size: Number(item.file_size || 0),
+            sizeFormatted,
+            qualityLabel: inferVideoQualityLabel(fileName, ext, sizeFormatted),
+            browserFriendly: BROWSER_NATIVE_VIDEO_EXTS.has(ext),
+            mimeType: item.mime_type || getMimeType(item.full_path),
+            isSelected: true,
+            selected: true,
+            streamUrl: `/stream/item/${item.id}`,
+            downloadUrl: allowDownloads ? `/download/item/${item.id}` : null
+          }]
+        : [],
+      subtitles: siblingSubs.map((s, idx) => ({
+        index: idx,
+        name: s.name,
+        displayName: s.displayName || s.name,
+        path: s.path,
+        ext: s.ext,
+        sizeFormatted: '',
+        isSelected: idx === 0,
+        selected: idx === 0,
+        vttUrl: `/api/movie/${item.id}/subtitle/${idx}`,
+        rawUrl: `/api/movie/${item.id}/subtitle/${idx}?raw=1`
+      })),
+      images: [],
+      selectedVideoIndex: 0,
+      selectedSubtitleIndex: siblingSubs.length > 0 ? 0 : -1,
+      selectedPosterIndex: -1,
+      hasMultipleVideos: false,
+      hasSubtitles: siblingSubs.length > 0,
+      hasMultipleSubtitles: siblingSubs.length > 1,
+      hasMultipleImages: false
+    };
+  }
+  if (item.item_type !== 'movie') return null;
+  const parsed = parseMovieAssetsJson(item.media_assets_json);
+  const selVideoKey = canonicalPathKey(item.selected_video_path || '');
+  const selSubKey = canonicalPathKey(item.selected_subtitle_path || '');
+  const selPosterKey = canonicalPathKey(item.selected_poster_path || item.disk_poster_path || '');
+
+  let selectedVideoIndex = parsed.videos.findIndex((v) => canonicalPathKey(v.path) === selVideoKey);
+  if (selectedVideoIndex < 0 && parsed.videos.length > 0) selectedVideoIndex = 0;
+
+  let selectedSubtitleIndex = selSubKey
+    ? parsed.subtitles.findIndex((s) => canonicalPathKey(s.path) === selSubKey)
+    : -1;
+
+  let selectedPosterIndex = selPosterKey
+    ? parsed.images.findIndex((img) => canonicalPathKey(img.path) === selPosterKey)
+    : -1;
+  if (selectedPosterIndex < 0 && parsed.images.length > 0) selectedPosterIndex = 0;
+
+  return {
+    videos: parsed.videos.map((v, idx) => {
+      const ext = (v.ext || path.extname(v.name || '')).toLowerCase();
+      const sizeFormatted = v.sizeFormatted || formatFileSize(v.size);
+      return {
+        index: idx,
+        name: v.name,
+        displayName: v.displayName || v.name,
+        path: v.path,
+        ext,
+        size: Number(v.size || 0),
+        sizeFormatted,
+        qualityLabel: inferVideoQualityLabel(v.name, ext, sizeFormatted),
+        browserFriendly: BROWSER_NATIVE_VIDEO_EXTS.has(ext),
+        mimeType: v.mimeType || getMimeType(v.path),
+        isSelected: idx === selectedVideoIndex,
+        selected: idx === selectedVideoIndex,
+        streamUrl: `/api/movie/${item.id}/video/${idx}`,
+        downloadUrl: allowDownloads ? `/api/movie/${item.id}/video/${idx}?download=1` : null
+      };
+    }),
+    subtitles: parsed.subtitles.map((s, idx) => ({
+      index: idx,
+      name: s.name,
+      displayName: s.displayName || s.name,
+      path: s.path,
+      ext: s.ext || path.extname(s.name || '').toLowerCase(),
+      sizeFormatted: s.sizeFormatted || formatFileSize(s.size),
+      isSelected: idx === selectedSubtitleIndex,
+      selected: idx === selectedSubtitleIndex,
+      vttUrl: `/api/movie/${item.id}/subtitle/${idx}`,
+      rawUrl: `/api/movie/${item.id}/subtitle/${idx}?raw=1`
+    })),
+    images: parsed.images.map((img, idx) => ({
+      index: idx,
+      name: img.name,
+      displayName: img.displayName || img.name,
+      path: img.path,
+      ext: img.ext || path.extname(img.name || '').toLowerCase(),
+      sizeFormatted: img.sizeFormatted || formatFileSize(img.size),
+      isSelected: idx === selectedPosterIndex,
+      selected: idx === selectedPosterIndex,
+      imageUrl: `/api/movie/${item.id}/image/${idx}`,
+      url: `/api/movie/${item.id}/image/${idx}`
+    })),
+    selectedVideoIndex,
+    selectedSubtitleIndex,
+    selectedPosterIndex,
+    hasMultipleVideos: parsed.videos.length > 1,
+    hasSubtitles: parsed.subtitles.length > 0,
+    hasMultipleSubtitles: parsed.subtitles.length > 1,
+    hasMultipleImages: parsed.images.length > 1
+  };
+}
+
+function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {}) {
+  const poster = getItemPosterInfo(item, parentItem, sectionRow);
+  const displayTitle = String(item.custom_title || '').trim() || item.title;
+  const globalAllowDl = getSetting(db, 'global_allow_downloads', '1') !== '0';
+  const secAllowDl = sectionRow ? Boolean(sectionRow.allow_downloads) : true;
+  const allowDownloads = globalAllowDl && secAllowDl;
+  const hasDiskFile = Boolean(item.full_path && item.item_type !== 'folder');
+  const hasExternalUrl = Boolean(item.external_url);
+  const movieAssets = serializeMovieAssets(item, allowDownloads);
+  const isPlayable = item.item_type === 'movie' || item.item_type === 'video' || item.item_type === 'audio';
+  const releaseYear = item.release_year !== undefined && item.release_year !== null && Number.isFinite(Number(item.release_year))
+    ? Number(item.release_year)
+    : extractReleaseYear(displayTitle, item.title, item.raw_name, item.relative_path);
+  const category = String(item.category || '').trim() || extractItemCategory({
+    title: displayTitle,
+    subtitle: item.subtitle || '',
+    description: item.description || '',
+    relativePath: item.relative_path || '',
+    sectionName: sectionRow ? sectionRow.name : '',
+    sectionType: sectionRow ? sectionRow.section_type : '',
+    itemType: item.item_type || ''
+  });
+  const isFavorite = typeof extra?.isFavorite === 'boolean'
+    ? extra.isFavorite
+    : (extra?.favoriteIds instanceof Set ? extra.favoriteIds.has(Number(item.id)) : false);
+
+  const allowedExtSetting = getAllowedDownloadExtensionsSetting();
+  let effectiveFilePath = item.full_path || '';
+  let effectiveFileSize = Number(item.file_size || 0);
+  if (item.item_type === 'movie' && movieAssets && movieAssets.videos.length > 0) {
+    const activeVid = movieAssets.videos[movieAssets.selectedVideoIndex] || movieAssets.videos[0];
+    if (activeVid) {
+      if (!effectiveFileSize && activeVid.size) effectiveFileSize = Number(activeVid.size || 0);
+      if (!effectiveFilePath && item.selected_video_path) effectiveFilePath = item.selected_video_path;
+    }
+  }
+  const extCheckTarget = effectiveFilePath || (item.extension ? `file${item.extension}` : '');
+  const dlPerm = hasDiskFile && extCheckTarget
+    ? evaluateDownloadPermission(extCheckTarget, allowedExtSetting)
+    : { allowed: allowDownloads, ext: item.extension || '', reason: '' };
+  const downloadAllowed = Boolean(allowDownloads && (hasExternalUrl || (hasDiskFile && dlPerm.allowed)));
+  const downloadBlockedReason = !allowDownloads
+    ? 'التنزيلات معطلة لهذا القسم حالياً.'
+    : (hasDiskFile && !dlPerm.allowed ? dlPerm.reason : '');
+  const previewInfo = getFilePreviewInfo(effectiveFilePath || item.extension || '', item.item_type);
+  const imageBust = encodeURIComponent(`${item.disk_mtime_ms || effectiveFileSize || 1}`);
+
+  return {
+    kind: 'item',
+    id: item.id,
+    itemId: item.id,
+    sectionId: item.section_id,
+    parentItemId: item.parent_item_id,
+    sourceType: item.source_type,
+    type: item.item_type,
+    badgeLabel: getItemBadgeLabel(item.item_type),
+    title: displayTitle,
+    customTitle: item.custom_title || '',
+    rawTitle: item.title,
+    subtitle:
+      item.item_type === 'folder' && Number(item.child_count || 0) > 0
+        ? `${sectionRow ? sectionRow.name : 'مجلد'} • ${item.child_count} عنصر`
+        : (item.subtitle || (sectionRow ? sectionRow.name : '')),
+    description: item.description || '',
+    category,
+    releaseYear,
+    isFavorite,
+    resumeProgress: extra?.resumeProgress || null,
+    watchedAt: extra?.watchedAt || null,
+    hasArticleBody: Boolean(item.article_body),
+    posterUrl: poster.posterUrl,
+    hasPoster: poster.hasPoster,
+    posterSource: poster.source,
+    gradient: item.gradient || (sectionRow ? sectionRow.gradient : 'from-slate-700 via-slate-900 to-slate-950'),
+    icon: item.icon || (item.item_type === 'folder' ? 'folder' : (item.item_type === 'movie' ? 'film' : item.item_type)),
+    views: Number(item.views || 0),
+    childCount: Number(item.child_count || 0),
+    fileSize: effectiveFileSize,
+    fileSizeFormatted: formatFileSize(effectiveFileSize),
+    extension: item.extension || previewInfo.ext || '',
+    winPath: item.full_path || item.external_url || '',
+    externalUrl: item.external_url || '',
+    selectedVideoPath: item.selected_video_path || '',
+    selectedSubtitlePath: item.selected_subtitle_path || '',
+    selectedPosterPath: item.selected_poster_path || item.disk_poster_path || '',
+    movieAssets,
+    isNew: isTimestampNew(item.latest_activity_ms || item.disk_mtime_ms, item.first_seen_at),
+    isFeatured: Boolean(item.is_featured),
+    featuredOrder: Number(item.featured_order || 0),
+    isExclusive: Boolean(item.is_exclusive),
+    isHidden: Boolean(item.is_hidden),
+    createdByUserId: item.created_by_user_id ? Number(item.created_by_user_id) : null,
+    sectionName: sectionRow ? sectionRow.name : '',
+    allowDownloads,
+    downloadAllowed,
+    downloadBlockedReason,
+    supportsResume: hasDiskFile,
+    previewType: previewInfo.previewType,
+    previewUrl: hasDiskFile ? `/api/file/${item.id}/preview` : null,
+    fileInfoUrl: hasDiskFile ? `/api/file/${item.id}/info` : null,
+    mobileImageUrl: item.item_type === 'image' && hasDiskFile ? `/api/image/${item.id}?variant=mobile&v=${imageBust}` : null,
+    fullImageUrl: item.item_type === 'image' && hasDiskFile ? `/api/image/${item.id}?variant=full&v=${imageBust}` : null,
+    latestActivityMs: Number(item.latest_activity_ms || item.disk_mtime_ms || parseIsoMs(item.first_seen_at)),
+    streamUrl: isPlayable
+      ? (hasExternalUrl ? item.external_url : `/stream/item/${item.id}`)
+      : null,
+    mediaUrl:
+      item.item_type === 'image' || item.item_type === 'download' || item.item_type === 'file'
+        ? (hasDiskFile ? `/media/item/${item.id}` : (hasExternalUrl ? item.external_url : null))
+        : null,
+    downloadUrl:
+      item.item_type !== 'folder' && downloadAllowed
+        ? (hasExternalUrl ? item.external_url : (hasDiskFile ? `/download/item/${item.id}` : null))
+        : null,
+    articleUrl: item.item_type === 'article' ? `/api/library/article/${item.id}` : null
+  };
+}
+
+function buildSectionBreadcrumbs(sectionId) {
+  const crumbs = [{ kind: 'root', id: null, title: 'المكتبة' }];
+  if (!sectionId) return crumbs;
+  const chain = [];
+  let cursor = db.prepare('SELECT * FROM sections WHERE id = ?').get(sectionId);
+  let guard = 0;
+  while (cursor && guard < 20) {
+    chain.push(cursor);
+    cursor = cursor.parent_id ? db.prepare('SELECT * FROM sections WHERE id = ?').get(cursor.parent_id) : null;
+    guard++;
+  }
+  chain.reverse();
+  for (const s of chain) {
+    crumbs.push({ kind: 'section', id: s.id, title: s.name });
+  }
+  return crumbs;
+}
+
+function buildItemBreadcrumbs(itemRow) {
+  const crumbs = buildSectionBreadcrumbs(itemRow.section_id);
+  const chain = [];
+  let cursor = itemRow;
+  let guard = 0;
+  while (cursor && guard < 25) {
+    chain.push(cursor);
+    cursor = cursor.parent_item_id ? db.prepare('SELECT * FROM library_items WHERE id = ?').get(cursor.parent_item_id) : null;
+    guard++;
+  }
+  chain.reverse();
+  for (const it of chain) {
+    crumbs.push({
+      kind: 'item',
+      id: it.id,
+      sectionId: it.section_id,
+      title: String(it.custom_title || '').trim() || it.title
+    });
+  }
+  return crumbs;
+}
+
+function sortCards(cards, sortMode) {
+  const list = [...cards];
+  if (sortMode === 'relevance') {
+    list.sort((a, b) => {
+      const sDiff = Number(b._score || 0) - Number(a._score || 0);
+      if (sDiff !== 0) return sDiff;
+      const vDiff = Number(b.views || 0) - Number(a.views || 0);
+      if (vDiff !== 0) return vDiff;
+      return Number(b.latestActivityMs || 0) - Number(a.latestActivityMs || 0);
+    });
+    return list;
+  }
+  if (sortMode === 'name' || sortMode === 'title') {
+    list.sort((a, b) => naturalCompare(a.title, b.title) || (a.id - b.id));
+    return list;
+  }
+  if (sortMode === 'name_desc') {
+    list.sort((a, b) => naturalCompare(b.title, a.title) || (b.id - a.id));
+    return list;
+  }
+  if (sortMode === 'date' || sortMode === 'newest') {
+    list.sort((a, b) => {
+      const tDiff = Number(b.latestActivityMs || 0) - Number(a.latestActivityMs || 0);
+      if (tDiff !== 0) return tDiff;
+      const yDiff = Number(b.releaseYear || 0) - Number(a.releaseYear || 0);
+      if (yDiff !== 0) return yDiff;
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+    return list;
+  }
+  if (sortMode === 'oldest') {
+    list.sort((a, b) => {
+      const tDiff = Number(a.latestActivityMs || 0) - Number(b.latestActivityMs || 0);
+      if (tDiff !== 0) return tDiff;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
+    return list;
+  }
+  if (sortMode === 'year') {
+    list.sort((a, b) => {
+      const yDiff = Number(b.releaseYear || 0) - Number(a.releaseYear || 0);
+      if (yDiff !== 0) return yDiff;
+      return Number(b.latestActivityMs || 0) - Number(a.latestActivityMs || 0);
+    });
+    return list;
+  }
+  if (sortMode === 'views' || sortMode === 'popular') {
+    list.sort((a, b) => {
+      const vDiff = Number(b.views || 0) - Number(a.views || 0);
+      if (vDiff !== 0) return vDiff;
+      return Number(b.latestActivityMs || 0) - Number(a.latestActivityMs || 0);
+    });
+    return list;
+  }
+  // Default: sections in configured sortOrder first, then folders naturally, then files naturally
+  list.sort((a, b) => {
+    const rank = (x) => (x.kind === 'section' ? 0 : x.type === 'folder' ? 1 : 2);
+    const rDiff = rank(a) - rank(b);
+    if (rDiff !== 0) return rDiff;
+    if (a.kind === 'section' && b.kind === 'section') {
+      return Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || a.id - b.id;
+    }
+    return naturalCompare(a.title, b.title);
+  });
+  return list;
+}
+
+// ============================================================================
+// 5B. Phase 9: Fast Arabic Search Engine, Facets, Favorites, Recent & Most Viewed
+// ============================================================================
+const searchQueryCache = new Map();
+const SEARCH_CACHE_MAX = 160;
+const SEARCH_CACHE_TTL_MS = 15000;
+let searchCacheVersion = 1;
+
+function invalidateSearchCache() {
+  searchCacheVersion += 1;
+  if (searchQueryCache.size > 0) searchQueryCache.clear();
+}
+
+function getSearchCacheEntry(key) {
+  const entry = searchQueryCache.get(key);
+  if (!entry) return null;
+  if (entry.version !== searchCacheVersion || Date.now() - entry.ts > SEARCH_CACHE_TTL_MS) {
+    searchQueryCache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setSearchCacheEntry(key, value) {
+  if (searchQueryCache.size >= SEARCH_CACHE_MAX) {
+    const firstKey = searchQueryCache.keys().next().value;
+    if (firstKey !== undefined) searchQueryCache.delete(firstKey);
+  }
+  searchQueryCache.set(key, { version: searchCacheVersion, ts: Date.now(), value });
+}
+
+function getAllowedSectionScope(authUser, requestedSectionId = null) {
+  const allVisible = db.prepare('SELECT * FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC').all();
+  const visibleMap = new Map();
+  for (const s of allVisible) {
+    if (!isSectionEffectivelyHidden(s) && isSectionAllowedForUser(authUser, s)) {
+      visibleMap.set(Number(s.id), s);
+    }
+  }
+  if (requestedSectionId !== null && requestedSectionId !== undefined && requestedSectionId !== '') {
+    const scopeId = Number.parseInt(requestedSectionId, 10);
+    if (!Number.isInteger(scopeId) || scopeId <= 0) {
+      return { errorStatus: 400, errorCode: 'INVALID_SECTION', errorMessage: 'معرّف القسم غير صالح.' };
+    }
+    const rawSec = db.prepare('SELECT * FROM sections WHERE id = ?').get(scopeId);
+    if (!rawSec || isSectionEffectivelyHidden(rawSec)) {
+      return { errorStatus: 404, errorCode: 'SECTION_NOT_FOUND', errorMessage: 'القسم غير موجود أو مخفي.' };
+    }
+    if (!isSectionAllowedForUser(authUser, rawSec)) {
+      return { errorStatus: 403, errorCode: 'FORBIDDEN_SECTION', errorMessage: 'ليست لديك صلاحية الوصول إلى هذا القسم.' };
+    }
+    const subtreeIds = collectVisibleSectionSubtreeIds(scopeId)
+      .filter((sid) => visibleMap.has(Number(sid)));
+    return {
+      scopeSection: rawSec,
+      allowedIds: subtreeIds,
+      sectionMap: visibleMap
+    };
+  }
+  return {
+    scopeSection: null,
+    allowedIds: Array.from(visibleMap.keys()),
+    sectionMap: visibleMap
+  };
+}
+
+function getSearchFacets(authUser, requestedSectionId = null) {
+  const scope = getAllowedSectionScope(authUser, requestedSectionId);
+  if (scope.errorStatus) return scope;
+  const { allowedIds, sectionMap } = scope;
+  const sections = allowedIds
+    .map((sid) => sectionMap.get(sid))
+    .filter(Boolean)
+    .map((s) => ({ id: s.id, name: s.name, parentId: s.parent_id || null, sectionType: s.section_type || 'general' }));
+
+  if (allowedIds.length === 0) {
+    return { sections: [], categories: [], years: [], itemTypes: [] };
+  }
+
+  const ph = allowedIds.map(() => '?').join(', ');
+  const catRows = db.prepare(`
+    SELECT category, COUNT(*) AS cnt
+    FROM library_items
+    WHERE is_hidden = 0 AND item_type != 'folder' AND section_id IN (${ph}) AND category != ''
+    GROUP BY category
+    ORDER BY cnt DESC, category ASC
+    LIMIT 60
+  `).all(...allowedIds);
+
+  const yearRows = db.prepare(`
+    SELECT release_year AS year, COUNT(*) AS cnt
+    FROM library_items
+    WHERE is_hidden = 0 AND item_type != 'folder' AND section_id IN (${ph}) AND release_year IS NOT NULL
+    GROUP BY release_year
+    ORDER BY release_year DESC
+    LIMIT 50
+  `).all(...allowedIds);
+
+  return {
+    sections,
+    categories: catRows.map((r) => ({ name: r.category, count: Number(r.cnt || 0) })),
+    years: yearRows.map((r) => ({ year: Number(r.year), count: Number(r.cnt || 0) }))
+  };
+}
+
+function executeLibrarySearch({
+  authUser = null,
+  ownerKey = '',
+  q = '',
+  sectionId = null,
+  category = '',
+  year = null,
+  itemType = '',
+  sort = 'relevance',
+  page = 1,
+  limit = 60,
+  includeSections = true,
+  favoriteIds = null
+} = {}) {
+  const startedAt = Date.now();
+  const scope = getAllowedSectionScope(authUser, sectionId);
+  if (scope.errorStatus) return scope;
+
+  const { scopeSection, allowedIds, sectionMap } = scope;
+  const rawQuery = String(q || '').trim().slice(0, 140);
+  const normQuery = normalizeArabicSearchText(rawQuery);
+  const queryTokens = tokenizeNormalizedText(normQuery);
+  const rawCategory = String(category || '').trim().slice(0, 60);
+  const normCategory = normalizeArabicSearchText(rawCategory);
+  const parsedYear = year !== null && year !== undefined && String(year).trim() !== ''
+    ? Number.parseInt(year, 10)
+    : null;
+  const safeYear = Number.isInteger(parsedYear) && parsedYear >= 1920 && parsedYear <= 2040 ? parsedYear : null;
+  const safeType = ['movie', 'video', 'audio', 'article', 'download', 'image', 'link', 'folder'].includes(String(itemType || '').toLowerCase())
+    ? String(itemType).toLowerCase()
+    : '';
+  const validSorts = ['relevance', 'default', 'name', 'title', 'name_desc', 'date', 'newest', 'oldest', 'views', 'popular', 'year'];
+  const effectiveSort = validSorts.includes(sort)
+    ? (sort === 'default' && normQuery ? 'relevance' : sort)
+    : (normQuery ? 'relevance' : 'date');
+  const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 60));
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+
+  const favSet = favoriteIds instanceof Set
+    ? favoriteIds
+    : (ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set());
+
+  const userScopeSig = authUser
+    ? `u${authUser.id}:${(authUser.allowedSectionIds || []).join(',')}`
+    : 'guest';
+  const cacheKey = [
+    userScopeSig, rawQuery, sectionId || '', normCategory, safeYear || '', safeType,
+    effectiveSort, safePage, safeLimit, includeSections ? '1' : '0'
+  ].join('|');
+
+  const cached = getSearchCacheEntry(cacheKey);
+  if (cached) {
+    // Re-apply live per-user favorite flags on cached rows so toggle is always instantaneous
+    const hydrated = cached.items.map((card) => (
+      card.kind === 'item'
+        ? { ...card, isFavorite: favSet.has(Number(card.id)) }
+        : card
+    ));
+    return {
+      ...cached,
+      items: hydrated,
+      elapsedMs: Date.now() - startedAt,
+      fromCache: true
+    };
+  }
+
+  if (allowedIds.length === 0) {
+    const emptyRes = {
+      mode: 'search',
+      searchScope: scopeSection ? 'section' : 'global',
+      section: scopeSection ? serializeSectionCard(scopeSection, false) : null,
+      query: rawQuery,
+      normalizedQuery: normQuery,
+      filters: { sectionId: scopeSection ? scopeSection.id : null, category: rawCategory, year: safeYear, type: safeType },
+      sort: effectiveSort,
+      elapsedMs: Date.now() - startedAt,
+      pagination: { page: safePage, limit: safeLimit, total: 0, totalPages: 1, hasMore: false },
+      counts: { total: 0, items: 0, sections: 0, folders: 0 },
+      items: []
+    };
+    return emptyRes;
+  }
+
+  const secPlaceholders = allowedIds.map(() => '?').join(', ');
+  const matchedSectionCards = [];
+
+  if (includeSections && normQuery && !rawCategory && !safeYear && !safeType) {
+    for (const sid of allowedIds) {
+      if (scopeSection && Number(sid) === Number(scopeSection.id)) continue;
+      const s = sectionMap.get(sid);
+      if (!s) continue;
+      const secNorm = normalizeArabicSearchText(`${s.name} ${s.subtitle || ''}`);
+      if (secNorm.includes(normQuery) || (queryTokens.length > 0 && queryTokens.every((t) => secNorm.includes(t)))) {
+        const card = serializeSectionCard(s, false);
+        card._score = secNorm.startsWith(normQuery) ? 120 : 85;
+        matchedSectionCards.push(card);
+      }
+    }
+  }
+
+  // Fast candidate lookup using search_tokens B-tree prefix range scan + partial substring fallback
+  let candidateIds = null;
+  const tokenScoreMap = new Map();
+
+  if (queryTokens.length > 0) {
+    const prefixStmt = db.prepare(`
+      SELECT item_id, MAX(weight) AS max_w
+      FROM search_tokens
+      WHERE token >= ? AND token < ? AND section_id IN (${secPlaceholders})
+      GROUP BY item_id
+      LIMIT 2000
+    `);
+
+    const arQueryPrefixes = ['وال', 'بال', 'كال', 'فال', 'لل', 'ال'];
+    let allTokensMatchedPrefix = true;
+    for (const tok of queryTokens) {
+      const lookupTerms = [tok];
+      for (const pfx of arQueryPrefixes) {
+        if (tok.startsWith(pfx) && tok.length >= pfx.length + 2) {
+          lookupTerms.push(tok.slice(pfx.length));
+          break;
+        }
+      }
+      const idSet = new Set();
+      for (let ti = 0; ti < lookupTerms.length; ti += 1) {
+        const term = lookupTerms[ti];
+        const upper = `${term}\uffff`;
+        const rows = prefixStmt.all(term, upper, ...allowedIds);
+        const boost = ti === 0 ? 12 : 9;
+        for (const r of rows) {
+          const iid = Number(r.item_id);
+          idSet.add(iid);
+          tokenScoreMap.set(iid, (tokenScoreMap.get(iid) || 0) + Number(r.max_w || 1) * boost);
+        }
+      }
+      if (idSet.size === 0) {
+        allTokensMatchedPrefix = false;
+        break;
+      }
+      if (candidateIds === null) {
+        candidateIds = idSet;
+      } else {
+        const nextSet = new Set();
+        for (const id of candidateIds) {
+          if (idSet.has(id)) nextSet.add(id);
+        }
+        candidateIds = nextSet;
+        if (candidateIds.size === 0) {
+          allTokensMatchedPrefix = false;
+          break;
+        }
+      }
+    }
+
+    if (!allTokensMatchedPrefix) {
+      candidateIds = null;
+    }
+  }
+
+  // Build parameterized SQL WHERE clauses for structured filters + fallback partial substring search
+  const whereClauses = ['i.is_hidden = 0', `i.section_id IN (${secPlaceholders})`];
+  const sqlParams = [...allowedIds];
+
+  if (safeYear !== null) {
+    whereClauses.push('i.release_year = ?');
+    sqlParams.push(safeYear);
+  }
+  if (safeType) {
+    if (safeType === 'movie') {
+      whereClauses.push("i.item_type IN ('movie', 'video')");
+    } else {
+      whereClauses.push('i.item_type = ?');
+      sqlParams.push(safeType);
+    }
+  } else {
+    // Exclude structural container folders unless explicitly filtering by type=folder
+    whereClauses.push("i.item_type != 'folder'");
+  }
+
+  let rows = [];
+  if (candidateIds !== null && candidateIds.size > 0) {
+    const idList = Array.from(candidateIds);
+    // Batch if large (> 900 SQLite bind variables)
+    const CHUNK = 500;
+    for (let offset = 0; offset < idList.length; offset += CHUNK) {
+      const slice = idList.slice(offset, offset + CHUNK);
+      const idPh = slice.map(() => '?').join(', ');
+      const chunkRows = db.prepare(`
+        SELECT i.* FROM library_items i
+        WHERE ${whereClauses.join(' AND ')} AND i.id IN (${idPh})
+      `).all(...sqlParams, ...slice);
+      rows.push(...chunkRows);
+    }
+  } else if (normQuery) {
+    // Partial/infix Arabic substring search over precomputed normalized search_text_norm column
+    const likeTerms = queryTokens.length > 0 ? queryTokens : [normQuery];
+    const likeClauses = likeTerms.map(() => 'i.search_text_norm LIKE ?');
+    const likeParams = likeTerms.map((t) => `%${t}%`);
+    rows = db.prepare(`
+      SELECT i.* FROM library_items i
+      WHERE ${whereClauses.join(' AND ')} AND (${likeClauses.join(' AND ')})
+      ORDER BY i.views DESC, i.latest_activity_ms DESC
+      LIMIT 600
+    `).all(...sqlParams, ...likeParams);
+  } else {
+    // Pure filter browse (by category, year, section, type) using SQLite indexes directly
+    let orderSql = 'i.latest_activity_ms DESC, i.id DESC';
+    if (effectiveSort === 'views' || effectiveSort === 'popular') orderSql = 'i.views DESC, i.latest_activity_ms DESC';
+    else if (effectiveSort === 'name' || effectiveSort === 'title') orderSql = 'i.title_norm ASC, i.id ASC';
+    else if (effectiveSort === 'name_desc') orderSql = 'i.title_norm DESC, i.id DESC';
+    else if (effectiveSort === 'oldest') orderSql = 'i.latest_activity_ms ASC, i.id ASC';
+    else if (effectiveSort === 'year') orderSql = 'COALESCE(i.release_year, 0) DESC, i.latest_activity_ms DESC';
+
+    rows = db.prepare(`
+      SELECT i.* FROM library_items i
+      WHERE ${whereClauses.join(' AND ')}
+      ORDER BY ${orderSql}
+      LIMIT 600
+    `).all(...sqlParams);
+  }
+
+  // Category filter (Arabic-normalized exact or partial match) + canonical path deduplication + relevance scoring
+  const seenPaths = new Set();
+  const itemCards = [];
+  for (const it of rows) {
+    const sRow = sectionMap.get(Number(it.section_id));
+    if (!sRow) continue;
+    if (normCategory) {
+      const itemCatNorm = normalizeArabicSearchText(it.category || sRow.name || '');
+      if (itemCatNorm !== normCategory && !itemCatNorm.includes(normCategory)) continue;
+    }
+    if (it.full_path) {
+      const pKey = canonicalPathKey(it.full_path);
+      if (seenPaths.has(pKey)) continue;
+      seenPaths.add(pKey);
+    }
+
+    const card = serializeItemCard(it, sRow, null, { favoriteIds: favSet });
+    if (normQuery) {
+      const tNorm = it.title_norm || normalizeArabicSearchText(card.title);
+      let score = tokenScoreMap.get(Number(it.id)) || 10;
+      if (tNorm === normQuery) score += 120;
+      else if (tNorm.startsWith(normQuery)) score += 75;
+      else if (tNorm.includes(normQuery)) score += 45;
+      if (card.type === 'movie') score += 8;
+      score += Math.min(15, Math.log10(Number(it.views || 0) + 1) * 5);
+      card._score = score;
+    }
+    itemCards.push(card);
+  }
+
+  const combined = [...matchedSectionCards, ...itemCards];
+  const sortedAll = sortCards(combined, effectiveSort);
+  const total = sortedAll.length;
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+  const clampedPage = Math.min(safePage, totalPages);
+  const startIdx = (clampedPage - 1) * safeLimit;
+  const pageItems = sortedAll.slice(startIdx, startIdx + safeLimit).map((c) => {
+    if ('_score' in c) {
+      const copy = { ...c };
+      delete copy._score;
+      return copy;
+    }
+    return c;
+  });
+
+  const result = {
+    mode: 'search',
+    searchScope: scopeSection ? 'section' : 'global',
+    section: scopeSection ? serializeSectionCard(scopeSection, false) : null,
+    query: rawQuery,
+    normalizedQuery: normQuery,
+    filters: {
+      sectionId: scopeSection ? scopeSection.id : null,
+      category: rawCategory,
+      year: safeYear,
+      type: safeType
+    },
+    sort: effectiveSort,
+    elapsedMs: Date.now() - startedAt,
+    fromCache: false,
+    pagination: {
+      page: clampedPage,
+      limit: safeLimit,
+      total,
+      totalPages,
+      hasMore: clampedPage < totalPages
+    },
+    counts: {
+      total,
+      items: itemCards.length,
+      sections: matchedSectionCards.length,
+      folders: sortedAll.filter((c) => c.type === 'folder' || c.kind === 'section').length
+    },
+    items: pageItems
+  };
+
+  setSearchCacheEntry(cacheKey, result);
+  return result;
+}
+
+function getRecentlyWatchedList(authUser, ownerKey, limit = 40) {
+  const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 40));
+  if (!ownerKey) return [];
+  const scope = getAllowedSectionScope(authUser, null);
+  if (scope.errorStatus || scope.allowedIds.length === 0) return [];
+  const { sectionMap } = scope;
+  const favSet = getFavoriteItemIds(db, ownerKey);
+
+  // Merge playback_progress (most accurate for videos/movies) and watch_history (for views/reads)
+  const progRows = db.prepare(`
+    SELECT
+      p.item_id, p.video_index, p.subtitle_index, p.position_seconds, p.duration_seconds,
+      p.completed, p.updated_at AS watched_at,
+      i.*
+    FROM playback_progress p
+    INNER JOIN library_items i ON i.id = p.item_id
+    WHERE p.device_id = ? AND i.is_hidden = 0
+    ORDER BY p.updated_at DESC
+    LIMIT ?
+  `).all(ownerKey, safeLimit * 2);
+
+  const histRows = db.prepare(`
+    SELECT
+      w.item_id, MAX(w.created_at) AS watched_at,
+      i.*
+    FROM watch_history w
+    INNER JOIN library_items i ON i.id = w.item_id
+    WHERE w.owner_key = ? AND w.item_id IS NOT NULL AND i.is_hidden = 0 AND i.item_type != 'folder'
+    GROUP BY w.item_id
+    ORDER BY watched_at DESC
+    LIMIT ?
+  `).all(ownerKey, safeLimit * 2);
+
+  const mergedById = new Map();
+  for (const r of progRows) {
+    const sRow = sectionMap.get(Number(r.section_id));
+    if (!sRow) continue;
+    const duration = Number(r.duration_seconds || 0);
+    const pos = Number(r.position_seconds || 0);
+    const percent = duration > 0 ? Math.min(100, Math.round((pos / duration) * 100)) : 0;
+    mergedById.set(Number(r.id), {
+      watchedMs: parseIsoMs(r.watched_at),
+      card: serializeItemCard(r, sRow, null, {
+        favoriteIds: favSet,
+        watchedAt: r.watched_at,
+        resumeProgress: {
+          itemId: Number(r.id),
+          videoIndex: Number(r.video_index || 0),
+          subtitleIndex: Number(r.subtitle_index ?? -1),
+          positionSeconds: pos,
+          durationSeconds: duration,
+          percent,
+          completed: Boolean(r.completed),
+          updatedAt: r.watched_at
+        }
+      })
+    });
+  }
+
+  for (const r of histRows) {
+    const iid = Number(r.id);
+    const sRow = sectionMap.get(Number(r.section_id));
+    if (!sRow) continue;
+    const wMs = parseIsoMs(r.watched_at);
+    const prev = mergedById.get(iid);
+    if (prev) {
+      if (wMs > prev.watchedMs) {
+        prev.watchedMs = wMs;
+        prev.card.watchedAt = r.watched_at;
+      }
+      continue;
+    }
+    mergedById.set(iid, {
+      watchedMs: wMs,
+      card: serializeItemCard(r, sRow, null, {
+        favoriteIds: favSet,
+        watchedAt: r.watched_at
+      })
+    });
+  }
+
+  return Array.from(mergedById.values())
+    .sort((a, b) => b.watchedMs - a.watchedMs || b.card.id - a.card.id)
+    .slice(0, safeLimit)
+    .map((x) => x.card);
+}
+
+function getMostViewedList(authUser, ownerKey = '', { sectionId = null, category = '', year = null, itemType = '', limit = 30 } = {}) {
+  const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 30));
+  const scope = getAllowedSectionScope(authUser, sectionId);
+  if (scope.errorStatus) return scope;
+  const { allowedIds, sectionMap } = scope;
+  if (allowedIds.length === 0) return { items: [] };
+
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const ph = allowedIds.map(() => '?').join(', ');
+  const where = ["i.is_hidden = 0", "i.item_type != 'folder'", `i.section_id IN (${ph})`];
+  const params = [...allowedIds];
+
+  const parsedYear = year !== null && year !== undefined && String(year).trim() !== ''
+    ? Number.parseInt(year, 10)
+    : null;
+  if (Number.isInteger(parsedYear) && parsedYear >= 1920 && parsedYear <= 2040) {
+    where.push('i.release_year = ?');
+    params.push(parsedYear);
+  }
+  const safeType = ['movie', 'video', 'audio', 'article', 'download', 'image', 'link'].includes(String(itemType || '').toLowerCase())
+    ? String(itemType).toLowerCase()
+    : '';
+  if (safeType) {
+    if (safeType === 'movie') where.push("i.item_type IN ('movie', 'video')");
+    else {
+      where.push('i.item_type = ?');
+      params.push(safeType);
+    }
+  }
+
+  const rows = db.prepare(`
+    SELECT i.* FROM library_items i
+    WHERE ${where.join(' AND ')}
+    ORDER BY i.views DESC, i.latest_activity_ms DESC, i.id DESC
+    LIMIT ?
+  `).all(...params, safeLimit * 3);
+
+  const normCat = normalizeArabicSearchText(category || '');
+  const items = [];
+  for (const r of rows) {
+    if (items.length >= safeLimit) break;
+    const sRow = sectionMap.get(Number(r.section_id));
+    if (!sRow) continue;
+    if (normCat) {
+      const cNorm = normalizeArabicSearchText(r.category || sRow.name || '');
+      if (cNorm !== normCat && !cNorm.includes(normCat)) continue;
+    }
+    items.push(serializeItemCard(r, sRow, null, { favoriteIds: favSet }));
+  }
+  return { items };
+}
+
+// ============================================================================
+// 6. Auth, Session Cookie, Login Rate Limiting & RBAC Permissions Middleware
+// ============================================================================
+const ADMIN_COOKIE_NAME = 'alkamel_admin_sid';
+const DEVICE_COOKIE_NAME = 'alkamel_device_id';
+const DEVICE_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+const loginAttemptsByIp = new Map();
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILS = 10;
+
+function parseCookies(req) {
+  const raw = String(req.headers.cookie || '');
+  const map = {};
+  if (!raw) return map;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try { map[key] = decodeURIComponent(val); } catch (_e) { map[key] = val; }
+  }
+  return map;
+}
+
+function setSessionCookie(res, token, remember = true) {
+  const parts = [
+    `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax'
+  ];
+  if (remember) {
+    parts.push(`Max-Age=${14 * 24 * 60 * 60}`);
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(res) {
+  res.append('Set-Cookie', `${ADMIN_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+}
+
+function resolveClientDeviceId(req, res, issueIfMissing = true) {
+  const headerId = String(req.headers['x-alkamel-device'] || '').trim();
+  if (DEVICE_ID_REGEX.test(headerId)) return headerId;
+
+  const authUser = getOptionalAuthUser(req);
+  if (authUser && authUser.id) return `user_${authUser.id}`;
+
+  const cookies = parseCookies(req);
+  const cookieId = String(cookies[DEVICE_COOKIE_NAME] || '').trim();
+  if (DEVICE_ID_REGEX.test(cookieId)) return cookieId;
+
+  if (!issueIfMissing) return '';
+  const freshId = `dev_${crypto.randomBytes(12).toString('hex')}`;
+  if (res) {
+    res.append(
+      'Set-Cookie',
+      `${DEVICE_COOKIE_NAME}=${encodeURIComponent(freshId)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${365 * 24 * 60 * 60}`
+    );
+  }
+  return freshId;
+}
+
+function checkLoginRateLimit(ip) {
+  const now = Date.now();
+  const rec = loginAttemptsByIp.get(ip);
+  if (!rec || now - rec.firstFailMs > LOGIN_WINDOW_MS) {
+    return { allowed: true };
+  }
+  if (rec.count >= LOGIN_MAX_FAILS) {
+    const waitMin = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (now - rec.firstFailMs)) / 60000));
+    return { allowed: false, waitMin };
+  }
+  return { allowed: true };
+}
+
+const PUBLIC_WRITE_WINDOW_MS = 60 * 1000;
+const PUBLIC_WRITE_MAX_PER_WINDOW = 30;
+const publicWritesByIp = new Map();
+
+function checkPublicWriteRateLimit(ip) {
+  const now = Date.now();
+  const key = String(ip || 'unknown');
+  const rec = publicWritesByIp.get(key);
+  if (!rec || now - rec.windowStart > PUBLIC_WRITE_WINDOW_MS) {
+    if (publicWritesByIp.size >= 2000) {
+      for (const [k, v] of publicWritesByIp.entries()) {
+        if (now - v.windowStart > PUBLIC_WRITE_WINDOW_MS) publicWritesByIp.delete(k);
+      }
+      if (publicWritesByIp.size >= 2000) {
+        const firstKey = publicWritesByIp.keys().next().value;
+        if (firstKey !== undefined) publicWritesByIp.delete(firstKey);
+      }
+    }
+    publicWritesByIp.set(key, { count: 1, windowStart: now });
+    return { allowed: true };
+  }
+  if (rec.count >= PUBLIC_WRITE_MAX_PER_WINDOW) {
+    return { allowed: false, retrySec: Math.max(5, Math.ceil((PUBLIC_WRITE_WINDOW_MS - (now - rec.windowStart)) / 1000)) };
+  }
+  rec.count += 1;
+  return { allowed: true };
+}
+
+function recordLoginFailure(ip) {
+  const now = Date.now();
+  const rec = loginAttemptsByIp.get(ip);
+  if (!rec || now - rec.firstFailMs > LOGIN_WINDOW_MS) {
+    if (loginAttemptsByIp.size >= 2000) {
+      for (const [k, v] of loginAttemptsByIp.entries()) {
+        if (now - v.firstFailMs > LOGIN_WINDOW_MS) loginAttemptsByIp.delete(k);
+      }
+      if (loginAttemptsByIp.size >= 2000) {
+        const firstKey = loginAttemptsByIp.keys().next().value;
+        if (firstKey !== undefined) loginAttemptsByIp.delete(firstKey);
+      }
+    }
+    loginAttemptsByIp.set(ip, { count: 1, firstFailMs: now });
+  } else {
+    rec.count += 1;
+  }
+}
+
+function clearLoginFailures(ip) {
+  loginAttemptsByIp.delete(ip);
+}
+
+function extractTokenInfo(req) {
+  const auth = String(req.headers.authorization || '');
+  if (auth.toLowerCase().startsWith('bearer ')) {
+    return { token: auth.slice(7).trim(), viaCookie: false };
+  }
+  if (req.headers['x-admin-token']) {
+    return { token: String(req.headers['x-admin-token']).trim(), viaCookie: false };
+  }
+  const cookies = parseCookies(req);
+  if (cookies[ADMIN_COOKIE_NAME]) {
+    return { token: String(cookies[ADMIN_COOKIE_NAME]).trim(), viaCookie: true };
+  }
+  return { token: '', viaCookie: false };
+}
+
+function extractToken(req) {
+  return extractTokenInfo(req).token;
+}
+
+function isSameOriginMutation(req) {
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim().toLowerCase();
+  const origin = String(req.headers.origin || '').trim();
+  if (origin) {
+    if (origin.toLowerCase() === 'null') return false;
+    try {
+      return Boolean(host) && new URL(origin).host.toLowerCase() === host;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  const referer = String(req.headers.referer || '').trim();
+  if (referer) {
+    try {
+      return Boolean(host) && new URL(referer).host.toLowerCase() === host;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  if (req.headers['x-requested-with']) return true;
+  // Direct non-browser API clients on LAN without Origin/Referer/Sec-Fetch-Site
+  return !secFetchSite || secFetchSite === 'same-origin' || secFetchSite === 'same-site' || secFetchSite === 'none';
+}
+
+function getOptionalAuthUser(req) {
+  if (req && req._optionalAuthChecked) return req._optionalAuthUser || null;
+  const token = extractToken(req);
+  const user = token && db ? validateAdminSession(db, token) : null;
+  if (req) {
+    req._optionalAuthChecked = true;
+    req._optionalAuthUser = user;
+  }
+  return user;
+}
+
+function isSectionAllowedForUser(user, sectionRowOrId) {
+  if (!user) return true;
+  if (user.role === 'admin') return true;
+  const allowed = Array.isArray(user.allowedSectionIds) ? user.allowedSectionIds : [];
+  if (allowed.length === 0) return true;
+
+  const allowedSet = new Set(allowed.map((id) => Number(id)));
+  let cur = typeof sectionRowOrId === 'object' && sectionRowOrId !== null
+    ? sectionRowOrId
+    : db.prepare('SELECT id, parent_id FROM sections WHERE id = ?').get(Number(sectionRowOrId));
+  let guard = 0;
+  while (cur && guard < 20) {
+    if (allowedSet.has(Number(cur.id))) return true;
+    if (!cur.parent_id) break;
+    cur = db.prepare('SELECT id, parent_id FROM sections WHERE id = ?').get(cur.parent_id);
+    guard += 1;
+  }
+  return false;
+}
+
+function requireAuthenticatedUser(req, res, next) {
+  const { token, viaCookie } = extractTokenInfo(req);
+  if (viaCookie && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !isSameOriginMutation(req)) {
+    return res.status(403).json({ error: 'CSRF_BLOCKED', message: 'تم رفض الطلب لحماية الجلسة.' });
+  }
+  const user = validateAdminSession(db, token);
+  if (!user) {
+    return res.status(401).json({ error: 'UNAUTHORIZED', message: 'يرجى تسجيل الدخول أولاً.' });
+  }
+  req.authUser = user;
+  req.authToken = token;
+  return next();
+}
+
+function requireAdminAuth(req, res, next) {
+  const count = db.prepare('SELECT COUNT(*) AS cnt FROM admin_users WHERE is_active = 1').get();
+  if (!count || count.cnt === 0) {
+    return res.status(403).json({ error: 'ADMIN_NOT_CONFIGURED', message: 'يرجى إعداد حساب المدير الأول.' });
+  }
+  const { token, viaCookie } = extractTokenInfo(req);
+  if (viaCookie && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !isSameOriginMutation(req)) {
+    return res.status(403).json({ error: 'CSRF_BLOCKED', message: 'تم رفض الطلب لحماية جلسة الإدارة.' });
+  }
+  const user = validateAdminSession(db, token);
+  if (!user) {
+    return res.status(401).json({ error: 'UNAUTHORIZED', message: 'انتهت جلسة الدخول. يرجى تسجيل الدخول مجدداً.' });
+  }
+  if (!canAccessAdminPanel(user)) {
+    return res.status(403).json({
+      error: 'ADMIN_ACCESS_DENIED',
+      message: 'ليس لهذا الحساب صلاحية الدخول إلى لوحة الإدارة.'
+    });
+  }
+  req.adminUser = user;
+  req.adminToken = token;
+  next();
+}
+
+function requirePermission(permission) {
+  return (req, res, next) => {
+    if (!req.adminUser) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: 'يرجى تسجيل الدخول أولاً.' });
+    }
+    if (!hasPermission(req.adminUser, permission)) {
+      return res.status(403).json({
+        error: 'FORBIDDEN',
+        message: 'ليست لديك صلاحية كافية لتنفيذ هذه العملية.'
+      });
+    }
+    return next();
+  };
+}
+
+// ============================================================================
+// 7. Express App Setup
+// ============================================================================
+const app = express();
+app.disable('x-powered-by');
+app.use(createSecurityMiddleware(logger));
+app.use(createCompressionMiddleware(1024));
+app.use(logger.requestMiddleware());
+app.use((req, _res, next) => {
+  recordClientActivity(req);
+  next();
+});
+app.use(express.json({ limit: '28mb' }));
+app.use(express.urlencoded({ extended: true, limit: '12mb' }));
+
+app.use('/uploads/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/uploads/avatars', express.static(AVATARS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/uploads/announcements', express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), { maxAge: '1h', etag: true, dotfiles: 'deny' }));
+app.use(express.static(PUBLIC_DIR, {
+  index: 'index.html',
+  dotfiles: 'deny',
+  etag: true,
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
+
+// ============================================================================
+// 8. Health, Live Status Page, Config & Public Library APIs
+// ============================================================================
+app.get('/api/health', (_req, res) => {
+  const serverHost = getConfiguredHost();
+  const configuredUrl = formatServerUrl(serverHost, serverRuntime.port);
+  res.json({
+    ok: true,
+    status: 'running',
+    app: APP_CONFIG.app.name,
+    version: db ? getSetting(db, 'system_version', APP_CONFIG.app.version) : APP_CONFIG.app.version,
+    language: APP_CONFIG.app.language,
+    direction: APP_CONFIG.app.direction,
+    mode: APP_CONFIG.app.mode,
+    serverHost,
+    bindHost: serverRuntime.bindHost,
+    port: serverRuntime.port,
+    configuredUrl,
+    statusUrl: `${configuredUrl}/status`,
+    adminUrl: `${configuredUrl}/admin`,
+    databaseReady: Boolean(db),
+    activeConnections: serverRuntime.activeConnections,
+    activeStreams: serverRuntime.activeStreams,
+    uptimeSeconds: Math.floor((Date.now() - serverRuntime.startedAtMs) / 1000)
+  });
+});
+
+app.get('/api/status', (_req, res) => {
+  const serverHost = getConfiguredHost();
+  const configuredUrl = formatServerUrl(serverHost, serverRuntime.port);
+  const mem = process.memoryUsage();
+  const dbSizeBytes = fs.existsSync(activeDbPath) ? fs.statSync(activeDbPath).size : 0;
+
+  let counts = { sections: 0, movies: 0, folders: 0, videos: 0, audios: 0, articles: 0, downloads: 0, liveChannels: 0 };
+  if (db) {
+    try {
+      counts.sections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE is_hidden = 0').get()?.cnt || 0);
+      counts.movies = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'movie' AND is_hidden = 0").get()?.cnt || 0);
+      counts.folders = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'folder' AND is_hidden = 0").get()?.cnt || 0);
+      counts.videos = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'video' AND is_hidden = 0").get()?.cnt || 0);
+      counts.audios = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'audio' AND is_hidden = 0").get()?.cnt || 0);
+      counts.articles = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'article' AND is_hidden = 0").get()?.cnt || 0);
+      counts.downloads = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'download' AND is_hidden = 0").get()?.cnt || 0);
+      counts.liveChannels = Number(db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get()?.cnt || 0);
+    } catch (_e) { /* ignore */ }
+  }
+
+  res.json({
+    ok: true,
+    status: 'running',
+    timestamp: new Date().toISOString(),
+    app: {
+      name: APP_CONFIG.app.name,
+      version: db ? getSetting(db, 'system_version', APP_CONFIG.app.version) : APP_CONFIG.app.version,
+      language: APP_CONFIG.app.language,
+      direction: APP_CONFIG.app.direction,
+      mode: APP_CONFIG.app.mode,
+      runtimeMode: IS_PKG ? 'Windows Standalone EXE' : 'Node.js Runtime'
+    },
+    network: {
+      configuredHost: serverHost,
+      bindHost: serverRuntime.bindHost,
+      port: serverRuntime.port,
+      configuredUrl,
+      statusUrl: `${configuredUrl}/status`,
+      adminUrl: `${configuredUrl}/admin`,
+      lanAddresses: getLanAddresses(),
+      singlePortOnly: true
+    },
+    concurrency: {
+      activeConnections: serverRuntime.activeConnections,
+      peakConnections: serverRuntime.peakConnections,
+      maxConnections: APP_CONFIG.server.maxConnections,
+      activeStreams: serverRuntime.activeStreams,
+      recentUniqueDevices: getRecentActiveClientsCount()
+    },
+    capabilities: {
+      utf8ArabicJson: true,
+      httpRangeRequests: true,
+      mediaTypesSupported: ['image', 'video', 'audio', 'document', 'article'],
+      pathTraversalProtection: true,
+      windowsSystemPathProtection: true
+    },
+    system: {
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+      hostname: os.hostname(),
+      uptimeSeconds: Math.floor((Date.now() - serverRuntime.startedAtMs) / 1000),
+      memoryRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
+      memoryHeapUsedMb: Number((mem.heapUsed / (1024 * 1024)).toFixed(1)),
+      totalSystemMemoryGb: Number((os.totalmem() / (1024 ** 3)).toFixed(2)),
+      freeSystemMemoryGb: Number((os.freemem() / (1024 ** 3)).toFixed(2)),
+      cpuCores: os.cpus().length
+    },
+    storage: {
+      databaseReady: Boolean(db),
+      databaseSizeBytes: dbSizeBytes,
+      databaseSizeFormatted: formatFileSize(dbSizeBytes) || '0 B',
+      libraryCounts: counts,
+      lastSyncSummary: serverRuntime.lastSyncSummary
+    },
+    logs: logger.getLogStats()
+  });
+});
+
+app.get('/status', (_req, res) => {
+  res.sendFile(path.join(PUBLIC_DIR, 'status.html'));
+});
+
+app.get('/api/public/config', (_req, res) => {
+  const serverHost = getConfiguredHost();
+  const primaryLanUrl = getPrimaryServerUrl();
+  const news = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 5').all();
+  res.json({
+    siteName: getSetting(db, 'site_name', 'مجلة الكامل'),
+    siteSubtitle: getSetting(db, 'site_subtitle', 'المكتبة'),
+    language: APP_CONFIG.app.language,
+    direction: APP_CONFIG.app.direction,
+    serverHost,
+    serverPort: serverRuntime.port,
+    configuredUrl: formatServerUrl(serverHost, serverRuntime.port),
+    defaultTheme: getSetting(db, 'default_theme', 'dark'),
+    accentColor: getSetting(db, 'accent_color', '#00d2ff'),
+    showLiveButton: getSetting(db, 'show_live_button', '1') !== '0',
+    showNewBadge: getSetting(db, 'show_new_badge', '1') !== '0',
+    showViewsCounter: getSetting(db, 'show_views_counter', '1') !== '0',
+    globalAllowDownloads: getSetting(db, 'global_allow_downloads', '1') !== '0',
+    allowedDownloadExtensions: Array.from(parseAllowedExtensions(getAllowedDownloadExtensionsSetting())),
+    chatEnabled: getSetting(db, 'chat_enabled', '1') !== '0',
+    chatOnlineCount: chatEngine.getStats().onlineUsers,
+    primaryLanUrl,
+    termsText: getSetting(db, 'terms_text', ''),
+    teamText: getSetting(db, 'team_text', ''),
+    version: getSetting(db, 'system_version', '2.0.0'),
+    news
+  });
+});
+
+app.get('/api/library/sections', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const allVisible = db.prepare(`
+    SELECT * FROM sections
+    WHERE is_hidden = 0
+    ORDER BY sort_order ASC, id ASC
+  `).all().filter((row) => !isSectionEffectivelyHidden(row) && isSectionAllowedForUser(authUser, row));
+
+  const visibleIdSet = new Set(allVisible.map((r) => Number(r.id)));
+  const byParent = new Map();
+  for (const row of allVisible) {
+    // If parent section isn't in user's allowed set, promote allowed subsection to root of user's tree
+    const rawPid = row.parent_id ? Number(row.parent_id) : 0;
+    const pid = rawPid && visibleIdSet.has(rawPid) ? rawPid : 0;
+    if (!byParent.has(pid)) byParent.set(pid, []);
+    byParent.get(pid).push(row);
+  }
+
+  const flatSections = [];
+  const buildTree = (parentId = 0, depth = 0) => {
+    if (depth > 8) return [];
+    const list = byParent.get(parentId) || [];
+    return list.map((row) => {
+      const card = serializeSectionCard(row, false);
+      flatSections.push({ ...card, depth });
+      return {
+        ...card,
+        depth,
+        children: buildTree(Number(row.id), depth + 1)
+      };
+    });
+  };
+
+  const sectionsTree = buildTree(0, 0);
+  res.json({
+    sections: sectionsTree,
+    flatSections
+  });
+});
+
+// Mobile/Android Client Compatibility API (/api/items & /api/items/:id/view)
+app.get('/api/items', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const rows = db.prepare(`
+    SELECT i.*, s.name AS section_name, s.section_type AS section_type
+    FROM library_items i
+    INNER JOIN sections s ON s.id = i.section_id
+    WHERE s.is_hidden = 0 AND i.is_hidden = 0 AND i.item_type != 'folder'
+    ORDER BY i.is_featured DESC, i.id DESC
+    LIMIT 400
+  `).all().filter((it) => isSectionAllowedForUser(authUser, it.section_id));
+
+  const categoryFromSectionType = (st, name) => {
+    const t = String(st || '').toLowerCase();
+    if (t === 'movies') return 'أفلام';
+    if (t === 'series') return 'مسلسلات';
+    if (t === 'apps') return 'برامج وألعاب';
+    if (t === 'audio') return 'صوتيات وإسلاميات';
+    if (t === 'articles') return 'مقالات وتقارير';
+    if (String(name || '').includes('رياض')) return 'رياضة ومباريات';
+    return 'أفلام';
+  };
+
+  const mapMediaType = (it) => {
+    if (it.item_type === 'audio') return 'audio';
+    if (it.item_type === 'article') return 'article';
+    if (it.item_type === 'download') return /\.(zip|rar|7z|iso)$/i.test(it.file_name || '') ? 'archive' : 'software';
+    return 'video';
+  };
+
+  const items = rows.map((it) => {
+    const posterUrl = it.poster_path
+      ? `/uploads/posters/${encodeURIComponent(it.poster_path)}`
+      : (it.disk_poster_path ? `/api/poster/item/${it.id}` : null);
+    const streamUrl = it.external_url
+      ? it.external_url
+      : (it.full_path ? `/api/stream/${it.id}` : null);
+    const yearMatch = String(it.custom_title || it.title || '').match(/(20\d{2}|19\d{2})/);
+    return {
+      id: it.id,
+      title: it.custom_title || it.title,
+      category: categoryFromSectionType(it.section_type, it.section_name),
+      description: it.description || it.subtitle || it.section_name || '',
+      posterUrl,
+      mediaType: mapMediaType(it),
+      duration: it.file_size ? formatFileSize(it.file_size) : '',
+      releaseYear: yearMatch ? Number.parseInt(yearMatch[1], 10) : new Date().getFullYear(),
+      views: Number(it.views || 0),
+      featured: Boolean(it.is_featured),
+      streamUrl
+    };
+  });
+
+  res.json({ items });
+});
+
+app.post('/api/items/:id/view', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid item id' });
+  const existing = db.prepare('SELECT id, section_id FROM library_items WHERE id = ? AND is_hidden = 0').get(id);
+  if (!existing) return res.status(404).json({ error: 'Item not found' });
+  if (!isSectionAllowedForUser(authUser, existing.section_id)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION' });
+  }
+  const ownerKey = resolveClientDeviceId(req, res, true);
+  db.prepare('UPDATE library_items SET views = views + 1 WHERE id = ?').run(id);
+  invalidateSearchCache();
+  const row = db.prepare('SELECT id, section_id, title, custom_title, item_type, views FROM library_items WHERE id = ?').get(id);
+  if (row) {
+    logWatchEvent(db, {
+      itemId: row.id,
+      sectionId: row.section_id,
+      itemTitle: String(row.custom_title || '').trim() || row.title,
+      mediaType: row.item_type,
+      actionType: 'view',
+      clientIp: extractClientIp(req),
+      ownerKey
+    });
+  }
+  res.json({ ok: true, views: Number(row?.views || 0) });
+});
+
+// ============================================================================
+// 7B. Phase 9: Comprehensive Search, Suggestions, Facets, Favorites, Recent & Most Viewed APIs
+// ============================================================================
+app.get('/api/search', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const ownerKey = resolveClientDeviceId(req, res, false);
+  const result = executeLibrarySearch({
+    authUser,
+    ownerKey,
+    q: req.query.q || '',
+    sectionId: req.query.sectionId || null,
+    category: req.query.category || '',
+    year: req.query.year || null,
+    itemType: req.query.type || '',
+    sort: String(req.query.sort || '').trim() || (String(req.query.q || '').trim() ? 'relevance' : 'date'),
+    page: req.query.page || 1,
+    limit: req.query.limit || 60,
+    includeSections: String(req.query.includeSections || '1') !== '0'
+  });
+  if (result.errorStatus) {
+    return res.status(result.errorStatus).json({ error: result.errorCode, message: result.errorMessage });
+  }
+  const facets = getSearchFacets(authUser, req.query.sectionId || null);
+  res.json({
+    ...result,
+    facets: facets.errorStatus ? { sections: [], categories: [], years: [] } : facets
+  });
+});
+
+app.get('/api/search/suggest', (req, res) => {
+  const startedAt = Date.now();
+  const authUser = getOptionalAuthUser(req);
+  const ownerKey = resolveClientDeviceId(req, res, false);
+  const rawQ = String(req.query.q || '').trim().slice(0, 100);
+  const limit = Math.max(1, Math.min(15, Number.parseInt(req.query.limit, 10) || 8));
+  const sectionId = req.query.sectionId || null;
+
+  if (!rawQ) {
+    return res.json({ query: '', suggestions: [], sections: [], categories: [], elapsedMs: Date.now() - startedAt });
+  }
+
+  const searchRes = executeLibrarySearch({
+    authUser,
+    ownerKey,
+    q: rawQ,
+    sectionId,
+    sort: 'relevance',
+    page: 1,
+    limit: limit + 6,
+    includeSections: true
+  });
+  if (searchRes.errorStatus) {
+    return res.status(searchRes.errorStatus).json({ error: searchRes.errorCode, message: searchRes.errorMessage });
+  }
+
+  const normQ = normalizeArabicSearchText(rawQ);
+  const matchedItems = [];
+  const matchedSections = [];
+  const matchedCategories = new Map();
+
+  for (const card of searchRes.items) {
+    if (card.kind === 'section') {
+      if (matchedSections.length < 4) {
+        matchedSections.push({
+          id: card.id,
+          name: card.title,
+          subtitle: card.subtitle || '',
+          posterUrl: card.posterUrl || null
+        });
+      }
+      continue;
+    }
+    if (matchedItems.length < limit) {
+      matchedItems.push({
+        id: card.id,
+        title: card.title,
+        type: card.type,
+        badgeLabel: card.badgeLabel,
+        sectionId: card.sectionId,
+        sectionName: card.sectionName,
+        category: card.category || '',
+        releaseYear: card.releaseYear || null,
+        posterUrl: card.posterUrl || null,
+        hasPoster: Boolean(card.hasPoster),
+        views: Number(card.views || 0),
+        isFavorite: Boolean(card.isFavorite)
+      });
+    }
+    if (card.category) {
+      const catNorm = normalizeArabicSearchText(card.category);
+      if (catNorm.includes(normQ) && !matchedCategories.has(card.category)) {
+        matchedCategories.set(card.category, (matchedCategories.get(card.category) || 0) + 1);
+      }
+    }
+  }
+
+  // Also check DB categories directly for quick category chips while typing
+  const facets = getSearchFacets(authUser, sectionId);
+  if (!facets.errorStatus && Array.isArray(facets.categories)) {
+    for (const c of facets.categories) {
+      if (normalizeArabicSearchText(c.name).includes(normQ)) {
+        matchedCategories.set(c.name, c.count);
+      }
+    }
+  }
+
+  res.json({
+    query: rawQ,
+    normalizedQuery: normQ,
+    suggestions: matchedItems,
+    sections: matchedSections,
+    categories: Array.from(matchedCategories.entries()).slice(0, 5).map(([name, count]) => ({ name, count })),
+    totalMatches: searchRes.counts.total,
+    elapsedMs: Date.now() - startedAt
+  });
+});
+
+app.get('/api/search/facets', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const facets = getSearchFacets(authUser, req.query.sectionId || null);
+  if (facets.errorStatus) {
+    return res.status(facets.errorStatus).json({ error: facets.errorCode, message: facets.errorMessage });
+  }
+  res.json(facets);
+});
+
+app.get('/api/favorites', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const ownerKey = resolveClientDeviceId(req, res, true);
+  const scope = getAllowedSectionScope(authUser, req.query.sectionId || null);
+  if (scope.errorStatus) {
+    return res.status(scope.errorStatus).json({ error: scope.errorCode, message: scope.errorMessage });
+  }
+  const { allowedIds, sectionMap } = scope;
+  const sortMode = String(req.query.sort || 'recent').trim();
+  const normCategory = normalizeArabicSearchText(req.query.category || '');
+  const parsedYear = req.query.year ? Number.parseInt(req.query.year, 10) : null;
+
+  if (allowedIds.length === 0) {
+    return res.json({ items: [], favoriteIds: [], count: 0 });
+  }
+  const ph = allowedIds.map(() => '?').join(', ');
+  const rows = db.prepare(`
+    SELECT f.created_at AS favorited_at, i.*
+    FROM user_favorites f
+    INNER JOIN library_items i ON i.id = f.item_id
+    WHERE f.owner_key = ? AND i.is_hidden = 0 AND i.section_id IN (${ph})
+    ORDER BY f.created_at DESC, i.id DESC
+    LIMIT 300
+  `).all(ownerKey, ...allowedIds);
+
+  const cards = [];
+  for (const r of rows) {
+    const sRow = sectionMap.get(Number(r.section_id));
+    if (!sRow) continue;
+    if (Number.isInteger(parsedYear) && Number(r.release_year) !== parsedYear) continue;
+    if (normCategory) {
+      const cNorm = normalizeArabicSearchText(r.category || sRow.name || '');
+      if (cNorm !== normCategory && !cNorm.includes(normCategory)) continue;
+    }
+    const card = serializeItemCard(r, sRow, null, { isFavorite: true });
+    card.favoritedAt = r.favorited_at;
+    cards.push(card);
+  }
+
+  const sorted = sortMode === 'recent' || sortMode === 'default' ? cards : sortCards(cards, sortMode);
+  res.json({
+    items: sorted,
+    favoriteIds: sorted.map((c) => c.id),
+    count: sorted.length
+  });
+});
+
+app.post('/api/favorites/:itemId', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const itemId = Number.parseInt(req.params.itemId, 10);
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    return res.status(400).json({ error: 'معرّف العنصر غير صالح.' });
+  }
+  const item = db.prepare('SELECT id, section_id, title, custom_title FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId);
+  if (!item) return res.status(404).json({ error: 'العنصر غير موجود.' });
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return res.status(404).json({ error: 'القسم غير متاح.' });
+  if (!isSectionAllowedForUser(authUser, sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+  const ownerKey = resolveClientDeviceId(req, res, true);
+  const result = toggleFavoriteItem(db, ownerKey, itemId, true);
+  res.json({ ok: true, itemId, ...result });
+});
+
+app.post('/api/favorites/:itemId/toggle', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const itemId = Number.parseInt(req.params.itemId, 10);
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    return res.status(400).json({ error: 'معرّف العنصر غير صالح.' });
+  }
+  const item = db.prepare('SELECT id, section_id FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId);
+  if (!item) return res.status(404).json({ error: 'العنصر غير موجود.' });
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return res.status(404).json({ error: 'القسم غير متاح.' });
+  if (!isSectionAllowedForUser(authUser, sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+  const ownerKey = resolveClientDeviceId(req, res, true);
+  const result = toggleFavoriteItem(db, ownerKey, itemId, null);
+  res.json({ ok: true, itemId, ...result });
+});
+
+app.delete('/api/favorites/:itemId', (req, res) => {
+  const itemId = Number.parseInt(req.params.itemId, 10);
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    return res.status(400).json({ error: 'معرّف العنصر غير صالح.' });
+  }
+  const ownerKey = resolveClientDeviceId(req, res, false);
+  const result = ownerKey ? toggleFavoriteItem(db, ownerKey, itemId, false) : { isFavorite: false, count: 0 };
+  res.json({ ok: true, itemId, ...result });
+});
+
+app.get('/api/recent-watched', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const ownerKey = resolveClientDeviceId(req, res, true);
+  const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit, 10) || 40));
+  const items = getRecentlyWatchedList(authUser, ownerKey, limit);
+  res.json({ items, count: items.length });
+});
+
+app.delete('/api/recent-watched/:itemId', (req, res) => {
+  const itemId = Number.parseInt(req.params.itemId, 10);
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    return res.status(400).json({ error: 'معرّف العنصر غير صالح.' });
+  }
+  const ownerKey = resolveClientDeviceId(req, res, false);
+  if (ownerKey) {
+    deletePlaybackProgress(db, ownerKey, itemId);
+    db.prepare('DELETE FROM watch_history WHERE owner_key = ? AND item_id = ?').run(ownerKey, itemId);
+  }
+  res.json({ ok: true, itemId });
+});
+
+app.delete('/api/recent-watched', (req, res) => {
+  const ownerKey = resolveClientDeviceId(req, res, false);
+  if (ownerKey) {
+    db.prepare('DELETE FROM playback_progress WHERE device_id = ?').run(ownerKey);
+    db.prepare('DELETE FROM watch_history WHERE owner_key = ?').run(ownerKey);
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/most-viewed', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const ownerKey = resolveClientDeviceId(req, res, false);
+  const result = getMostViewedList(authUser, ownerKey, {
+    sectionId: req.query.sectionId || null,
+    category: req.query.category || '',
+    year: req.query.year || null,
+    itemType: req.query.type || '',
+    limit: req.query.limit || 30
+  });
+  if (result.errorStatus) {
+    return res.status(result.errorStatus).json({ error: result.errorCode, message: result.errorMessage });
+  }
+  res.json({ items: result.items, count: result.items.length });
+});
+
+app.get('/api/library/browse', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const ownerKey = resolveClientDeviceId(req, res, false);
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const sectionIdRaw = String(req.query.sectionId || '').trim();
+  const itemIdRaw = String(req.query.itemId || '').trim();
+  const allowedSorts = ['default', 'relevance', 'name', 'title', 'name_desc', 'newest', 'date', 'oldest', 'views', 'popular', 'year'];
+  const sortMode = allowedSorts.includes(String(req.query.sort || ''))
+    ? String(req.query.sort)
+    : 'default';
+  const q = String(req.query.q || '').trim();
+  const category = String(req.query.category || '').trim();
+  const yearRaw = String(req.query.year || '').trim();
+  const itemTypeRaw = String(req.query.type || '').trim();
+  const filter = String(req.query.filter || 'all').trim();
+
+  // Virtual personal & discovery views: Favorites, Recently Watched, Most Viewed
+  if (filter === 'favorites') {
+    const scope = getAllowedSectionScope(authUser, sectionIdRaw || null);
+    if (scope.errorStatus) {
+      return res.status(scope.errorStatus).json({ error: scope.errorCode, message: scope.errorMessage });
+    }
+    const effOwner = ownerKey || resolveClientDeviceId(req, res, true);
+    const { allowedIds, sectionMap } = scope;
+    let cards = [];
+    if (allowedIds.length > 0) {
+      const ph = allowedIds.map(() => '?').join(', ');
+      const rows = db.prepare(`
+        SELECT f.created_at AS favorited_at, i.*
+        FROM user_favorites f
+        INNER JOIN library_items i ON i.id = f.item_id
+        WHERE f.owner_key = ? AND i.is_hidden = 0 AND i.section_id IN (${ph})
+        ORDER BY f.created_at DESC, i.id DESC
+        LIMIT 300
+      `).all(effOwner, ...allowedIds);
+      cards = rows
+        .map((r) => {
+          const sRow = sectionMap.get(Number(r.section_id));
+          if (!sRow) return null;
+          const card = serializeItemCard(r, sRow, null, { isFavorite: true });
+          card.favoritedAt = r.favorited_at;
+          return card;
+        })
+        .filter(Boolean);
+    }
+    const sorted = sortMode === 'default' ? cards : sortCards(cards, sortMode);
+    return res.json({
+      mode: 'favorites',
+      breadcrumbs: [
+        { kind: 'root', id: null, title: 'المكتبة' },
+        { kind: 'virtual', id: null, title: 'المفضلة' }
+      ],
+      counts: { total: sorted.length, folders: 0 },
+      items: sorted
+    });
+  }
+
+  if (filter === 'recent') {
+    const effOwner = ownerKey || resolveClientDeviceId(req, res, true);
+    const cards = getRecentlyWatchedList(authUser, effOwner, 60);
+    const sorted = sortMode === 'default' ? cards : sortCards(cards, sortMode);
+    return res.json({
+      mode: 'recent',
+      breadcrumbs: [
+        { kind: 'root', id: null, title: 'المكتبة' },
+        { kind: 'virtual', id: null, title: 'آخر المشاهدات' }
+      ],
+      counts: { total: sorted.length, folders: 0 },
+      items: sorted
+    });
+  }
+
+  if (filter === 'most_viewed') {
+    const mv = getMostViewedList(authUser, ownerKey, {
+      sectionId: sectionIdRaw || null,
+      category,
+      year: yearRaw || null,
+      itemType: itemTypeRaw,
+      limit: 80
+    });
+    if (mv.errorStatus) {
+      return res.status(mv.errorStatus).json({ error: mv.errorCode, message: mv.errorMessage });
+    }
+    const sorted = sortMode === 'default' || sortMode === 'views' ? mv.items : sortCards(mv.items, sortMode);
+    return res.json({
+      mode: 'most_viewed',
+      breadcrumbs: [
+        { kind: 'root', id: null, title: 'المكتبة' },
+        { kind: 'virtual', id: null, title: 'الأكثر مشاهدة' }
+      ],
+      counts: { total: sorted.length, folders: 0 },
+      items: sorted
+    });
+  }
+
+  // Search (Global OR Scoped inside a Section, with Arabic normalization + Category/Year/Type filters)
+  if (q || category || yearRaw || itemTypeRaw) {
+    const searchRes = executeLibrarySearch({
+      authUser,
+      ownerKey,
+      q,
+      sectionId: sectionIdRaw || null,
+      category,
+      year: yearRaw || null,
+      itemType: itemTypeRaw,
+      sort: sortMode === 'default' ? (q ? 'relevance' : 'date') : sortMode,
+      page: req.query.page || 1,
+      limit: req.query.limit || 120,
+      includeSections: !category && !yearRaw && !itemTypeRaw,
+      favoriteIds: favSet
+    });
+    if (searchRes.errorStatus) {
+      return res.status(searchRes.errorStatus).json({ error: searchRes.errorCode, message: searchRes.errorMessage });
+    }
+
+    const labelParts = [];
+    if (q) labelParts.push(`"${q}"`);
+    if (category) labelParts.push(`التصنيف: ${category}`);
+    if (yearRaw) labelParts.push(`سنة: ${yearRaw}`);
+    const labelText = labelParts.length > 0 ? labelParts.join(' • ') : 'نتائج البحث';
+
+    const crumbs = searchRes.section
+      ? [
+          ...buildSectionBreadcrumbs(searchRes.section.id),
+          { kind: 'virtual', id: null, title: `بحث داخل «${searchRes.section.title}»: ${labelText}` }
+        ]
+      : [
+          { kind: 'root', id: null, title: 'المكتبة' },
+          { kind: 'virtual', id: null, title: `نتائج البحث: ${labelText}` }
+        ];
+
+    return res.json({
+      mode: 'search',
+      searchScope: searchRes.searchScope,
+      section: searchRes.section,
+      parentTarget: searchRes.section ? { kind: 'section', id: searchRes.section.id } : { kind: 'root', id: null },
+      breadcrumbs: crumbs,
+      query: searchRes.query,
+      filters: searchRes.filters,
+      sort: searchRes.sort,
+      elapsedMs: searchRes.elapsedMs,
+      pagination: searchRes.pagination,
+      counts: searchRes.counts,
+      items: searchRes.items
+    });
+  }
+
+  // Exclusive / Featured collections
+  if (filter === 'exclusive' || filter === 'featured') {
+    const cards = [];
+    const secCache = new Map();
+    const getSec = (sid) => {
+      if (!secCache.has(sid)) secCache.set(sid, db.prepare('SELECT * FROM sections WHERE id = ?').get(sid));
+      return secCache.get(sid);
+    };
+    const col = filter === 'exclusive' ? 'is_exclusive' : 'is_featured';
+    const orderBy = filter === 'featured' ? 'i.featured_order ASC, i.updated_at DESC, i.id DESC' : 'i.id DESC';
+    const rows = db.prepare(`
+      SELECT i.* FROM library_items i
+      INNER JOIN sections s ON s.id = i.section_id
+      WHERE s.is_hidden = 0 AND i.is_hidden = 0 AND i.${col} = 1
+      ORDER BY ${orderBy} LIMIT 200
+    `).all();
+    for (const it of rows) {
+      const sRow = getSec(it.section_id);
+      if (!sRow || isSectionEffectivelyHidden(sRow) || !isSectionAllowedForUser(authUser, sRow)) continue;
+      cards.push(serializeItemCard(it, sRow, null, { favoriteIds: favSet }));
+    }
+
+    const sorted = filter === 'featured' && sortMode === 'default' ? cards : sortCards(cards, sortMode);
+    const label = filter === 'exclusive' ? 'الحصريات' : 'العناصر المميزة';
+    return res.json({
+      mode: filter,
+      searchScope: null,
+      breadcrumbs: [
+        { kind: 'root', id: null, title: 'المكتبة' },
+        { kind: 'virtual', id: null, title: label }
+      ],
+      counts: {
+        total: sorted.length,
+        folders: sorted.filter((c) => c.type === 'folder').length
+      },
+      items: sorted
+    });
+  }
+
+  // Case A: Browsing inside a nested folder item
+  if (itemIdRaw) {
+    const itemId = Number.parseInt(itemIdRaw, 10);
+    const folderItem = db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId);
+    if (!folderItem || folderItem.item_type !== 'folder') {
+      return res.status(404).json({ error: 'المجلد غير موجود.' });
+    }
+    const sectionRow = db.prepare('SELECT * FROM sections WHERE id = ?').get(folderItem.section_id);
+    if (!sectionRow || isSectionEffectivelyHidden(sectionRow)) return res.status(404).json({ error: 'القسم غير متاح.' });
+    if (!isSectionAllowedForUser(authUser, sectionRow)) {
+      return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+    }
+
+    const children = db.prepare(
+      'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
+    ).all(folderItem.id);
+    const cards = sortCards(
+      children.map((c) => serializeItemCard(c, sectionRow, folderItem, { favoriteIds: favSet })),
+      sortMode
+    );
+    const breadcrumbs = buildItemBreadcrumbs(folderItem);
+    const parentTarget = folderItem.parent_item_id
+      ? { kind: 'item', id: folderItem.parent_item_id }
+      : { kind: 'section', id: folderItem.section_id };
+
+    return res.json({
+      mode: 'item',
+      section: serializeSectionCard(sectionRow, false),
+      parentTarget,
+      breadcrumbs,
+      counts: { total: cards.length, folders: cards.filter((c) => c.type === 'folder').length },
+      items: cards
+    });
+  }
+
+  // Case B: Browsing inside a section
+  if (sectionIdRaw) {
+    const secId = Number.parseInt(sectionIdRaw, 10);
+    const sectionRow = db.prepare('SELECT * FROM sections WHERE id = ?').get(secId);
+    if (!sectionRow || isSectionEffectivelyHidden(sectionRow)) {
+      return res.status(404).json({ error: 'القسم غير موجود.' });
+    }
+    if (!isSectionAllowedForUser(authUser, sectionRow)) {
+      return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+    }
+
+    const subSections = db.prepare(
+      'SELECT * FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC'
+    ).all(secId).filter((s) => isSectionAllowedForUser(authUser, s));
+    const topItems = db.prepare(
+      'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
+    ).all(secId);
+
+    const cards = [
+      ...subSections.map((s) => serializeSectionCard(s, false)),
+      ...topItems.map((it) => serializeItemCard(it, sectionRow, null, { favoriteIds: favSet }))
+    ];
+    const sorted = sortCards(cards, sortMode);
+    const breadcrumbs = buildSectionBreadcrumbs(secId);
+    const parentAllowed = sectionRow.parent_id && isSectionAllowedForUser(authUser, sectionRow.parent_id);
+    const parentTarget = parentAllowed
+      ? { kind: 'section', id: sectionRow.parent_id }
+      : { kind: 'root', id: null };
+
+    return res.json({
+      mode: 'section',
+      section: serializeSectionCard(sectionRow, false),
+      parentTarget,
+      breadcrumbs,
+      counts: { total: sorted.length, folders: sorted.filter((c) => c.type === 'folder').length },
+      items: sorted
+    });
+  }
+
+  // Case C: Root ("المكتبة") — Includes pinned featured, recently watched, and most viewed filtered by user's allowed sections
+  const allVisibleSecs = db.prepare(
+    'SELECT * FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC'
+  ).all().filter((s) => !isSectionEffectivelyHidden(s) && isSectionAllowedForUser(authUser, s));
+  const allowedVisibleIds = new Set(allVisibleSecs.map((s) => Number(s.id)));
+  const topSections = allVisibleSecs.filter((s) => !s.parent_id || !allowedVisibleIds.has(Number(s.parent_id)));
+  const cards = sortCards(topSections.map((s) => serializeSectionCard(s, false)), sortMode);
+
+  const pinnedRows = db.prepare(`
+    SELECT i.* FROM library_items i
+    INNER JOIN sections s ON s.id = i.section_id
+    WHERE s.is_hidden = 0 AND i.is_hidden = 0 AND i.is_featured = 1
+    ORDER BY i.featured_order ASC, i.updated_at DESC, i.id DESC
+    LIMIT 30
+  `).all();
+  const secCache = new Map();
+  const getSec = (sid) => {
+    if (!secCache.has(sid)) secCache.set(sid, db.prepare('SELECT * FROM sections WHERE id = ?').get(sid));
+    return secCache.get(sid);
+  };
+  const pinnedFeatured = [];
+  for (const it of pinnedRows) {
+    if (pinnedFeatured.length >= 12) break;
+    const sRow = getSec(it.section_id);
+    if (!sRow || isSectionEffectivelyHidden(sRow) || !isSectionAllowedForUser(authUser, sRow)) continue;
+    pinnedFeatured.push(serializeItemCard(it, sRow, null, { favoriteIds: favSet }));
+  }
+
+  const recentlyWatched = ownerKey ? getRecentlyWatchedList(authUser, ownerKey, 8) : [];
+  const mvRes = getMostViewedList(authUser, ownerKey, { limit: 8 });
+  const mostViewed = Array.isArray(mvRes.items) ? mvRes.items.filter((x) => Number(x.views || 0) > 0) : [];
+
+  res.json({
+    mode: 'root',
+    parentTarget: null,
+    breadcrumbs: [{ kind: 'root', id: null, title: 'المكتبة' }],
+    counts: {
+      total: cards.length,
+      folders: cards.length,
+      pinnedFeatured: pinnedFeatured.length,
+      recentlyWatched: recentlyWatched.length,
+      mostViewed: mostViewed.length,
+      favorites: favSet.size
+    },
+    pinnedFeatured,
+    recentlyWatched,
+    mostViewed,
+    items: cards
+  });
+});
+
+app.get('/api/library/item/:id', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'معرّف العنصر غير صالح.' });
+  const item = db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(id);
+  if (!item) return res.status(404).json({ error: 'العنصر غير موجود.' });
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return res.status(404).json({ error: 'القسم غير متاح.' });
+  if (!isSectionAllowedForUser(authUser, sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+  const parent = item.parent_item_id ? db.prepare('SELECT * FROM library_items WHERE id = ?').get(item.parent_item_id) : null;
+  const deviceId = resolveClientDeviceId(req, res, true);
+  const favSet = deviceId ? getFavoriteItemIds(db, deviceId) : new Set();
+
+  let siblings = [];
+  let prevItem = null;
+  let nextItem = null;
+  if (['movie', 'video', 'audio', 'image'].includes(item.item_type)) {
+    const raw = item.parent_item_id
+      ? db.prepare("SELECT * FROM library_items WHERE parent_item_id = ? AND item_type IN ('movie', 'video', 'audio', 'image') AND is_hidden = 0").all(item.parent_item_id)
+      : db.prepare("SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND item_type IN ('movie', 'video', 'audio', 'image') AND is_hidden = 0").all(item.section_id);
+    siblings = sortCards(raw.map((r) => serializeItemCard(r, sec, parent, { favoriteIds: favSet })), 'default');
+    const curIdx = siblings.findIndex((s) => Number(s.id) === Number(item.id));
+    if (curIdx > 0) {
+      const p = siblings[curIdx - 1];
+      prevItem = { id: p.id, title: p.title, type: p.type, posterUrl: p.posterUrl, badgeLabel: p.badgeLabel };
+    }
+    if (curIdx >= 0 && curIdx < siblings.length - 1) {
+      const n = siblings[curIdx + 1];
+      nextItem = { id: n.id, title: n.title, type: n.type, posterUrl: n.posterUrl, badgeLabel: n.badgeLabel };
+    }
+  }
+
+  const resumeProgress = deviceId ? getPlaybackProgress(db, deviceId, item.id) : null;
+  const isFavorite = favSet.has(Number(item.id));
+
+  res.json({
+    item: serializeItemCard(item, sec, parent, { isFavorite, resumeProgress }),
+    sectionName: sec ? sec.name : '',
+    breadcrumbs: buildItemBreadcrumbs(item),
+    siblings,
+    prevItem,
+    nextItem,
+    resumeProgress,
+    isFavorite
+  });
+});
+
+// Per-device / per-user playback position persistence APIs
+app.get('/api/playback/progress', (req, res) => {
+  const deviceId = resolveClientDeviceId(req, res, true);
+  const progressMap = deviceId ? getDevicePlaybackProgressMap(db, deviceId) : {};
+  res.json({ progressMap });
+});
+
+app.get('/api/playback/progress/:itemId', (req, res) => {
+  const itemId = Number.parseInt(req.params.itemId, 10);
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    return res.status(400).json({ error: 'معرّف العنصر غير صالح.' });
+  }
+  const deviceId = resolveClientDeviceId(req, res, true);
+  const progress = deviceId ? getPlaybackProgress(db, deviceId, itemId) : null;
+  res.json({ progress });
+});
+
+app.post('/api/playback/progress', express.text({ type: 'text/plain', limit: '4kb' }), (req, res) => {
+  let payload = req.body;
+  if (typeof payload === 'string') {
+    try { payload = JSON.parse(payload); } catch (_e) { payload = null; }
+  }
+  if (!payload || typeof payload !== 'object') {
+    return res.status(400).json({ error: 'بيانات موضع المشاهدة غير صالحة.' });
+  }
+
+  const itemId = Number.parseInt(payload.itemId, 10);
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    return res.status(400).json({ error: 'معرّف العنصر غير صالح.' });
+  }
+  const item = db.prepare('SELECT id, section_id FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId);
+  if (!item) return res.status(404).json({ error: 'العنصر غير موجود.' });
+  const sec = db.prepare('SELECT is_hidden FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || sec.is_hidden) return res.status(404).json({ error: 'القسم غير متاح.' });
+
+  const positionSeconds = Number(payload.positionSeconds);
+  const durationSeconds = Number(payload.durationSeconds || 0);
+  if (!Number.isFinite(positionSeconds) || positionSeconds < 0 || positionSeconds > 86400) {
+    return res.status(400).json({ error: 'قيمة موضع المشاهدة غير صالحة.' });
+  }
+  if (!Number.isFinite(durationSeconds) || durationSeconds < 0 || durationSeconds > 86400) {
+    return res.status(400).json({ error: 'قيمة مدة الفيديو غير صالحة.' });
+  }
+
+  const deviceId = resolveClientDeviceId(req, res, true);
+  const saved = savePlaybackProgress(db, {
+    deviceId,
+    itemId,
+    videoIndex: payload.videoIndex,
+    subtitleIndex: payload.subtitleIndex,
+    positionSeconds,
+    durationSeconds,
+    completed: Boolean(payload.completed)
+  });
+
+  res.json({ ok: true, progress: saved });
+});
+
+app.delete('/api/playback/progress/:itemId', (req, res) => {
+  const itemId = Number.parseInt(req.params.itemId, 10);
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    return res.status(400).json({ error: 'معرّف العنصر غير صالح.' });
+  }
+  const deviceId = resolveClientDeviceId(req, res, false);
+  if (deviceId) deletePlaybackProgress(db, deviceId, itemId);
+  res.json({ ok: true });
+});
+
+app.get('/api/library/article/:id', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const id = Number.parseInt(req.params.id, 10);
+  const item = db.prepare("SELECT * FROM library_items WHERE id = ? AND item_type = 'article' AND is_hidden = 0").get(id);
+  if (!item) return res.status(404).json({ error: 'المقالة غير موجودة.' });
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return res.status(404).json({ error: 'القسم غير متاح.' });
+  if (!isSectionAllowedForUser(authUser, sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+
+  let content = String(item.article_body || '').trim();
+  if (!content && item.full_path && isDiskPathAuthorized(item.full_path) && fs.existsSync(item.full_path)) {
+    const stat = fs.statSync(item.full_path);
+    if (stat.size <= 1024 * 1024) content = fs.readFileSync(item.full_path, 'utf8');
+  }
+
+  res.json({
+    id: item.id,
+    title: String(item.custom_title || '').trim() || item.title,
+    subtitle: item.subtitle || (sec ? sec.name : 'مقالات وتقارير'),
+    views: Number(item.views || 0),
+    content: content || 'لا يوجد نص لهذه المقالة.'
+  });
+});
+
+app.post('/api/library/section/:id/view', (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).end();
+  db.prepare('UPDATE sections SET views = views + 1 WHERE id = ?').run(id);
+  const row = db.prepare('SELECT id, name, views FROM sections WHERE id = ?').get(id);
+  if (row) {
+    logWatchEvent(db, {
+      sectionId: row.id,
+      itemTitle: row.name,
+      mediaType: 'section',
+      actionType: 'browse',
+      clientIp: extractClientIp(req)
+    });
+  }
+  res.json({ id, views: Number(row?.views || 0) });
+});
+
+app.post('/api/library/item/:id/view', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id) || id <= 0) return res.status(400).end();
+  const existing = db.prepare('SELECT id, section_id FROM library_items WHERE id = ? AND is_hidden = 0').get(id);
+  if (!existing) return res.status(404).end();
+  if (!isSectionAllowedForUser(authUser, existing.section_id)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION' });
+  }
+  const ownerKey = resolveClientDeviceId(req, res, true);
+  db.prepare('UPDATE library_items SET views = views + 1 WHERE id = ?').run(id);
+  invalidateSearchCache();
+  const row = db.prepare('SELECT id, section_id, title, custom_title, item_type, views FROM library_items WHERE id = ?').get(id);
+  if (row) {
+    logWatchEvent(db, {
+      itemId: row.id,
+      sectionId: row.section_id,
+      itemTitle: String(row.custom_title || '').trim() || row.title,
+      mediaType: row.item_type,
+      actionType: row.item_type === 'article' ? 'read' : 'view',
+      clientIp: extractClientIp(req),
+      ownerKey
+    });
+  }
+  res.json({ id, views: Number(row?.views || 0) });
+});
+
+function streamCachedImageFile(req, res, { filePath, isRestricted = false, variant = 'full' }) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+    if (!stat.isFile()) return res.status(404).end();
+  } catch (_e) {
+    return res.status(404).end();
+  }
+
+  const safeVariant = ['thumb', 'mobile', 'full'].includes(String(variant || '').toLowerCase())
+    ? String(variant).toLowerCase()
+    : 'full';
+  const meta = getCachedImageMeta(filePath, stat);
+  const mimeType = getMimeType(filePath);
+  const cacheControl = isRestricted
+    ? 'private, max-age=86400, must-revalidate'
+    : 'public, max-age=604800, stale-while-revalidate=86400';
+
+  res.setHeader('Content-Type', mimeType);
+  res.setHeader('ETag', meta.etag);
+  res.setHeader('Last-Modified', meta.lastModified);
+  res.setHeader('Cache-Control', cacheControl);
+  res.setHeader('Vary', 'Accept, Cookie');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Image-Variant', safeVariant);
+  res.setHeader('X-Image-Cache', meta.cacheHit ? 'HIT' : 'MISS');
+  if (meta.dimensions) {
+    res.setHeader('X-Image-Dimensions', `${meta.dimensions.width}x${meta.dimensions.height}`);
+  }
+
+  // Conditional HTTP caching (RFC 9110): 304 Not Modified transfers zero bytes
+  if (
+    matchesIfNoneMatch(req.headers['if-none-match'], meta.etag) ||
+    (!req.headers['if-none-match'] && matchesIfModifiedSince(req.headers['if-modified-since'], stat.mtimeMs))
+  ) {
+    res.setHeader('X-Image-Cache', 'REVALIDATED-304');
+    return res.status(304).end();
+  }
+
+  res.setHeader('Content-Length', stat.size);
+  res.setHeader('Accept-Ranges', 'bytes');
+  if (req.method === 'HEAD') return res.status(200).end();
+
+  // Stream directly from disk in 64KB chunks (never copy large images into RAM)
+  return pipeWithOptionalThrottle(
+    fs.createReadStream(filePath, { highWaterMark: 64 * 1024 }),
+    res,
+    req,
+    0
+  );
+}
+
+app.get('/api/section-poster/:id', (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return res.status(404).end();
+  const authUser = getOptionalAuthUser(req);
+  if (!isSectionAllowedForUser(authUser, sec)) return res.status(403).end();
+  const isRestricted = Boolean(authUser && Array.isArray(authUser.allowedSectionIds) && authUser.allowedSectionIds.length > 0);
+  if (sec.poster_path) {
+    const safePoster = resolveSafeChildFile(POSTERS_DIR, sec.poster_path);
+    if (safePoster) return streamCachedImageFile(req, res, { filePath: safePoster, isRestricted, variant: req.query.variant || 'mobile' });
+  }
+  for (const p of parseScanPaths(sec.scan_paths_json)) {
+    const norm = normalizeDiskPath(p);
+    if (norm && !isBlockedSystemPath(norm) && fs.existsSync(norm)) {
+      try {
+        const found = findFolderPosterFile(fs.readdirSync(norm, { withFileTypes: true }), norm);
+        if (found && isDiskPathAuthorized(found)) {
+          return streamCachedImageFile(req, res, { filePath: found, isRestricted, variant: req.query.variant || 'mobile' });
+        }
+      } catch (_e) { /* ignore */ }
+    }
+  }
+  res.status(404).end();
+});
+
+app.get('/api/item-poster/:id', (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const item = db.prepare('SELECT section_id, parent_item_id, custom_poster_path, selected_poster_path, disk_poster_path, is_hidden FROM library_items WHERE id = ?').get(id);
+  if (!item || item.is_hidden) return res.status(404).end();
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return res.status(404).end();
+  const authUser = getOptionalAuthUser(req);
+  if (!isSectionAllowedForUser(authUser, sec)) return res.status(403).end();
+  const isRestricted = Boolean(authUser && Array.isArray(authUser.allowedSectionIds) && authUser.allowedSectionIds.length > 0);
+  const variant = req.query.variant || 'mobile';
+
+  if (item.custom_poster_path) {
+    const safePoster = resolveSafeChildFile(POSTERS_DIR, item.custom_poster_path);
+    if (safePoster) return streamCachedImageFile(req, res, { filePath: safePoster, isRestricted, variant });
+  }
+  const activeDiskPoster = item.selected_poster_path || item.disk_poster_path;
+  if (activeDiskPoster && isDiskPathAuthorized(activeDiskPoster) && fs.existsSync(activeDiskPoster)) {
+    return streamCachedImageFile(req, res, { filePath: activeDiskPoster, isRestricted, variant });
+  }
+  if (item.parent_item_id) {
+    const parent = db.prepare('SELECT custom_poster_path, selected_poster_path, disk_poster_path FROM library_items WHERE id = ?').get(item.parent_item_id);
+    if (parent?.custom_poster_path) {
+      const safeParent = resolveSafeChildFile(POSTERS_DIR, parent.custom_poster_path);
+      if (safeParent) return streamCachedImageFile(req, res, { filePath: safeParent, isRestricted, variant });
+    }
+    const parentDiskPoster = parent?.selected_poster_path || parent?.disk_poster_path;
+    if (parentDiskPoster && isDiskPathAuthorized(parentDiskPoster) && fs.existsSync(parentDiskPoster)) {
+      return streamCachedImageFile(req, res, { filePath: parentDiskPoster, isRestricted, variant });
+    }
+  }
+  res.status(404).end();
+});
+
+// Phase 10: Dedicated cached image serving endpoint (mobile / thumb / full variants + ETag 304)
+function handleItemImage(req, res) {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).end();
+  const resolved = resolveStreamItem(id);
+  if (!resolved) return res.status(404).end();
+  const authUser = getOptionalAuthUser(req);
+  if (!isSectionAllowedForUser(authUser, resolved.sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+  const preview = getFilePreviewInfo(resolved.filePath, resolved.item.item_type);
+  if (preview.previewType !== 'image') {
+    return res.status(400).json({ error: 'NOT_AN_IMAGE', message: 'العنصر المطلوب ليس صورة.' });
+  }
+  const isRestricted = Boolean(authUser && Array.isArray(authUser.allowedSectionIds) && authUser.allowedSectionIds.length > 0);
+  return streamCachedImageFile(req, res, {
+    filePath: resolved.filePath,
+    isRestricted,
+    variant: req.query.variant || 'mobile'
+  });
+}
+
+app.get('/api/image/:id', handleItemImage);
+app.head('/api/image/:id', handleItemImage);
+
+// ============================================================================
+// 9. HTTP Range Streaming, Resumable Downloads & File Previews (Zero RAM Copy)
+// ============================================================================
+function resolveStreamItem(itemId, videoIndex = null) {
+  const item = db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId);
+  if (!item || item.item_type === 'folder') return null;
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return null;
+
+  let filePath = item.full_path;
+  if (item.item_type === 'movie') {
+    const assets = parseMovieAssetsJson(item.media_assets_json);
+    if (videoIndex !== null) {
+      if (!Number.isInteger(videoIndex) || videoIndex < 0 || videoIndex >= assets.videos.length) {
+        return null;
+      }
+      filePath = assets.videos[videoIndex].path;
+    } else if (item.selected_video_path) {
+      filePath = item.selected_video_path;
+    } else if (assets.videos.length > 0) {
+      filePath = assets.videos[0].path;
+    }
+  } else if (videoIndex !== null && videoIndex !== 0) {
+    return null;
+  }
+
+  if (!filePath || !isDiskPathAuthorized(filePath) || !fs.existsSync(filePath)) return null;
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile()) return null;
+  return { item, sec, stat, filePath, mimeType: getMimeType(filePath) };
+}
+
+function getEffectiveRateKbps(sec, mode) {
+  if (getSetting(db, 'enable_speed_limit', '0') !== '1') return 0;
+  const secRate = mode === 'download' ? Number(sec.download_speed_kbps || 0) : Number(sec.view_speed_kbps || 0);
+  if (secRate > 0) return secRate;
+  const globalKey = mode === 'download' ? 'global_download_speed_kbps' : 'global_view_speed_kbps';
+  return Number.parseInt(getSetting(db, globalKey, '0'), 10) || 0;
+}
+
+function pipeWithOptionalThrottle(readStream, res, req, rateKbps) {
+  serverRuntime.activeStreams += 1;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    serverRuntime.activeStreams = Math.max(0, serverRuntime.activeStreams - 1);
+    readStream.destroy();
+  };
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('finish', cleanup);
+  readStream.on('error', () => {
+    cleanup();
+    if (!res.headersSent) res.status(500).end();
+    else res.end();
+  });
+
+  if (rateKbps > 0) {
+    const limiter = new RateLimitStream(rateKbps);
+    readStream.pipe(limiter).pipe(res);
+  } else {
+    readStream.pipe(res);
+  }
+}
+
+function handleItemStream(req, res, videoIndex = null) {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).send('Invalid ID');
+  const resolved = resolveStreamItem(id, videoIndex);
+  if (!resolved) return res.status(404).send('File not found');
+  if (!isSectionAllowedForUser(getOptionalAuthUser(req), resolved.sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+
+  const { sec, stat, filePath, mimeType } = resolved;
+  const totalSize = stat.size;
+  const contentType = mimeType || getMimeType(filePath);
+  const rateKbps = getEffectiveRateKbps(sec, 'view');
+  const etag = buildStrongFileEtag(stat);
+  const lastModified = new Date(stat.mtimeMs).toUTCString();
+
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('ETag', etag);
+  res.setHeader('Last-Modified', lastModified);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-cache');
+
+  const rangeHeader = req.headers.range;
+  const useRange = Boolean(rangeHeader) && evaluateIfRange(req.headers['if-range'], etag, lastModified);
+  if (useRange) {
+    const parsed = parseSingleByteRange(rangeHeader, totalSize);
+    if (!parsed.ok) {
+      res.setHeader('Content-Range', `bytes */${totalSize}`);
+      return res.status(416).end();
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${parsed.start}-${parsed.end}/${totalSize}`);
+    res.setHeader('Content-Length', parsed.chunkLength);
+    if (req.method === 'HEAD') return res.end();
+    return pipeWithOptionalThrottle(
+      fs.createReadStream(filePath, { start: parsed.start, end: parsed.end, highWaterMark: 64 * 1024 }),
+      res,
+      req,
+      rateKbps
+    );
+  }
+
+  res.status(200);
+  res.setHeader('Content-Length', totalSize);
+  if (req.method === 'HEAD') return res.end();
+  return pipeWithOptionalThrottle(
+    fs.createReadStream(filePath, { highWaterMark: 64 * 1024 }),
+    res,
+    req,
+    rateKbps
+  );
+}
+
+function handleItemDownload(req, res, videoIndex = null) {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'INVALID_ID', message: 'معرّف الملف غير صالح.' });
+  const resolved = resolveStreamItem(id, videoIndex);
+  if (!resolved) return res.status(404).json({ error: 'FILE_NOT_FOUND', message: 'الملف غير موجود أو غير مصرح بالوصول إليه.' });
+  const authUser = getOptionalAuthUser(req);
+  if (!isSectionAllowedForUser(authUser, resolved.sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+
+  const { item, sec, stat, filePath, mimeType } = resolved;
+  if (getSetting(db, 'global_allow_downloads', '1') === '0' || !sec.allow_downloads) {
+    return res.status(403).json({ error: 'DOWNLOADS_DISABLED', message: 'التنزيلات معطلة لهذا القسم حالياً.' });
+  }
+
+  // Enforce allowed download file types (allowlist + hard-blocked security extensions)
+  const dlPerm = evaluateDownloadPermission(filePath, getAllowedDownloadExtensionsSetting());
+  if (!dlPerm.allowed) {
+    logger.security('تم منع تنزيل ملف بامتداد غير مسموح به', {
+      ip: extractClientIp(req),
+      itemId: id,
+      ext: dlPerm.ext,
+      fileName: path.basename(filePath)
+    });
+    return res.status(403).json({
+      error: 'FILE_TYPE_NOT_ALLOWED',
+      extension: dlPerm.ext,
+      message: dlPerm.reason
+    });
+  }
+
+  const fileName = path.basename(filePath);
+  const asciiFallback = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_') || `file${path.extname(filePath) || ''}`;
+  const rateKbps = getEffectiveRateKbps(sec, 'download');
+  const totalSize = stat.size;
+  const etag = buildStrongFileEtag(stat);
+  const lastModified = new Date(stat.mtimeMs).toUTCString();
+
+  res.setHeader('Content-Type', mimeType || getMimeType(filePath));
+  res.setHeader('Content-Disposition', `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('ETag', etag);
+  res.setHeader('Last-Modified', lastModified);
+  res.setHeader('X-File-Size', String(totalSize));
+  res.setHeader('X-Supports-Resume', 'true');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+
+  if (req.method === 'GET' && !req.headers.range) {
+    try {
+      const ownerKey = resolveClientDeviceId(req, res, false);
+      db.prepare('UPDATE library_items SET views = views + 1 WHERE id = ?').run(id);
+      logWatchEvent(db, {
+        itemId: item.id,
+        sectionId: item.section_id,
+        itemTitle: String(item.custom_title || '').trim() || item.title,
+        mediaType: item.item_type,
+        actionType: 'download',
+        clientIp: extractClientIp(req),
+        ownerKey
+      });
+    } catch (_e) { /* ignore */ }
+  }
+
+  // RFC 7233 / RFC 9110 resumable download with If-Range integrity check
+  const rangeHeader = req.headers.range;
+  const canHonorRange = Boolean(rangeHeader) && evaluateIfRange(req.headers['if-range'], etag, lastModified);
+  if (canHonorRange) {
+    const parsed = parseSingleByteRange(rangeHeader, totalSize);
+    if (!parsed.ok) {
+      res.setHeader('Content-Range', `bytes */${totalSize}`);
+      return res.status(416).end();
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${parsed.start}-${parsed.end}/${totalSize}`);
+    res.setHeader('Content-Length', parsed.chunkLength);
+    if (req.method === 'HEAD') return res.end();
+    return pipeWithOptionalThrottle(
+      fs.createReadStream(filePath, { start: parsed.start, end: parsed.end, highWaterMark: 64 * 1024 }),
+      res,
+      req,
+      rateKbps
+    );
+  }
+
+  res.status(200);
+  res.setHeader('Content-Length', totalSize);
+  if (req.method === 'HEAD') return res.end();
+  return pipeWithOptionalThrottle(
+    fs.createReadStream(filePath, { highWaterMark: 64 * 1024 }),
+    res,
+    req,
+    rateKbps
+  );
+}
+
+// Inline media & documents endpoint (Images, Video, Audio, PDF, Text) with HTTP Range & Image Caching
+function handleItemMediaInline(req, res) {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'معرّف الملف غير صالح.' });
+  const resolved = resolveStreamItem(id);
+  if (!resolved) return res.status(404).json({ error: 'الملف غير موجود أو غير مصرح بالوصول إليه.' });
+  const authUser = getOptionalAuthUser(req);
+  if (!isSectionAllowedForUser(authUser, resolved.sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+
+  const preview = getFilePreviewInfo(resolved.filePath, resolved.item.item_type);
+  if (preview.previewType === 'image' && !req.headers.range) {
+    const isRestricted = Boolean(authUser && Array.isArray(authUser.allowedSectionIds) && authUser.allowedSectionIds.length > 0);
+    return streamCachedImageFile(req, res, {
+      filePath: resolved.filePath,
+      isRestricted,
+      variant: req.query.variant || 'full'
+    });
+  }
+
+  // Prevent active script execution if someone previews an HTML/SVG file inline
+  const extLower = path.extname(resolved.filePath).toLowerCase();
+  if (extLower === '.html' || extLower === '.htm' || extLower === '.svg' || extLower === '.xml') {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  }
+
+  const fileName = path.basename(resolved.filePath);
+  const asciiFallback = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_') || `file${path.extname(resolved.filePath) || ''}`;
+  res.setHeader('Content-Disposition', `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+  return handleItemStream(req, res);
+}
+
+// Phase 10: File metadata endpoint (exact size before download, resume support, allowlist status, dimensions)
+function handleItemFileInfo(req, res) {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'INVALID_ID', message: 'معرّف الملف غير صالح.' });
+  const videoIdx = req.query.videoIndex !== undefined ? Number.parseInt(req.query.videoIndex, 10) : null;
+  const resolved = resolveStreamItem(id, Number.isInteger(videoIdx) ? videoIdx : null);
+  if (!resolved) return res.status(404).json({ error: 'FILE_NOT_FOUND', message: 'الملف غير موجود أو غير مصرح بالوصول إليه.' });
+  const authUser = getOptionalAuthUser(req);
+  if (!isSectionAllowedForUser(authUser, resolved.sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+
+  const { item, sec, stat, filePath, mimeType } = resolved;
+  const globalAllowDl = getSetting(db, 'global_allow_downloads', '1') !== '0';
+  const secAllowDl = Boolean(sec.allow_downloads);
+  const dlPerm = evaluateDownloadPermission(filePath, getAllowedDownloadExtensionsSetting());
+  const downloadAllowed = globalAllowDl && secAllowDl && dlPerm.allowed;
+  const downloadBlockedReason = !globalAllowDl || !secAllowDl
+    ? 'التنزيلات معطلة لهذا القسم حالياً.'
+    : (dlPerm.allowed ? '' : dlPerm.reason);
+
+  const previewInfo = getFilePreviewInfo(filePath, item.item_type);
+  const etag = buildStrongFileEtag(stat);
+  const lastModified = new Date(stat.mtimeMs).toUTCString();
+  const imageMeta = previewInfo.previewType === 'image' ? getCachedImageMeta(filePath, stat) : null;
+  const fileName = path.basename(filePath);
+  const imageBust = encodeURIComponent(`${Math.floor(stat.mtimeMs)}_${stat.size}`);
+
+  res.setHeader('X-File-Size', String(stat.size));
+  res.setHeader('ETag', etag);
+  res.setHeader('Last-Modified', lastModified);
+  res.setHeader('Accept-Ranges', 'bytes');
+  if (req.method === 'HEAD') return res.status(200).end();
+
+  return res.json({
+    id: item.id,
+    title: String(item.custom_title || '').trim() || item.title,
+    fileName,
+    extension: dlPerm.ext || path.extname(filePath).toLowerCase(),
+    mimeType,
+    fileSize: stat.size,
+    fileSizeFormatted: formatFileSize(stat.size),
+    etag,
+    lastModified,
+    supportsResume: true,
+    downloadAllowed,
+    downloadBlockedReason,
+    downloadUrl: downloadAllowed
+      ? (Number.isInteger(videoIdx) ? `/api/movie/${item.id}/video/${videoIdx}?download=1` : `/download/item/${item.id}`)
+      : null,
+    mediaUrl: `/media/item/${item.id}`,
+    mobileImageUrl: previewInfo.previewType === 'image' ? `/api/image/${item.id}?variant=mobile&v=${imageBust}` : null,
+    fullImageUrl: previewInfo.previewType === 'image' ? `/api/image/${item.id}?variant=full&v=${imageBust}` : null,
+    previewType: previewInfo.previewType,
+    previewSupported: previewInfo.supported,
+    imageDimensions: imageMeta ? imageMeta.dimensions : null,
+    imageCacheStats: getImageCacheStats()
+  });
+}
+
+// Phase 10: Safe inline file preview endpoint (capped 128KB text streaming, PDF/Image/Audio/Video descriptors)
+async function handleItemFilePreview(req, res) {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'INVALID_ID', message: 'معرّف الملف غير صالح.' });
+  const resolved = resolveStreamItem(id);
+  if (!resolved) return res.status(404).json({ error: 'FILE_NOT_FOUND', message: 'الملف غير موجود أو غير مصرح بالوصول إليه.' });
+  const authUser = getOptionalAuthUser(req);
+  if (!isSectionAllowedForUser(authUser, resolved.sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+
+  const { item, sec, stat, filePath, mimeType } = resolved;
+  const previewInfo = getFilePreviewInfo(filePath, item.item_type);
+  const globalAllowDl = getSetting(db, 'global_allow_downloads', '1') !== '0';
+  const dlPerm = evaluateDownloadPermission(filePath, getAllowedDownloadExtensionsSetting());
+  const downloadAllowed = globalAllowDl && Boolean(sec.allow_downloads) && dlPerm.allowed;
+  const fileName = path.basename(filePath);
+  const basePayload = {
+    id: item.id,
+    title: String(item.custom_title || '').trim() || item.title,
+    fileName,
+    extension: previewInfo.ext,
+    mimeType,
+    fileSize: stat.size,
+    fileSizeFormatted: formatFileSize(stat.size),
+    previewType: previewInfo.previewType,
+    previewSupported: previewInfo.supported,
+    supportsResume: true,
+    downloadAllowed,
+    downloadBlockedReason: downloadAllowed ? '' : (!globalAllowDl || !sec.allow_downloads ? 'التنزيلات معطلة لهذا القسم.' : dlPerm.reason),
+    downloadUrl: downloadAllowed ? `/download/item/${item.id}` : null
+  };
+
+  if (previewInfo.previewType === 'text') {
+    try {
+      const textPreview = await readTextPreviewStreamSafe(filePath, 131072);
+      if (textPreview.binaryDetected) {
+        return res.json({ ...basePayload, previewType: 'none', previewSupported: false });
+      }
+      return res.json({
+        ...basePayload,
+        text: textPreview.text,
+        truncated: textPreview.truncated,
+        previewBytes: textPreview.previewBytes,
+        totalBytes: textPreview.totalBytes
+      });
+    } catch (err) {
+      logger.error('تعذر قراءة معاينة الملف النصي', err, { itemId: id });
+      return res.status(500).json({ error: 'PREVIEW_FAILED', message: 'تعذر تحميل معاينة الملف.' });
+    }
+  }
+
+  if (previewInfo.previewType === 'image') {
+    const meta = getCachedImageMeta(filePath, stat);
+    const bust = encodeURIComponent(`${Math.floor(stat.mtimeMs)}_${stat.size}`);
+    return res.json({
+      ...basePayload,
+      mobileUrl: `/api/image/${item.id}?variant=mobile&v=${bust}`,
+      fullUrl: `/api/image/${item.id}?variant=full&v=${bust}`,
+      dimensions: meta.dimensions
+    });
+  }
+
+  if (previewInfo.previewType === 'pdf') {
+    return res.json({
+      ...basePayload,
+      embedUrl: `/media/item/${item.id}`
+    });
+  }
+
+  if (previewInfo.previewType === 'audio' || previewInfo.previewType === 'video') {
+    return res.json({
+      ...basePayload,
+      streamUrl: `/stream/item/${item.id}`
+    });
+  }
+
+  return res.json(basePayload);
+}
+
+function handleMovieVideoByIndex(req, res) {
+  const idx = Number.parseInt(req.params.index, 10);
+  if (!Number.isInteger(idx) || idx < 0) return res.status(400).send('Invalid video index');
+  if (req.query.download === '1') {
+    return handleItemDownload(req, res, idx);
+  }
+  return handleItemStream(req, res, idx);
+}
+
+app.get('/stream/item/:id', (req, res) => handleItemStream(req, res));
+app.head('/stream/item/:id', (req, res) => handleItemStream(req, res));
+app.get('/api/stream/:id', (req, res) => handleItemStream(req, res));
+app.head('/api/stream/:id', (req, res) => handleItemStream(req, res));
+app.get('/media/item/:id', handleItemMediaInline);
+app.head('/media/item/:id', handleItemMediaInline);
+app.get('/api/media/:id', handleItemMediaInline);
+app.head('/api/media/:id', handleItemMediaInline);
+app.get('/download/item/:id', (req, res) => handleItemDownload(req, res));
+app.head('/download/item/:id', (req, res) => handleItemDownload(req, res));
+app.get('/api/download/:id', (req, res) => handleItemDownload(req, res));
+app.head('/api/download/:id', (req, res) => handleItemDownload(req, res));
+app.get('/api/file/:id/info', handleItemFileInfo);
+app.head('/api/file/:id/info', handleItemFileInfo);
+app.get('/api/file/:id/preview', handleItemFilePreview);
+
+// Movie Multi-Asset Endpoints (Multiple Videos, Subtitles -> WebVTT/Raw, Cover Images)
+app.get('/api/movie/:id/video/:index', handleMovieVideoByIndex);
+app.head('/api/movie/:id/video/:index', handleMovieVideoByIndex);
+
+app.get('/api/movie/:id/subtitle/:index', (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const idx = Number.parseInt(req.params.index, 10);
+  if (!Number.isInteger(id) || !Number.isInteger(idx) || idx < 0) {
+    return res.status(400).json({ error: 'معرّف الترجمة غير صالح.' });
+  }
+  const item = db.prepare("SELECT * FROM library_items WHERE id = ? AND item_type IN ('movie', 'video') AND is_hidden = 0").get(id);
+  if (!item) return res.status(404).json({ error: 'الفيلم غير موجود.' });
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return res.status(404).json({ error: 'القسم غير متاح.' });
+  if (!isSectionAllowedForUser(getOptionalAuthUser(req), sec)) {
+    return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+
+  const subList = item.item_type === 'movie'
+    ? parseMovieAssetsJson(item.media_assets_json).subtitles
+    : discoverSiblingSubtitlesForVideo(item);
+  const sub = subList[idx];
+  if (!sub || !sub.path || !isDiskPathAuthorized(sub.path) || !fs.existsSync(sub.path)) {
+    return res.status(404).json({ error: 'ملف الترجمة غير موجود أو غير مصرح به.' });
+  }
+
+  try {
+    const st = fs.statSync(sub.path);
+    if (!st.isFile() || st.size > 10 * 1024 * 1024) {
+      return res.status(400).json({ error: 'ملف الترجمة غير صالح أو يتجاوز الحجم المسموح.' });
+    }
+    if (req.query.raw === '1') {
+      const fileName = path.basename(sub.path);
+      const asciiFallback = fileName.replace(/[^\x20-\x7E]/g, '_') || `subtitle${sub.ext || '.srt'}`;
+      res.setHeader('Content-Type', getMimeType(sub.path));
+      res.setHeader('Content-Disposition', `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+      return res.sendFile(sub.path);
+    }
+    const rawBuf = fs.readFileSync(sub.path);
+    const vtt = convertSubtitleBufferToVtt(rawBuf, sub.ext || path.extname(sub.path));
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.send(vtt);
+  } catch (err) {
+    logger.error('تعذر قراءة ملف الترجمة', err, { itemId: id, subPath: sub.path });
+    return res.status(500).json({ error: 'تعذر قراءة ملف الترجمة.' });
+  }
+});
+
+app.get('/api/movie/:id/image/:index', (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const idx = Number.parseInt(req.params.index, 10);
+  if (!Number.isInteger(id) || !Number.isInteger(idx) || idx < 0) return res.status(400).end();
+  const item = db.prepare("SELECT * FROM library_items WHERE id = ? AND item_type = 'movie' AND is_hidden = 0").get(id);
+  if (!item) return res.status(404).end();
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!sec || isSectionEffectivelyHidden(sec)) return res.status(404).end();
+  const authUser = getOptionalAuthUser(req);
+  if (!isSectionAllowedForUser(authUser, sec)) return res.status(403).end();
+
+  const assets = parseMovieAssetsJson(item.media_assets_json);
+  const img = assets.images[idx];
+  if (!img || !img.path || !isDiskPathAuthorized(img.path) || !fs.existsSync(img.path)) {
+    return res.status(404).end();
+  }
+  const isRestricted = Boolean(authUser && Array.isArray(authUser.allowedSectionIds) && authUser.allowedSectionIds.length > 0);
+  return streamCachedImageFile(req, res, { filePath: img.path, isRestricted, variant: req.query.variant || 'full' });
+});
+
+// Live TV Public
+app.get('/api/live', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM live_channels WHERE is_active = 1 ORDER BY id DESC').all();
+  res.json({
+    channels: rows.map((ch) => ({
+      id: ch.id,
+      name: ch.name,
+      category: ch.category,
+      streamUrl: ch.stream_url,
+      posterUrl: ch.poster_path ? `/uploads/posters/${encodeURIComponent(path.basename(ch.poster_path))}` : '',
+      description: ch.description,
+      views: Number(ch.views || 0)
+    }))
+  });
+});
+
+app.post('/api/live/:id/view', (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).end();
+  db.prepare('UPDATE live_channels SET views = views + 1 WHERE id = ?').run(id);
+  const row = db.prepare('SELECT id, name, views FROM live_channels WHERE id = ?').get(id);
+  if (row) {
+    logWatchEvent(db, {
+      itemTitle: row.name,
+      mediaType: 'live',
+      actionType: 'stream',
+      clientIp: extractClientIp(req)
+    });
+  }
+  res.json({ id, views: Number(row?.views || 0) });
+});
+
+// Subscriber Requests, Reports & Messages (protected by per-IP flood limiter)
+app.post('/api/public/requests', (req, res) => {
+  const rl = checkPublicWriteRateLimit(extractClientIp(req));
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `تم تجاوز الحد المسموح للإرسال. يرجى الانتظار ${rl.retrySec} ثانية.` });
+  }
+  const requesterName = String(req.body?.requesterName || 'مشترك').trim().slice(0, 60) || 'مشترك';
+  const itemTitle = String(req.body?.itemTitle || '').trim().slice(0, 140);
+  const sectionName = String(req.body?.sectionName || '').trim().slice(0, 80);
+  const notes = String(req.body?.notes || '').trim().slice(0, 500);
+  if (!itemTitle) return res.status(400).json({ error: 'يرجى كتابة اسم الفيلم أو المسلسل أو البرنامج المطلوب.' });
+
+  db.prepare(`
+    INSERT INTO subscriber_requests (requester_name, item_title, section_name, notes)
+    VALUES (?, ?, ?, ?)
+  `).run(requesterName, itemTitle, sectionName, notes);
+  logActivity(db, requesterName, 'طلب محتوى جديد', itemTitle);
+  res.status(201).json({ ok: true });
+});
+
+app.post('/api/public/reports', (req, res) => {
+  const rl = checkPublicWriteRateLimit(extractClientIp(req));
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `تم تجاوز الحد المسموح للإرسال. يرجى الانتظار ${rl.retrySec} ثانية.` });
+  }
+  const itemId = req.body?.itemId ? Number.parseInt(req.body.itemId, 10) : null;
+  const itemTitle = String(req.body?.itemTitle || '').trim().slice(0, 140);
+  const reason = String(req.body?.reason || '').trim().slice(0, 120);
+  const details = String(req.body?.details || '').trim().slice(0, 500);
+  if (!reason) return res.status(400).json({ error: 'يرجى تحديد سبب التبليغ.' });
+
+  db.prepare(`
+    INSERT INTO subscriber_reports (item_id, item_title, reason, details)
+    VALUES (?, ?, ?, ?)
+  `).run(Number.isFinite(itemId) ? itemId : null, itemTitle, reason, details);
+  logActivity(db, 'مشترك', 'تبليغ عن عطل', `${itemTitle}: ${reason}`, 'warn');
+  res.status(201).json({ ok: true });
+});
+
+app.post('/api/public/messages', (req, res) => {
+  const rl = checkPublicWriteRateLimit(extractClientIp(req));
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `تم تجاوز الحد المسموح للإرسال. يرجى الانتظار ${rl.retrySec} ثانية.` });
+  }
+  const senderName = String(req.body?.senderName || 'مشترك').trim().slice(0, 60) || 'مشترك';
+  const subject = String(req.body?.subject || 'رسالة من مشترك').trim().slice(0, 120);
+  const body = String(req.body?.body || '').trim().slice(0, 1000);
+  if (!body) return res.status(400).json({ error: 'يرجى كتابة نص الرسالة.' });
+
+  db.prepare('INSERT INTO subscriber_messages (sender_name, subject, body) VALUES (?, ?, ?)').run(senderName, subject, body);
+  logActivity(db, senderName, 'رسالة جديدة', subject);
+  res.status(201).json({ ok: true });
+});
+
+// ============================================================================
+// 9B. Public User Auth, Profile, Preferences, Sessions & Self-Service APIs
+// ============================================================================
+function serializeSafeUserRow(row, sessionId = '') {
+  if (!row) return null;
+  const permissions = getRolePermissions(row.role, row.permissions_json);
+  const avatarPath = String(row.avatar_path || '').trim();
+  const obj = {
+    id: Number(row.id),
+    username: row.username,
+    displayName: row.display_name || row.username,
+    avatarPath,
+    avatarUrl: avatarPath ? `/uploads/avatars/${encodeURIComponent(avatarPath)}` : '',
+    role: row.role,
+    permissions,
+    allowedSectionIds: parseAllowedSectionIds(row.allowed_sections_json),
+    preferences: parseUserPreferences(row.preferences_json),
+    isActive: Boolean(row.is_active),
+    lastLoginAt: row.last_login_at || null,
+    sessionId: sessionId || ''
+  };
+  obj.canAccessAdmin = canAccessAdminPanel(obj);
+  return obj;
+}
+
+function getRequestSessionMeta(req) {
+  return {
+    ipAddress: extractClientIp(req),
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 220)
+  };
+}
+
+function handleSelfChangePassword(req, res, currentUser) {
+  const clientIp = extractClientIp(req);
+  const rateCheck = checkLoginRateLimit(clientIp);
+  if (!rateCheck.allowed) {
+    return res.status(429).json({
+      error: `تم تجاوز عدد المحاولات المسموح بها. يرجى المحاولة بعد ${rateCheck.waitMin} دقيقة.`
+    });
+  }
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '').trim();
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: 'يرجى إدخال كلمة المرور الحالية والجديدة.' });
+  }
+  if (newPassword.length < 6) {
+    return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تتكون من 6 أحرف على الأقل.' });
+  }
+  if (newPassword === currentPassword) {
+    return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تختلف عن الكلمة الحالية.' });
+  }
+
+  const row = db.prepare('SELECT * FROM admin_users WHERE id = ? AND is_active = 1').get(currentUser.id);
+  if (!row || !verifyPassword(currentPassword, row.password_salt, row.password_hash)) {
+    recordLoginFailure(clientIp);
+    return res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
+  }
+  clearLoginFailures(clientIp);
+
+  const { salt, hash } = hashPassword(newPassword);
+  db.prepare('UPDATE admin_users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, row.id);
+  // Invalidate all existing sessions across all devices, then issue a fresh session for this device
+  db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(row.id);
+
+  const meta = getRequestSessionMeta(req);
+  const freshToken = createAdminSession(db, row.id, true, meta);
+  setSessionCookie(res, freshToken, true);
+
+  logAuthEvent(db, {
+    userId: row.id,
+    username: row.username,
+    displayName: row.display_name || row.username,
+    role: row.role,
+    eventType: 'password_changed',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: 'قام المستخدم بتغيير كلمة المرور وإنهاء الجلسات السابقة'
+  });
+  logActivity(db, row.username, 'تغيير كلمة المرور', 'تم تغيير كلمة المرور وتجديد الجلسة بأمان');
+
+  return res.json({
+    ok: true,
+    token: freshToken,
+    user: validateAdminSession(db, freshToken)
+  });
+}
+
+app.get('/api/auth/me', (req, res) => {
+  const user = getOptionalAuthUser(req);
+  const count = db.prepare('SELECT COUNT(*) AS cnt FROM admin_users WHERE is_active = 1').get();
+  res.json({
+    authenticated: Boolean(user),
+    hasAccounts: Boolean(count && count.cnt > 0),
+    user: user || null
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const meta = getRequestSessionMeta(req);
+  const rateCheck = checkLoginRateLimit(meta.ipAddress);
+  if (!rateCheck.allowed) {
+    return res.status(429).json({
+      error: `تم تجاوز عدد محاولات الدخول الفاشلة. يرجى المحاولة بعد ${rateCheck.waitMin} دقيقة.`
+    });
+  }
+
+  const username = String(req.body?.username || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const remember = req.body?.remember !== false;
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'يرجى إدخال اسم المستخدم وكلمة المرور.' });
+  }
+
+  const row = db.prepare('SELECT * FROM admin_users WHERE LOWER(username) = ?').get(username);
+  if (!row || !verifyPassword(password, row.password_salt, row.password_hash)) {
+    recordLoginFailure(meta.ipAddress);
+    logAuthEvent(db, {
+      userId: row ? Number(row.id) : null,
+      username: username || 'unknown',
+      displayName: row ? (row.display_name || row.username) : '',
+      role: row ? row.role : '',
+      eventType: 'login_failed',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: 'محاولة تسجيل دخول بكلمة مرور أو اسم مستخدم غير صحيح (المجلة)'
+    });
+    logActivity(db, username || 'unknown', 'محاولة دخول فاشلة', `فشل تسجيل الدخول في المجلة (${meta.ipAddress})`, 'warn');
+    return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة.' });
+  }
+
+  if (!row.is_active) {
+    logAuthEvent(db, {
+      userId: Number(row.id),
+      username: row.username,
+      displayName: row.display_name || row.username,
+      role: row.role,
+      eventType: 'login_blocked_disabled',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: 'محاولة دخول بحساب معطّل'
+    });
+    return res.status(403).json({ error: 'ACCOUNT_DISABLED', message: 'تم تعطيل هذا الحساب. يرجى مراجعة إدارة المجلة.' });
+  }
+
+  clearLoginFailures(meta.ipAddress);
+  db.prepare("UPDATE admin_users SET last_login_at = datetime('now') WHERE id = ?").run(row.id);
+  const token = createAdminSession(db, row.id, remember, meta);
+  setSessionCookie(res, token, remember);
+
+  const sessionUser = validateAdminSession(db, token) || serializeSafeUserRow(row);
+  logAuthEvent(db, {
+    userId: Number(row.id),
+    username: row.username,
+    displayName: row.display_name || row.username,
+    role: row.role,
+    eventType: 'login_success',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: 'تسجيل دخول ناجح إلى مجلة الكامل'
+  });
+  logActivity(db, row.username, 'تسجيل دخول', 'دخول ناجح إلى واجهة مجلة الكامل');
+
+  return res.json({
+    ok: true,
+    token,
+    user: sessionUser
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const { token, viaCookie } = extractTokenInfo(req);
+  if (viaCookie && !isSameOriginMutation(req)) {
+    return res.status(403).json({ error: 'CSRF_BLOCKED', message: 'تم رفض الطلب لحماية الجلسة.' });
+  }
+  const meta = getRequestSessionMeta(req);
+  if (token) {
+    const user = validateAdminSession(db, token);
+    db.prepare('DELETE FROM admin_sessions WHERE token = ?').run(token);
+    if (user) {
+      logAuthEvent(db, {
+        userId: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        eventType: 'logout',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        details: 'تسجيل خروج من مجلة الكامل'
+      });
+    }
+  }
+  clearSessionCookie(res);
+  return res.json({ ok: true });
+});
+
+app.post('/api/auth/logout-all', requireAuthenticatedUser, (req, res) => {
+  const meta = getRequestSessionMeta(req);
+  db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(req.authUser.id);
+  clearSessionCookie(res);
+  logAuthEvent(db, {
+    userId: req.authUser.id,
+    username: req.authUser.username,
+    displayName: req.authUser.displayName,
+    role: req.authUser.role,
+    eventType: 'session_revoked',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: 'إنهاء جميع جلسات الحساب على كافة الأجهزة'
+  });
+  return res.json({ ok: true });
+});
+
+app.put('/api/auth/profile', requireAuthenticatedUser, (req, res) => {
+  const existing = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(req.authUser.id);
+  if (!existing) return res.status(404).json({ error: 'الحساب غير موجود.' });
+
+  const displayName = req.body?.displayName !== undefined
+    ? (String(req.body.displayName).trim().slice(0, 80) || existing.display_name)
+    : existing.display_name;
+
+  let avatarPath = String(existing.avatar_path || '');
+  if (req.body?.clearAvatar) {
+    if (avatarPath) deleteAvatarFile(avatarPath);
+    avatarPath = '';
+  } else if (req.body?.avatarDataUrl) {
+    try {
+      const saved = saveBase64Avatar(req.body.avatarDataUrl, `u${existing.id}`);
+      if (avatarPath) deleteAvatarFile(avatarPath);
+      avatarPath = saved;
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  }
+
+  db.prepare('UPDATE admin_users SET display_name = ?, avatar_path = ? WHERE id = ?')
+    .run(displayName, avatarPath, existing.id);
+
+  logActivity(db, existing.username, 'تحديث الملف الشخصي', displayName);
+  const updated = validateAdminSession(db, req.authToken);
+  return res.json({ ok: true, user: updated });
+});
+
+app.put('/api/auth/preferences', requireAuthenticatedUser, (req, res) => {
+  const existing = db.prepare('SELECT id, preferences_json FROM admin_users WHERE id = ?').get(req.authUser.id);
+  if (!existing) return res.status(404).json({ error: 'الحساب غير موجود.' });
+
+  const currentPrefs = parseUserPreferences(existing.preferences_json);
+  const incoming = req.body?.preferences && typeof req.body.preferences === 'object'
+    ? req.body.preferences
+    : (req.body || {});
+  const nextPrefs = sanitizeUserPreferences({ ...currentPrefs, ...incoming });
+
+  db.prepare('UPDATE admin_users SET preferences_json = ? WHERE id = ?')
+    .run(JSON.stringify(nextPrefs), existing.id);
+
+  return res.json({ ok: true, preferences: nextPrefs });
+});
+
+app.post('/api/auth/change-password', requireAuthenticatedUser, (req, res) => {
+  return handleSelfChangePassword(req, res, req.authUser);
+});
+
+app.get('/api/auth/sessions', requireAuthenticatedUser, (req, res) => {
+  const rows = db.prepare(`
+    SELECT session_id, remember, ip_address, user_agent, created_at_ms, last_active_at_ms, expires_at_ms, token
+    FROM admin_sessions
+    WHERE user_id = ? AND expires_at_ms > ?
+    ORDER BY last_active_at_ms DESC, created_at_ms DESC
+  `).all(req.authUser.id, Date.now());
+
+  res.json({
+    sessions: rows.map((r) => ({
+      sessionId: r.session_id || '',
+      isCurrent: r.token === req.authToken,
+      remember: Boolean(r.remember),
+      ipAddress: r.ip_address || '',
+      userAgent: r.user_agent || '',
+      createdAt: new Date(Number(r.created_at_ms || 0)).toISOString(),
+      lastActiveAt: new Date(Number(r.last_active_at_ms || r.created_at_ms || 0)).toISOString(),
+      expiresAt: new Date(Number(r.expires_at_ms || 0)).toISOString()
+    }))
+  });
+});
+
+app.delete('/api/auth/sessions/:sessionId', requireAuthenticatedUser, (req, res) => {
+  const sessionId = String(req.params.sessionId || '').trim();
+  if (!sessionId) return res.status(400).json({ error: 'معرّف الجلسة غير صالح.' });
+  const target = db.prepare('SELECT token, session_id FROM admin_sessions WHERE session_id = ? AND user_id = ?')
+    .get(sessionId, req.authUser.id);
+  if (!target) return res.status(404).json({ error: 'الجلسة غير موجودة.' });
+
+  db.prepare('DELETE FROM admin_sessions WHERE session_id = ? AND user_id = ?').run(sessionId, req.authUser.id);
+  const wasCurrent = target.token === req.authToken;
+  if (wasCurrent) clearSessionCookie(res);
+
+  const meta = getRequestSessionMeta(req);
+  logAuthEvent(db, {
+    userId: req.authUser.id,
+    username: req.authUser.username,
+    displayName: req.authUser.displayName,
+    role: req.authUser.role,
+    eventType: 'session_revoked',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: `إنهاء جلسة (${sessionId})`
+  });
+  return res.json({ ok: true, wasCurrent });
+});
+
+app.get('/api/auth/my-logs', requireAuthenticatedUser, (req, res) => {
+  const logs = db.prepare(`
+    SELECT id, event_type, ip_address, user_agent, details, created_at
+    FROM auth_logs
+    WHERE user_id = ?
+    ORDER BY id DESC
+    LIMIT 40
+  `).all(req.authUser.id);
+  res.json({ logs });
+});
+
+// ============================================================================
+// 10. Admin Auth APIs (Real Username + Password + Server-Verified Sessions)
+// ============================================================================
+app.get('/api/admin/auth/status', (req, res) => {
+  const count = db.prepare('SELECT COUNT(*) AS cnt FROM admin_users WHERE is_active = 1').get();
+  const configured = Boolean(count && count.cnt > 0);
+  const user = configured ? validateAdminSession(db, extractToken(req)) : null;
+  const canAdmin = Boolean(user && user.canAccessAdmin);
+  res.json({
+    configured,
+    authenticated: canAdmin,
+    adminDenied: Boolean(user && !canAdmin),
+    signedInAs: user ? { username: user.username, displayName: user.displayName, role: user.role } : null,
+    user: canAdmin ? user : null,
+    version: getSetting(db, 'system_version', '2.1.0')
+  });
+});
+
+app.post('/api/admin/auth/setup', (req, res) => {
+  const count = db.prepare('SELECT COUNT(*) AS cnt FROM admin_users').get();
+  if (count && count.cnt > 0) return res.status(409).json({ error: 'تم إعداد حساب المدير مسبقاً.' });
+
+  const username = String(req.body?.username || '').trim().toLowerCase();
+  const displayName = String(req.body?.displayName || 'المدير العام').trim();
+  const password = String(req.body?.password || '').trim();
+  const remember = req.body?.remember !== false;
+
+  if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+    return res.status(400).json({ error: 'اسم المستخدم يجب أن يتكون من 3 إلى 32 حرفاً إنجليزياً أو أرقاماً.' });
+  }
+  if (password.length < 4) {
+    return res.status(400).json({ error: 'كلمة المرور يجب أن تتكون من 4 أحرف على الأقل.' });
+  }
+
+  const { salt, hash } = hashPassword(password);
+  const inserted = db.prepare(`
+    INSERT INTO admin_users (username, display_name, role, permissions_json, password_salt, password_hash, is_active, last_login_at)
+    VALUES (?, ?, 'admin', ?, ?, ?, 1, datetime('now'))
+  `).run(username, displayName, JSON.stringify(ROLE_PERMISSIONS.admin), salt, hash);
+
+  const meta = getRequestSessionMeta(req);
+  const token = createAdminSession(db, inserted.lastInsertRowid, remember, meta);
+  setSessionCookie(res, token, remember);
+
+  logAuthEvent(db, {
+    userId: Number(inserted.lastInsertRowid),
+    username,
+    displayName,
+    role: 'admin',
+    eventType: 'admin_setup',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: 'إعداد حساب المدير العام الأول وتفعيل لوحة الإدارة'
+  });
+  logActivity(db, username, 'إعداد حساب المدير الأول', 'تم إنشاء حساب المدير وتفعيل لوحة الإدارة');
+
+  res.status(201).json({
+    ok: true,
+    token,
+    user: validateAdminSession(db, token) || {
+      id: inserted.lastInsertRowid,
+      username,
+      displayName,
+      avatarUrl: '',
+      role: 'admin',
+      permissions: ROLE_PERMISSIONS.admin,
+      allowedSectionIds: [],
+      canAccessAdmin: true
+    }
+  });
+});
+
+app.post('/api/admin/auth/login', (req, res) => {
+  const meta = getRequestSessionMeta(req);
+  const rateCheck = checkLoginRateLimit(meta.ipAddress);
+  if (!rateCheck.allowed) {
+    return res.status(429).json({
+      error: `تم تجاوز عدد محاولات الدخول الفاشلة. يرجى المحاولة بعد ${rateCheck.waitMin} دقيقة.`
+    });
+  }
+
+  const username = String(req.body?.username || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const remember = req.body?.remember !== false;
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'يرجى إدخال اسم المستخدم وكلمة المرور.' });
+  }
+
+  const user = db.prepare('SELECT * FROM admin_users WHERE LOWER(username) = ?').get(username);
+  if (!user || !verifyPassword(password, user.password_salt, user.password_hash)) {
+    recordLoginFailure(meta.ipAddress);
+    logAuthEvent(db, {
+      userId: user ? Number(user.id) : null,
+      username: username || 'unknown',
+      displayName: user ? (user.display_name || user.username) : '',
+      role: user ? user.role : '',
+      eventType: 'login_failed',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: 'محاولة دخول فاشلة إلى لوحة الإدارة'
+    });
+    logActivity(db, username || 'unknown', 'محاولة دخول فاشلة', `اسم مستخدم أو كلمة مرور غير صحيحة (${meta.ipAddress})`, 'warn');
+    return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة.' });
+  }
+
+  if (!user.is_active) {
+    logAuthEvent(db, {
+      userId: Number(user.id),
+      username: user.username,
+      displayName: user.display_name || user.username,
+      role: user.role,
+      eventType: 'login_blocked_disabled',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: 'محاولة دخول إلى لوحة الإدارة بحساب معطّل'
+    });
+    return res.status(403).json({ error: 'ACCOUNT_DISABLED', message: 'تم تعطيل هذا الحساب. لا يمكن تسجيل الدخول.' });
+  }
+
+  const candidateUser = serializeSafeUserRow(user);
+  if (!canAccessAdminPanel(candidateUser)) {
+    logAuthEvent(db, {
+      userId: Number(user.id),
+      username: user.username,
+      displayName: user.display_name || user.username,
+      role: user.role,
+      eventType: 'login_blocked_admin',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: 'منع مستخدم عادي من الدخول إلى لوحة الإدارة'
+    });
+    logActivity(db, user.username, 'منع دخول لوحة الإدارة', `حساب بصلاحية (${user.role}) حاول الدخول إلى لوحة الإدارة`, 'warn');
+    return res.status(403).json({
+      error: 'ADMIN_ACCESS_DENIED',
+      message: 'هذا الحساب لا يملك صلاحية الدخول إلى لوحة الإدارة. يرجى استخدام تسجيل الدخول من صفحة المجلة.'
+    });
+  }
+
+  clearLoginFailures(meta.ipAddress);
+  db.prepare("UPDATE admin_users SET last_login_at = datetime('now') WHERE id = ?").run(user.id);
+  const token = createAdminSession(db, user.id, remember, meta);
+  setSessionCookie(res, token, remember);
+
+  logAuthEvent(db, {
+    userId: Number(user.id),
+    username: user.username,
+    displayName: user.display_name || user.username,
+    role: user.role,
+    eventType: 'login_success',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: 'دخول ناجح إلى لوحة إدارة مجلة الكامل'
+  });
+  logActivity(db, user.username, 'تسجيل دخول', 'دخول ناجح إلى لوحة إدارة مجلة الكامل');
+  res.json({
+    ok: true,
+    token,
+    user: validateAdminSession(db, token) || candidateUser
+  });
+});
+
+app.post('/api/admin/auth/logout', (req, res) => {
+  const { token, viaCookie } = extractTokenInfo(req);
+  if (viaCookie && !isSameOriginMutation(req)) {
+    return res.status(403).json({ error: 'CSRF_BLOCKED', message: 'تم رفض الطلب لحماية الجلسة.' });
+  }
+  const meta = getRequestSessionMeta(req);
+  if (token) {
+    const user = validateAdminSession(db, token);
+    db.prepare('DELETE FROM admin_sessions WHERE token = ?').run(token);
+    if (user) {
+      logAuthEvent(db, {
+        userId: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        eventType: 'logout',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        details: 'تسجيل خروج من لوحة الإدارة'
+      });
+    }
+  }
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/auth/change-password', requireAdminAuth, (req, res) => {
+  return handleSelfChangePassword(req, res, req.adminUser);
+});
+
+app.post('/api/admin/auth/logout-all', requireAdminAuth, requirePermission('users'), (req, res) => {
+  const meta = getRequestSessionMeta(req);
+  db.prepare('DELETE FROM admin_sessions').run();
+  clearSessionCookie(res);
+  logAuthEvent(db, {
+    userId: req.adminUser.id,
+    username: req.adminUser.username,
+    displayName: req.adminUser.displayName,
+    role: req.adminUser.role,
+    eventType: 'session_revoked',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: 'إنهاء جميع الجلسات النشطة في النظام'
+  });
+  logActivity(db, req.adminUser.username, 'إنهاء جميع الجلسات', 'تم تسجيل خروج جميع الأجهزة المتصلة بالنظام', 'warn');
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// 11. Admin Dashboard, Settings, Server Control, Filesystem & DB APIs
+// ============================================================================
+app.get('/api/admin/dashboard', requireAdminAuth, (_req, res) => {
+  const lanAddresses = getLanAddresses();
+  const serverHost = getConfiguredHost();
+  const primaryLanUrl = getPrimaryServerUrl();
+
+  const secStats = db.prepare(`
+    SELECT
+      COUNT(*) AS totalSections,
+      SUM(CASE WHEN parent_id IS NULL THEN 1 ELSE 0 END) AS mainSections,
+      COALESCE(SUM(views), 0) AS sectionViews
+    FROM sections
+  `).get();
+
+  const itemStats = db.prepare(`
+    SELECT
+      COUNT(*) AS totalItems,
+      SUM(CASE WHEN item_type = 'movie' THEN 1 ELSE 0 END) AS totalMovies,
+      SUM(CASE WHEN item_type = 'folder' THEN 1 ELSE 0 END) AS totalFolders,
+      SUM(CASE WHEN item_type = 'video' THEN 1 ELSE 0 END) AS totalVideos,
+      SUM(CASE WHEN item_type = 'download' THEN 1 ELSE 0 END) AS totalDownloads,
+      SUM(CASE WHEN source_type = 'manual' THEN 1 ELSE 0 END) AS manualItems,
+      SUM(CASE WHEN is_featured = 1 THEN 1 ELSE 0 END) AS featuredItems,
+      SUM(CASE WHEN is_exclusive = 1 THEN 1 ELSE 0 END) AS exclusiveItems,
+      COALESCE(SUM(views), 0) AS itemViews
+    FROM library_items
+  `).get();
+
+  const liveCnt = db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get();
+  const pendingReq = db.prepare("SELECT COUNT(*) AS cnt FROM subscriber_requests WHERE status = 'pending'").get();
+  const openReports = db.prepare("SELECT COUNT(*) AS cnt FROM subscriber_reports WHERE status = 'open'").get();
+  const unreadMsgs = db.prepare('SELECT COUNT(*) AS cnt FROM subscriber_messages WHERE is_read = 0').get();
+  const scanErrCnt = db.prepare('SELECT COUNT(*) AS cnt FROM scan_errors').get();
+  const recentNews = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 3').all();
+  const recentLogs = db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 8').all();
+
+  const dbSizeBytes = fs.existsSync(activeDbPath) ? fs.statSync(activeDbPath).size : 0;
+  const mem = process.memoryUsage();
+
+  res.json({
+    primaryLanUrl,
+    configuredHost: serverHost,
+    configuredUrl: formatServerUrl(serverHost, serverRuntime.port),
+    bindHost: serverRuntime.bindHost,
+    configPath: serverRuntime.configPath,
+    lanAddresses,
+    port: serverRuntime.port,
+    isPkg: IS_PKG,
+    platform: `${os.platform()} ${os.arch()}`,
+    hostname: os.hostname(),
+    uptimeSeconds: Math.floor((Date.now() - serverRuntime.startedAtMs) / 1000),
+    activeStreams: serverRuntime.activeStreams,
+    memoryRssMB: Math.round(mem.rss / (1024 * 1024)),
+    totalMemGB: Number((os.totalmem() / (1024 * 1024 * 1024)).toFixed(1)),
+    freeMemGB: Number((os.freemem() / (1024 * 1024 * 1024)).toFixed(1)),
+    dbPath: activeDbPath,
+    backupsDir: activeBackupsDir,
+    dbSizeFormatted: formatFileSize(dbSizeBytes),
+    postersDir: POSTERS_DIR,
+    defaultLibraryDir: DEFAULT_LIBRARY_DIR,
+    moviesRootPath: MOVIES_ROOT_PATH,
+    defaultMoviesScanPath: DEFAULT_MOVIES_SCAN_PATH,
+    version: getSetting(db, 'system_version', '2.0.0'),
+    instanceKey: getSetting(db, 'instance_key', ''),
+    lastSyncSummary: serverRuntime.lastSyncSummary,
+    stats: {
+      totalSections: Number(secStats?.totalSections || 0),
+      mainSections: Number(secStats?.mainSections || 0),
+      totalItems: Number(itemStats?.totalItems || 0),
+      totalMovies: Number(itemStats?.totalMovies || 0),
+      totalFolders: Number(itemStats?.totalFolders || 0),
+      totalVideos: Number(itemStats?.totalVideos || 0),
+      totalDownloads: Number(itemStats?.totalDownloads || 0),
+      manualItems: Number(itemStats?.manualItems || 0),
+      featuredItems: Number(itemStats?.featuredItems || 0),
+      exclusiveItems: Number(itemStats?.exclusiveItems || 0),
+      totalViews: Number(secStats?.sectionViews || 0) + Number(itemStats?.itemViews || 0),
+      liveChannels: Number(liveCnt?.cnt || 0),
+      pendingRequests: Number(pendingReq?.cnt || 0),
+      openReports: Number(openReports?.cnt || 0),
+      unreadMessages: Number(unreadMsgs?.cnt || 0),
+      scanErrors: Number(scanErrCnt?.cnt || 0)
+    },
+    recentNews,
+    recentLogs
+  });
+});
+
+app.get('/api/admin/settings', requireAdminAuth, (_req, res) => {
+  const rows = db.prepare('SELECT key, value FROM app_settings').all();
+  const obj = {};
+  for (const r of rows) obj[r.key] = r.value;
+  obj.server_host = obj.server_host || serverRuntime.configuredHost;
+  obj.server_bind_host = obj.server_bind_host || APP_CONFIG.server.bindAddress;
+  obj.server_port = obj.server_port || String(serverRuntime.port);
+  res.json({
+    settings: obj,
+    runtime: {
+      activeHost: serverRuntime.configuredHost,
+      activeBindHost: serverRuntime.bindHost,
+      activePort: serverRuntime.port,
+      configPath: serverRuntime.configPath
+    }
+  });
+});
+
+// ============================================================================
+// Phase 11: Real-Time LAN Chat, Private Messaging & Moderation REST APIs
+// ============================================================================
+function resolveChatContext(req) {
+  const authUser = getOptionalAuthUser(req);
+  const cfg = chatEngine.getChatSettings();
+  if (!cfg.enabled && (!authUser || authUser.role !== 'admin')) {
+    return { ok: false, status: 503, error: 'CHAT_DISABLED', message: 'الدردشة معطلة حالياً من قبل الإدارة.' };
+  }
+  if (!authUser && !cfg.allowGuests) {
+    return { ok: false, status: 401, error: 'LOGIN_REQUIRED', message: 'يرجى تسجيل الدخول للمشاركة في الدردشة.' };
+  }
+  const guestToken = String(
+    req.headers['x-chat-guest-token'] || req.query?.guestToken || req.body?.guestToken || ''
+  ).trim();
+  const participant = chatEngine.ensureParticipant(authUser, guestToken, extractClientIp(req));
+  if (!participant) {
+    return { ok: false, status: 500, error: 'CHAT_UNAVAILABLE', message: 'تعذر تهيئة جلسة الدردشة.' };
+  }
+  return { ok: true, authUser, participant, cfg };
+}
+
+function requireChatModerator(req, res, next) {
+  requireAdminAuth(req, res, () => {
+    if (!canModerateChat(req.adminUser)) {
+      return res.status(403).json({ error: 'FORBIDDEN', message: 'ليست لديك صلاحية الإشراف على الدردشة.' });
+    }
+    return next();
+  });
+}
+
+app.get('/api/chat/bootstrap', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const { authUser, participant, cfg } = ctx;
+  const me = chatEngine.serializeParticipant(participant, true);
+  if (me.isBanned) {
+    return res.status(403).json({
+      error: 'CHAT_BANNED',
+      message: me.banReason ? `تم حظرك من الدردشة: ${me.banReason}` : 'تم حظرك من الدردشة بواسطة الإدارة.',
+      me
+    });
+  }
+
+  const publicHistory = chatEngine.getRoomMessages(participant, authUser, { roomType: 'public', roomId: 'public', limit: 80 });
+  const onlineUsers = chatEngine.getOnlineParticipantsList();
+  const privateRooms = chatEngine.listPrivateRoomsForParticipant(participant.participant_key);
+
+  return res.json({
+    ok: true,
+    me,
+    canModerate: canModerateChat(authUser),
+    onlineCount: onlineUsers.length,
+    onlineUsers,
+    messages: publicHistory.ok ? publicHistory.messages : [],
+    privateRooms,
+    settings: cfg
+  });
+});
+
+app.post('/api/chat/profile', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const { authUser, participant } = ctx;
+  if (participant.is_banned) {
+    return res.status(403).json({ error: 'CHAT_BANNED', message: 'تم حظرك من الدردشة.' });
+  }
+
+  let uploadedAvatarUrl;
+  if (req.body?.avatarDataUrl) {
+    try {
+      const fileName = saveBase64Avatar(req.body.avatarDataUrl, authUser ? authUser.username : 'guest');
+      uploadedAvatarUrl = `/uploads/avatars/${encodeURIComponent(fileName)}`;
+      if (authUser && authUser.id) {
+        db.prepare('UPDATE admin_users SET avatar_path = ? WHERE id = ?').run(fileName, authUser.id);
+      }
+    } catch (err) {
+      return res.status(400).json({ error: 'INVALID_AVATAR', message: err.message });
+    }
+  } else if (req.body?.clearAvatar === true) {
+    uploadedAvatarUrl = '';
+  }
+
+  const result = chatEngine.updateParticipantProfile(participant, {
+    nickname: req.body?.nickname,
+    avatarPreset: req.body?.avatarPreset,
+    avatarUrl: uploadedAvatarUrl,
+    presenceStatus: req.body?.presenceStatus
+  });
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'PROFILE_UPDATE_FAILED', message: result.message });
+  return res.json({ ok: true, me: result.participant });
+});
+
+app.get('/api/chat/messages', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+  if (ctx.participant.is_banned) {
+    return res.status(403).json({ error: 'CHAT_BANNED', message: 'تم حظرك من الدردشة.' });
+  }
+
+  const roomType = req.query.roomType === 'private' ? 'private' : 'public';
+  const roomId = String(req.query.roomId || 'public').trim();
+  const limit = Number.parseInt(req.query.limit || '80', 10) || 80;
+
+  const result = chatEngine.getRoomMessages(ctx.participant, ctx.authUser, { roomType, roomId, limit });
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'MESSAGES_ERROR', message: result.message });
+  return res.json({ ok: true, roomType, roomId, messages: result.messages });
+});
+
+app.post('/api/chat/messages', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const result = chatEngine.sendMessage(ctx.participant, {
+    roomType: req.body?.roomType === 'private' ? 'private' : 'public',
+    roomId: req.body?.roomId || 'public',
+    body: req.body?.body
+  });
+  if (!result.ok) {
+    return res.status(result.status || 400).json({ error: result.code || 'SEND_FAILED', message: result.message });
+  }
+  return res.status(201).json({ ok: true, message: result.message });
+});
+
+app.get('/api/chat/dm/rooms', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+  if (ctx.participant.is_banned) {
+    return res.status(403).json({ error: 'CHAT_BANNED', message: 'تم حظرك من الدردشة.' });
+  }
+  const rooms = chatEngine.listPrivateRoomsForParticipant(ctx.participant.participant_key);
+  return res.json({ ok: true, rooms });
+});
+
+app.post('/api/chat/dm/request', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const result = chatEngine.requestPrivateChat(ctx.participant, req.body?.targetKey);
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'DM_REQUEST_FAILED', message: result.message });
+  return res.status(201).json(result);
+});
+
+app.post('/api/chat/dm/:roomId/respond', (req, res) => {
+  const ctx = resolveChatContext(req);
+  if (!ctx.ok) return res.status(ctx.status).json({ error: ctx.error, message: ctx.message });
+
+  const result = chatEngine.respondPrivateChat(ctx.participant, req.params.roomId, req.body?.decision);
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'DM_RESPOND_FAILED', message: result.message });
+  return res.json(result);
+});
+
+app.post('/api/chat/moderate/message/:id', requireChatModerator, (req, res) => {
+  const result = chatEngine.moderateMessage(req.adminUser, req.params.id, req.body?.action, req.body?.reason);
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'MOD_FAILED', message: result.message });
+  return res.json(result);
+});
+
+app.post('/api/chat/moderate/user', requireChatModerator, (req, res) => {
+  const result = chatEngine.moderateParticipant(req.adminUser, {
+    targetKey: req.body?.targetKey,
+    action: req.body?.action,
+    durationMinutes: req.body?.durationMinutes,
+    reason: req.body?.reason
+  });
+  if (!result.ok) return res.status(result.status || 400).json({ error: 'MOD_FAILED', message: result.message });
+  return res.json(result);
+});
+
+app.get('/api/admin/chat/overview', requireChatModerator, (_req, res) => {
+  const stats = chatEngine.getStats();
+  const recentMessages = db.prepare(`
+    SELECT * FROM chat_messages
+    WHERE room_type = 'public'
+    ORDER BY id DESC LIMIT 100
+  `).all().map((r) => chatEngine.serializeMessage(r, true));
+
+  const participants = db.prepare(`
+    SELECT * FROM chat_participants
+    ORDER BY is_banned DESC, is_muted DESC, last_seen_ms DESC
+    LIMIT 150
+  `).all().map((p) => chatEngine.serializeParticipant(p, false));
+
+  const logs = db.prepare(`
+    SELECT * FROM chat_moderation_logs
+    ORDER BY id DESC LIMIT 80
+  `).all();
+
+  const totalMessages = db.prepare('SELECT COUNT(*) AS cnt FROM chat_messages').get()?.cnt || 0;
+  const totalPrivateRooms = db.prepare("SELECT COUNT(*) AS cnt FROM chat_private_rooms WHERE status = 'accepted'").get()?.cnt || 0;
+
+  return res.json({
+    ok: true,
+    stats: {
+      onlineUsers: stats.onlineUsers,
+      activeSockets: stats.activeSockets,
+      totalMessages: Number(totalMessages),
+      totalPrivateRooms: Number(totalPrivateRooms),
+      mutedCount: participants.filter((p) => p.isMuted).length,
+      bannedCount: participants.filter((p) => p.isBanned).length
+    },
+    settings: chatEngine.getChatSettings(),
+    recentMessages,
+    participants,
+    logs
+  });
+});
+
+app.put('/api/admin/chat/settings', requireChatModerator, (req, res) => {
+  const body = req.body || {};
+  if (body.enabled !== undefined) setSetting(db, 'chat_enabled', body.enabled ? '1' : '0');
+  if (body.allowGuests !== undefined) setSetting(db, 'chat_allow_guests', body.allowGuests ? '1' : '0');
+  if (body.maxMessageLength !== undefined) {
+    const v = Math.max(50, Math.min(2000, Number.parseInt(body.maxMessageLength, 10) || 600));
+    setSetting(db, 'chat_max_message_length', String(v));
+  }
+  if (body.rateLimitMax !== undefined) {
+    const v = Math.max(2, Math.min(30, Number.parseInt(body.rateLimitMax, 10) || 5));
+    setSetting(db, 'chat_rate_limit_max', String(v));
+  }
+  if (body.rateLimitWindowSec !== undefined) {
+    const v = Math.max(3, Math.min(120, Number.parseInt(body.rateLimitWindowSec, 10) || 10));
+    setSetting(db, 'chat_rate_limit_window_sec', String(v));
+  }
+  if (body.duplicateCooldownSec !== undefined) {
+    const v = Math.max(3, Math.min(120, Number.parseInt(body.duplicateCooldownSec, 10) || 15));
+    setSetting(db, 'chat_duplicate_cooldown_sec', String(v));
+  }
+  logActivity(db, req.adminUser.username, 'تحديث إعدادات الدردشة', 'تم حفظ إعدادات الدردشة والحماية من الإزعاج');
+  return res.json({ ok: true, settings: chatEngine.getChatSettings() });
+});
+
+// ============================================================================
+// Phase 12: Internal Notifications & Scheduled Popup Announcements APIs
+// ============================================================================
+function resolveNotificationViewerKey(req, authUser) {
+  if (authUser && authUser.id) return `user:${authUser.id}`;
+  const rawDevice = String(
+    req.headers['x-alkamel-viewer-id'] ||
+    req.headers['x-device-id'] ||
+    req.query?.viewerId ||
+    req.body?.viewerId ||
+    ''
+  ).trim();
+  const cleanDevice = rawDevice.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  if (cleanDevice.length >= 6) return `device:${cleanDevice}`;
+  const ipHash = crypto.createHash('sha256').update(String(extractClientIp(req) || 'lan')).digest('hex').slice(0, 16);
+  return `ip:${ipHash}`;
+}
+
+app.get('/api/notifications/bootstrap', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const limit = Number.parseInt(req.query.limit || '50', 10) || 50;
+  const notifState = notificationsService.listNotificationsForViewer({ viewerKey, authUser, limit });
+  const activeAnnouncements = notificationsService.listActiveAnnouncementsForViewer(viewerKey, Date.now());
+  const settings = notificationsService.getNotificationSettings();
+
+  return res.json({
+    ok: true,
+    viewerKey,
+    settings,
+    preferences: notifState.preferences,
+    unreadCount: notifState.unreadCount,
+    notifications: notifState.notifications,
+    announcements: activeAnnouncements,
+    activeAnnouncements
+  });
+});
+
+app.post('/api/notifications/:id/read', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const ok = notificationsService.markNotificationRead(viewerKey, req.params.id);
+  return res.json({ ok });
+});
+
+app.post('/api/notifications/read-all', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const marked = notificationsService.markAllNotificationsRead(viewerKey, authUser);
+  return res.json({ ok: true, marked });
+});
+
+app.put('/api/notifications/preferences', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const preferences = notificationsService.saveViewerPreferences(viewerKey, req.body || {});
+  return res.json({ ok: true, preferences });
+});
+
+app.get('/api/announcements/active', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const nowParam = req.query.nowMs ? Number.parseInt(req.query.nowMs, 10) : Date.now();
+  const effectiveNow = Number.isFinite(nowParam) && nowParam > 0 && authUser?.role === 'admin' ? nowParam : Date.now();
+  const activeAnnouncements = notificationsService.listActiveAnnouncementsForViewer(viewerKey, effectiveNow);
+  return res.json({ ok: true, announcements: activeAnnouncements, activeAnnouncements });
+});
+
+app.post('/api/announcements/:id/track', (req, res) => {
+  const authUser = getOptionalAuthUser(req);
+  const viewerKey = resolveNotificationViewerKey(req, authUser);
+  const eventType = String(req.body?.event || 'impression').trim().toLowerCase();
+  const result = notificationsService.trackAnnouncementEvent(req.params.id, viewerKey, eventType, Date.now());
+  if (!result.ok) return res.status(400).json({ error: 'INVALID_EVENT', message: 'تعذر تسجيل حالة الإعلان.' });
+  return res.json({ ok: true });
+});
+
+// Admin-controlled Notifications & Announcements Management
+app.get('/api/admin/notifications/overview', requireAdminAuth, requirePermission('news'), (_req, res) => {
+  const nowMs = Date.now();
+  const settings = notificationsService.getNotificationSettings();
+  const notifications = notificationsService.listAllNotificationsAdmin(120);
+  const announcements = notificationsService.listAllAnnouncements(nowMs);
+  const users = db.prepare('SELECT id, username, display_name, role, is_active FROM admin_users ORDER BY id ASC').all()
+    .map((u) => ({ id: Number(u.id), username: u.username, displayName: u.display_name || u.username, role: u.role, isActive: Boolean(u.is_active) }));
+  const sections = db.prepare('SELECT id, name FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC').all()
+    .map((s) => ({ id: Number(s.id), name: s.name }));
+
+  const counts = {
+    totalNotifications: notifications.length,
+    totalAnnouncements: announcements.length,
+    activeAnnouncements: announcements.filter((a) => a.lifecycleState === 'active').length,
+    scheduledAnnouncements: announcements.filter((a) => a.lifecycleState === 'scheduled').length,
+    stoppedAnnouncements: announcements.filter((a) => a.lifecycleState === 'stopped').length,
+    expiredAnnouncements: announcements.filter((a) => a.lifecycleState === 'expired').length
+  };
+
+  return res.json({ ok: true, counts, stats: counts, settings, notifications, announcements, users, sections });
+});
+
+app.put('/api/admin/notifications/settings', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const settings = notificationsService.updateNotificationSettings(req.body || {}, req.adminUser.username);
+  return res.json({ ok: true, settings });
+});
+
+app.post('/api/admin/notifications', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const notification = notificationsService.createNotification({
+      type: req.body?.type === 'system' ? 'system' : 'admin',
+      title: req.body?.title,
+      body: req.body?.body || '',
+      level: req.body?.level || 'info',
+      internalLink: req.body?.internalLink || '',
+      targetUserId: req.body?.targetUserId || null,
+      targetRole: req.body?.targetRole || '',
+      createdBy: req.adminUser.displayName || req.adminUser.username
+    });
+    logActivity(db, req.adminUser.username, 'إرسال إشعار إداري', notification.title);
+    return res.status(201).json({ ok: true, notification });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_NOTIFICATION', message: err.message });
+  }
+});
+
+app.delete('/api/admin/notifications/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const deleted = notificationsService.deleteNotification(req.params.id, req.adminUser.username);
+  if (!deleted) return res.status(404).json({ error: 'NOT_FOUND', message: 'الإشعار غير موجود.' });
+  return res.json({ ok: true });
+});
+
+app.post('/api/admin/announcements', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const announcement = notificationsService.createAnnouncement(
+      req.body || {},
+      req.adminUser.displayName || req.adminUser.username
+    );
+    return res.status(201).json({ ok: true, announcement });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_ANNOUNCEMENT', message: err.message });
+  }
+});
+
+app.put('/api/admin/announcements/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const announcement = notificationsService.updateAnnouncement(
+      req.params.id,
+      req.body || {},
+      req.adminUser.displayName || req.adminUser.username
+    );
+    return res.json({ ok: true, announcement });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_ANNOUNCEMENT', message: err.message });
+  }
+});
+
+app.post('/api/admin/announcements/:id/stop', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const announcement = notificationsService.stopAnnouncement(
+    req.params.id,
+    req.adminUser.displayName || req.adminUser.username
+  );
+  if (!announcement) return res.status(404).json({ error: 'NOT_FOUND', message: 'الإعلان غير موجود.' });
+  return res.json({ ok: true, announcement });
+});
+
+app.post('/api/admin/announcements/:id/resume', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const announcement = notificationsService.resumeAnnouncement(
+    req.params.id,
+    req.adminUser.displayName || req.adminUser.username
+  );
+  if (!announcement) return res.status(404).json({ error: 'NOT_FOUND', message: 'الإعلان غير موجود.' });
+  return res.json({ ok: true, announcement });
+});
+
+app.delete('/api/admin/announcements/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const deleted = notificationsService.deleteAnnouncement(
+    req.params.id,
+    req.adminUser.displayName || req.adminUser.username
+  );
+  if (!deleted) return res.status(404).json({ error: 'NOT_FOUND', message: 'الإعلان غير موجود.' });
+  return res.json({ ok: true });
+});
+
+// ============================================================================
+// Phase 13: Executive Dashboard, Real Analytics, Audit/Error Logs & Exports
+// ============================================================================
+app.get('/api/admin/reports/overview', requireAdminAuth, requirePermission('dashboard'), (req, res) => {
+  const period = reportsService.normalizePeriod(req.query.period);
+  const overview = reportsService.getExecutiveOverview(period);
+  return res.json({ ok: true, ...overview });
+});
+
+app.get('/api/admin/reports/period', requireAdminAuth, requirePermission('dashboard'), (req, res) => {
+  const period = reportsService.normalizePeriod(req.query.period);
+  const report = reportsService.getPeriodReport(period);
+  return res.json({ ok: true, report });
+});
+
+app.get('/api/admin/reports/errors', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  const source = String(req.query.source || 'all');
+  const limit = Number.parseInt(req.query.limit || '100', 10) || 100;
+  const data = reportsService.getErrorLogs({ source, limit });
+  return res.json({ ok: true, ...data });
+});
+
+app.get('/api/admin/reports/operations', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  const source = String(req.query.source || 'all');
+  const limit = Number.parseInt(req.query.limit || '120', 10) || 120;
+  const data = reportsService.getAdminOperationsLog({ source, limit });
+  return res.json({ ok: true, ...data });
+});
+
+app.get('/api/admin/reports/export', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  const period = reportsService.normalizePeriod(req.query.period);
+  const format = reportsService.normalizeFormat(req.query.format);
+  const payload = reportsService.buildExportPayload(period, format);
+  logActivity(
+    db,
+    req.adminUser.username,
+    'تصدير تقرير لوحة التحكم',
+    `صيغة: ${payload.format.toUpperCase()} — فترة: ${period}`
+  );
+  res.setHeader('Content-Type', payload.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${payload.filename}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  return res.send(payload.body);
+});
+
+app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), (req, res) => {
+  const allowedKeys = new Set([
+    'site_name', 'site_subtitle', 'server_host', 'server_bind_host', 'server_port',
+    'default_theme', 'accent_color', 'new_badge_days', 'show_live_button',
+    'show_new_badge', 'show_views_counter', 'enable_speed_limit',
+    'global_view_speed_kbps', 'global_download_speed_kbps', 'global_allow_downloads',
+    'allowed_download_extensions', 'chat_enabled', 'chat_allow_guests',
+    'chat_max_message_length', 'chat_rate_limit_max', 'chat_rate_limit_window_sec',
+    'chat_duplicate_cooldown_sec', 'auto_scan_interval_minutes', 'terms_text', 'team_text',
+    'notifications_enabled', 'popups_enabled', 'movies_root_path', 'default_movies_scan_path'
+  ]);
+  const updates = req.body?.settings || req.body || {};
+  let networkConfigTouched = false;
+
+  for (const [k, v] of Object.entries(updates)) {
+    if (!allowedKeys.has(k)) continue;
+    if (k === 'server_host') {
+      const cleanHost = sanitizeHost(v, serverRuntime.configuredHost);
+      setSetting(db, k, cleanHost);
+      serverRuntime.configuredHost = cleanHost;
+      networkConfigTouched = true;
+    } else if (k === 'server_bind_host') {
+      const cleanBind = sanitizeBindAddress(v, '10.10.10.10');
+      setSetting(db, k, cleanBind);
+      networkConfigTouched = true;
+    } else if (k === 'server_port') {
+      const cleanPort = sanitizePort(v, serverRuntime.port);
+      setSetting(db, k, String(cleanPort));
+      networkConfigTouched = true;
+    } else if (k === 'allowed_download_extensions') {
+      const cleanExts = serializeAllowedExtensions(v);
+      setSetting(db, k, cleanExts);
+      invalidateSearchCache();
+    } else {
+      setSetting(db, k, String(v ?? ''));
+    }
+  }
+
+  let configSaveResult = null;
+  if (networkConfigTouched && !serverRuntime.skipConfigFileSave) {
+    configSaveResult = saveServerConfig({
+      host: getSetting(db, 'server_host', serverRuntime.configuredHost),
+      bindAddress: getSetting(db, 'server_bind_host', '10.10.10.10'),
+      port: Number.parseInt(getSetting(db, 'server_port', String(serverRuntime.port)), 10) || serverRuntime.port
+    });
+  }
+
+  if ('auto_scan_interval_minutes' in updates) {
+    configurePeriodicScan(Number.parseInt(updates.auto_scan_interval_minutes || '0', 10) || 0);
+  }
+
+  logActivity(db, req.adminUser.username, 'تحديث الإعدادات', networkConfigTouched
+    ? `تم تحديث إعدادات السيرفر (${getSetting(db, 'server_host', '10.10.10.10')}:${getSetting(db, 'server_port', String(serverRuntime.port))})`
+    : 'تم حفظ إعدادات النظام والواجهة');
+
+  res.json({
+    ok: true,
+    restartRequired: networkConfigTouched,
+    configFileUpdated: Boolean(configSaveResult?.saved)
+  });
+});
+
+app.get('/api/admin/events', requireAdminAuth, requirePermission('logs'), (_req, res) => {
+  const logs = db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 200').all();
+  res.json({ logs });
+});
+
+app.delete('/api/admin/events', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  db.prepare('DELETE FROM activity_logs').run();
+  logActivity(db, req.adminUser.username, 'مسح سجل الأحداث', 'تم تنظيف سجل الأحداث السابق');
+  res.json({ ok: true });
+});
+
+// Watch & View History APIs
+app.get('/api/admin/watch-history', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  const limit = Math.min(500, Math.max(10, Number.parseInt(req.query.limit || '150', 10) || 150));
+  const history = db.prepare('SELECT * FROM watch_history ORDER BY id DESC LIMIT ?').all(limit);
+  const totalCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM watch_history').get()?.cnt || 0);
+  res.json({ history, totalCount });
+});
+
+app.delete('/api/admin/watch-history', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  db.prepare('DELETE FROM watch_history').run();
+  logActivity(db, req.adminUser.username, 'مسح سجل المشاهدة', 'تم تنظيف سجل المشاهدة');
+  res.json({ ok: true });
+});
+
+// Scan Errors (Unreadable Files / Folders / Offline Drives) APIs
+app.get('/api/admin/scan-errors', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  const limit = Math.min(300, Math.max(10, Number.parseInt(req.query.limit || '150', 10) || 150));
+  const errors = db.prepare('SELECT * FROM scan_errors ORDER BY id DESC LIMIT ?').all(limit);
+  const totalCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM scan_errors').get()?.cnt || 0);
+  res.json({ errors, totalCount });
+});
+
+app.delete('/api/admin/scan-errors', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  clearAllScanErrors(db);
+  logActivity(db, req.adminUser.username, 'مسح سجل أخطاء الفحص', 'تم تنظيف سجل أخطاء الفحص');
+  res.json({ ok: true });
+});
+
+// Persistent Library Paths Registry APIs
+app.get('/api/admin/library-paths', requireAdminAuth, (_req, res) => {
+  const rows = db.prepare(`
+    SELECT lp.*, s.name AS section_name
+    FROM library_paths lp
+    LEFT JOIN sections s ON s.id = lp.section_id
+    ORDER BY lp.id ASC
+  `).all();
+  res.json({
+    paths: rows.map((r) => ({
+      id: r.id,
+      label: r.label,
+      diskPath: r.disk_path,
+      sectionId: r.section_id,
+      sectionName: r.section_name || '',
+      mediaType: r.media_type,
+      isEnabled: Boolean(r.is_enabled),
+      autoScan: Boolean(r.auto_scan),
+      existsOnDisk: Boolean(r.disk_path && fs.existsSync(r.disk_path)),
+      lastScanAt: r.last_scan_at || null,
+      createdAt: r.created_at
+    }))
+  });
+});
+
+app.post('/api/admin/library-paths', requireAdminAuth, requirePermission('paths'), (req, res) => {
+  const label = String(req.body?.label || '').trim();
+  const diskPath = normalizeDiskPath(req.body?.diskPath || '');
+  const sectionId = req.body?.sectionId ? Number.parseInt(req.body.sectionId, 10) : null;
+  const mediaType = String(req.body?.mediaType || 'mixed').trim();
+  const isEnabled = req.body?.isEnabled !== false ? 1 : 0;
+  const autoScan = req.body?.autoScan !== false ? 1 : 0;
+
+  if (!label || !diskPath) {
+    return res.status(400).json({ error: 'اسم المكتبة ومسار القرص مطلوبان.' });
+  }
+  if (isBlockedSystemPath(diskPath) || !isWithinAllowedEnvRoots(diskPath)) {
+    return res.status(403).json({ error: 'هذا المسار محظور لحماية ملفات نظام Windows.' });
+  }
+
+  try {
+    const inserted = db.prepare(`
+      INSERT INTO library_paths (label, disk_path, section_id, media_type, is_enabled, auto_scan)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(label, diskPath, Number.isInteger(sectionId) ? sectionId : null, mediaType, isEnabled, autoScan);
+    logActivity(db, req.adminUser.username, 'إضافة مسار مكتبة', `${label}: ${diskPath}`);
+    res.status(201).json({ ok: true, id: inserted.lastInsertRowid, diskPath });
+  } catch (err) {
+    if (String(err.message || '').includes('UNIQUE')) {
+      return res.status(409).json({ error: 'مسار المكتبة مسجّل مسبقاً.' });
+    }
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/admin/library-paths/:id', requireAdminAuth, requirePermission('paths'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const existing = db.prepare('SELECT * FROM library_paths WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'مسار المكتبة غير موجود.' });
+
+  const label = req.body?.label !== undefined ? String(req.body.label).trim() || existing.label : existing.label;
+  const diskPath = req.body?.diskPath !== undefined ? normalizeDiskPath(req.body.diskPath) : existing.disk_path;
+  const sectionId = req.body?.sectionId !== undefined
+    ? (req.body.sectionId ? Number.parseInt(req.body.sectionId, 10) : null)
+    : existing.section_id;
+  const mediaType = req.body?.mediaType !== undefined ? String(req.body.mediaType).trim() : existing.media_type;
+  const isEnabled = req.body?.isEnabled !== undefined ? (req.body.isEnabled ? 1 : 0) : existing.is_enabled;
+  const autoScan = req.body?.autoScan !== undefined ? (req.body.autoScan ? 1 : 0) : existing.auto_scan;
+
+  if (!diskPath || isBlockedSystemPath(diskPath) || !isWithinAllowedEnvRoots(diskPath)) {
+    return res.status(403).json({ error: 'هذا المسار غير مسموح به.' });
+  }
+
+  db.prepare(`
+    UPDATE library_paths
+    SET label = ?, disk_path = ?, section_id = ?, media_type = ?, is_enabled = ?, auto_scan = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(label, diskPath, Number.isInteger(sectionId) ? sectionId : null, mediaType, isEnabled, autoScan, id);
+
+  logActivity(db, req.adminUser.username, 'تعديل مسار مكتبة', `${label}: ${diskPath}`);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/library-paths/:id', requireAdminAuth, requirePermission('paths'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const existing = db.prepare('SELECT * FROM library_paths WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'مسار المكتبة غير موجود.' });
+  db.prepare('DELETE FROM library_paths WHERE id = ?').run(id);
+  logActivity(db, req.adminUser.username, 'حذف مسار مكتبة', existing.disk_path, 'warn');
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/server/sync-all', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const summary = syncAllAutoSections(db, { logger });
+  serverRuntime.lastSyncSummary = summary;
+  invalidateSearchCache();
+  logActivity(
+    db,
+    req.adminUser.username,
+    'مزامنة شاملة للأقسام',
+    `تمت مزامنة ${summary.sectionsSynced} قسم (${summary.moviesIndexed || 0} فيلم، ${summary.foldersIndexed} مجلد، ${summary.filesIndexed} ملف، ${summary.addedCount} جديد)`
+  );
+  res.json({ ok: true, summary });
+});
+
+app.post('/api/admin/search/reindex', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const stats = rebuildAllSearchIndexes(db, false);
+  invalidateSearchCache();
+  logActivity(db, req.adminUser.username, 'إعادة بناء فهرس البحث', `تمت فهرسة ${stats.indexedCount} عنصر خلال ${stats.durationMs}ms`);
+  res.json({ ok: true, ...stats });
+});
+
+app.post('/api/admin/server/vacuum-db', requireAdminAuth, requirePermission('database'), (req, res) => {
+  db.vacuum();
+  logActivity(db, req.adminUser.username, 'ضغط وصيانة قاعدة البيانات', 'تم تنفيذ VACUUM وحفظ magazine.db');
+  res.json({ ok: true, dbSizeFormatted: formatFileSize(fs.existsSync(activeDbPath) ? fs.statSync(activeDbPath).size : 0) });
+});
+
+// Database Backup, Snapshots & Validated Restore APIs
+app.get('/api/admin/database/backup', requireAdminAuth, requirePermission('database'), (req, res) => {
+  db.persist(true);
+  if (!fs.existsSync(activeDbPath)) return res.status(404).json({ error: 'ملف قاعدة البيانات غير موجود.' });
+  logActivity(db, req.adminUser.username, 'نسخة احتياطية لقاعدة البيانات', 'تم تحميل نسخة من magazine.db');
+  res.download(activeDbPath, `alkamel-magazine-backup-${new Date().toISOString().slice(0, 10)}.db`);
+});
+
+app.get('/api/admin/database/backups', requireAdminAuth, requirePermission('database'), (_req, res) => {
+  const snapshots = listBackupSnapshots(activeBackupsDir).map((s) => ({
+    ...s,
+    sizeFormatted: formatFileSize(s.sizeBytes) || `${s.sizeBytes} B`
+  }));
+  const dbSizeBytes = fs.existsSync(activeDbPath) ? fs.statSync(activeDbPath).size : 0;
+  res.json({
+    ok: true,
+    dbPath: activeDbPath,
+    dbSizeBytes,
+    dbSizeFormatted: formatFileSize(dbSizeBytes) || '0 B',
+    backupsDir: activeBackupsDir,
+    snapshots
+  });
+});
+
+app.post('/api/admin/database/backups', requireAdminAuth, requirePermission('database'), (req, res) => {
+  const label = String(req.body?.label || 'manual').trim();
+  const snap = createBackupSnapshot(db, activeBackupsDir, label);
+  logActivity(db, req.adminUser.username, 'إنشاء نسخة احتياطية', snap.name);
+  res.status(201).json({
+    ok: true,
+    snapshot: {
+      ...snap,
+      sizeFormatted: formatFileSize(snap.sizeBytes) || `${snap.sizeBytes} B`
+    }
+  });
+});
+
+app.get('/api/admin/database/backups/:name/download', requireAdminAuth, requirePermission('database'), (req, res) => {
+  const safePath = resolveSafeBackupPath(activeBackupsDir, req.params.name);
+  if (!safePath || !fs.existsSync(safePath)) {
+    return res.status(404).json({ error: 'ملف النسخة الاحتياطية غير موجود.' });
+  }
+  logActivity(db, req.adminUser.username, 'تحميل نسخة احتياطية محفوظة', path.basename(safePath));
+  return res.download(safePath, path.basename(safePath));
+});
+
+app.delete('/api/admin/database/backups/:name', requireAdminAuth, requirePermission('database'), (req, res) => {
+  try {
+    const result = deleteBackupSnapshot(activeBackupsDir, req.params.name);
+    logActivity(db, req.adminUser.username, 'حذف نسخة احتياطية', result.name, 'warn');
+    res.json(result);
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), (req, res) => {
+  try {
+    const backupName = String(req.body?.backupName || '').trim();
+    const backupBase64 = String(req.body?.backupBase64 || '').trim();
+    const fileName = String(req.body?.fileName || 'uploaded-backup.db').trim();
+
+    let result;
+    if (backupName) {
+      result = restoreBackupSnapshot(db, activeBackupsDir, backupName);
+    } else if (backupBase64) {
+      const cleaned = backupBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+      const buf = Buffer.from(cleaned, 'base64');
+      if (buf.length > 50 * 1024 * 1024) {
+        return res.status(400).json({ error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (50MB).' });
+      }
+      result = restoreBackupBuffer(db, activeBackupsDir, buf, fileName);
+    } else {
+      return res.status(400).json({ error: 'يرجى تحديد نسخة محفوظة أو رفع ملف قاعدة بيانات (.db) للاستعادة.' });
+    }
+
+    logActivity(
+      db,
+      req.adminUser.username,
+      'استعادة قاعدة البيانات',
+      `تمت الاستعادة من ${result.restoredFrom} (نسخة أمان تلقائية: ${result.safetyBackupName})`,
+      'warn'
+    );
+    res.json({
+      ok: true,
+      ...result,
+      sizeFormatted: formatFileSize(result.sizeBytes) || `${result.sizeBytes} B`
+    });
+  } catch (err) {
+    logger.error('فشل استعادة قاعدة البيانات', err, { actor: req.adminUser.username });
+    res.status(400).json({ error: err.message || 'فشل استعادة قاعدة البيانات.' });
+  }
+});
+
+// Windows Drives & Directory Browser (RBAC paths permission + realpath symlink & sensitive-dir confinement)
+app.post('/api/admin/fs/browse', requireAdminAuth, requirePermission('paths'), (req, res) => {
+  const rawPath = String(req.body?.path || '').trim();
+  if (!rawPath) {
+    return res.json({
+      mode: 'drives',
+      currentPath: '',
+      parentPath: '',
+      drives: listAvailableDrives(DEFAULT_LIBRARY_DIR),
+      entries: []
+    });
+  }
+
+  const protectedDirs = getProtectedServerDirs();
+  const norm = normalizeDiskPath(rawPath);
+  if (!norm || isBlockedSystemPath(norm) || !isWithinAllowedEnvRoots(norm) || isSensitiveServerFile(norm, protectedDirs)) {
+    return res.status(403).json({ error: 'الوصول لهذا المسار محظور لحماية النظام.' });
+  }
+  if (!fs.existsSync(norm)) {
+    return res.status(404).json({ error: 'المسار غير موجود على القرص.' });
+  }
+  const realNorm = normalizeDiskPath(resolveRealPathSafe(norm) || norm);
+  if (!realNorm || isBlockedSystemPath(realNorm) || !isWithinAllowedEnvRoots(realNorm) || isSensitiveServerFile(realNorm, protectedDirs)) {
+    return res.status(403).json({ error: 'الوصول لهذا المسار أو الرابط الرمزي محظور لحماية النظام.' });
+  }
+
+  try {
+    const stat = fs.statSync(realNorm);
+    if (!stat.isDirectory()) return res.status(400).json({ error: 'المسار المحدد ليس مجلداً.' });
+
+    const dirents = fs.readdirSync(realNorm, { withFileTypes: true });
+    const entries = [];
+    for (const d of dirents) {
+      if (shouldIgnoreEntry(d.name)) continue;
+      const full = normalizeDiskPath(path.join(realNorm, d.name));
+      const realFull = normalizeDiskPath(resolveRealPathSafe(full) || full);
+      if (
+        isBlockedSystemPath(full) ||
+        isBlockedSystemPath(realFull) ||
+        isSensitiveServerFile(full, protectedDirs) ||
+        isSensitiveServerFile(realFull, protectedDirs)
+      ) {
+        continue;
+      }
+      if (d.isDirectory()) {
+        entries.push({ name: d.name, path: full, isDirectory: true, sizeFormatted: '' });
+      } else if (d.isFile()) {
+        let sz = 0;
+        try { sz = fs.statSync(realFull).size; } catch (_e) { /* ignore */ }
+        entries.push({ name: d.name, path: full, isDirectory: false, sizeFormatted: formatFileSize(sz) });
+      }
+    }
+    entries.sort((a, b) => (a.isDirectory === b.isDirectory ? naturalCompare(a.name, b.name) : a.isDirectory ? -1 : 1));
+
+    const parent = path.dirname(realNorm);
+    return res.json({
+      mode: 'dir',
+      currentPath: realNorm,
+      parentPath: parent !== realNorm ? parent : '',
+      drives: listAvailableDrives(DEFAULT_LIBRARY_DIR),
+      entries: entries.slice(0, 300)
+    });
+  } catch (err) {
+    return res.status(500).json({ error: `تعذر قراءة المجلد: ${err.message}` });
+  }
+});
+
+app.post('/api/admin/fs/verify', requireAdminAuth, requirePermission('paths'), (req, res) => {
+  const protectedDirs = getProtectedServerDirs();
+  const norm = normalizeDiskPath(req.body?.path || '');
+  if (!norm) return res.status(400).json({ ok: false, error: 'أدخل المسار أولاً.' });
+  if (isBlockedSystemPath(norm) || !isWithinAllowedEnvRoots(norm) || isSensitiveServerFile(norm, protectedDirs)) {
+    return res.status(403).json({ ok: false, error: 'مسار غير مسموح به.' });
+  }
+  if (!fs.existsSync(norm)) return res.json({ ok: false, exists: false, error: 'المسار غير موجود على القرص.' });
+  const realNorm = normalizeDiskPath(resolveRealPathSafe(norm) || norm);
+  if (!realNorm || isBlockedSystemPath(realNorm) || !isWithinAllowedEnvRoots(realNorm) || isSensitiveServerFile(realNorm, protectedDirs)) {
+    return res.status(403).json({ ok: false, error: 'مسار أو رابط رمزي غير مسموح به.' });
+  }
+  const stat = fs.statSync(realNorm);
+  res.json({
+    ok: true,
+    exists: true,
+    isDirectory: stat.isDirectory(),
+    isFile: stat.isFile(),
+    sizeFormatted: stat.isFile() ? formatFileSize(stat.size) : '',
+    normalizedPath: realNorm,
+    suggestedName: cleanDisplayTitle(path.basename(realNorm), stat.isDirectory())
+  });
+});
+
+// ============================================================================
+// 12. Admin Sections Manager APIs (/admin/sections)
+// ============================================================================
+app.get('/api/admin/sections/permissions-options', requireAdminAuth, (_req, res) => {
+  const users = db.prepare(
+    'SELECT id, username, display_name, role, is_active FROM admin_users WHERE is_active = 1 ORDER BY id ASC'
+  ).all().map((u) => ({
+    id: u.id,
+    username: u.username,
+    displayName: u.display_name || u.username,
+    role: u.role
+  }));
+  res.json({
+    roles: Object.keys(ROLE_PERMISSIONS),
+    permissions: ALL_PERMISSION_KEYS,
+    users
+  });
+});
+
+app.get('/api/admin/sections', requireAdminAuth, (req, res) => {
+  if (req.query.all === '1') {
+    const allRows = db.prepare('SELECT * FROM sections ORDER BY parent_id IS NOT NULL ASC, sort_order ASC, id ASC').all();
+    return res.json({
+      sections: allRows.map((r) => serializeSectionCard(r, true, req.adminUser))
+    });
+  }
+
+  const parentIdRaw = String(req.query.parentId || '').trim();
+  const parentId = parentIdRaw ? Number.parseInt(parentIdRaw, 10) : null;
+
+  const rows = parentId
+    ? db.prepare('SELECT * FROM sections WHERE parent_id = ? ORDER BY sort_order ASC, id ASC').all(parentId)
+    : db.prepare('SELECT * FROM sections WHERE parent_id IS NULL ORDER BY sort_order ASC, id ASC').all();
+
+  const currentSection = parentId ? db.prepare('SELECT * FROM sections WHERE id = ?').get(parentId) : null;
+  const breadcrumbs = buildSectionBreadcrumbs(parentId);
+
+  // Also include items inside currentSection if opened (for managing manual/auto items right under the section)
+  let items = [];
+  if (currentSection) {
+    const rawItems = db.prepare('SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL ORDER BY id DESC').all(currentSection.id);
+    items = sortCards(rawItems.map((it) => serializeItemCard(it, currentSection, null)), 'default');
+  }
+
+  res.json({
+    currentSection: currentSection ? serializeSectionCard(currentSection, true, req.adminUser) : null,
+    breadcrumbs,
+    sections: rows.map((r) => serializeSectionCard(r, true, req.adminUser)),
+    items
+  });
+});
+
+app.post('/api/admin/sections', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'اسم القسم مطلوب.' });
+
+  const parentId = req.body?.parentId ? Number.parseInt(req.body.parentId, 10) : null;
+  if (parentId !== null) {
+    if (!Number.isInteger(parentId) || parentId <= 0) {
+      return res.status(400).json({ error: 'معرّف القسم الأب غير صالح.' });
+    }
+    const parentRow = db.prepare('SELECT id FROM sections WHERE id = ?').get(parentId);
+    if (!parentRow) return res.status(404).json({ error: 'القسم الأب المحدد غير موجود.' });
+  }
+
+  const sectionType = String(req.body?.sectionType || 'main').trim().slice(0, 40) || 'main';
+  const subtitle = String(req.body?.subtitle || '').trim().slice(0, 180);
+  const gradient = String(req.body?.gradient || 'from-sky-700 via-slate-900 to-slate-950').trim().slice(0, 120);
+  const icon = String(req.body?.icon || 'folder').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'folder';
+  const rawScanPaths = Array.isArray(req.body?.scanPaths) ? req.body.scanPaths : [];
+  const scanPaths = rawScanPaths.map((p) => normalizeDiskPath(p)).filter((p) => p && !isBlockedSystemPath(p));
+  const autoScanEnabled = req.body?.autoScanEnabled !== false ? 1 : 0;
+  const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : 'both';
+  const viewSpeedKbps = Math.max(0, Number.parseInt(req.body?.viewSpeedKbps || '0', 10) || 0);
+  const downloadSpeedKbps = Math.max(0, Number.parseInt(req.body?.downloadSpeedKbps || '0', 10) || 0);
+  const allowDownloads = req.body?.allowDownloads !== false ? 1 : 0;
+  const isHidden = req.body?.isHidden ? 1 : 0;
+  const canSetAcl = req.adminUser.role === 'admin' || hasPermission(req.adminUser, 'users');
+  const allowedPublishers = canSetAcl ? sanitizeAclList(req.body?.allowedPublishers) : [];
+  const allowedEditors = canSetAcl ? sanitizeAclList(req.body?.allowedEditors) : [];
+
+  let posterFile = '';
+  if (req.body?.posterDataUrl) {
+    try { posterFile = saveBase64Poster(req.body.posterDataUrl, 'sec'); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+  }
+
+  const maxSortRow = parentId
+    ? db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM sections WHERE parent_id = ?').get(parentId)
+    : db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM sections WHERE parent_id IS NULL').get();
+
+  const inserted = db.prepare(`
+    INSERT INTO sections (
+      parent_id, name, subtitle, section_type, poster_path, gradient, icon,
+      scan_paths_json, auto_scan_enabled, content_mode,
+      view_speed_kbps, download_speed_kbps, allow_downloads, is_hidden, sort_order,
+      allowed_publishers_json, allowed_editors_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    parentId, name, subtitle, sectionType, posterFile, gradient, icon,
+    JSON.stringify(scanPaths), autoScanEnabled, contentMode,
+    viewSpeedKbps, downloadSpeedKbps, allowDownloads, isHidden,
+    Number(maxSortRow?.m ?? -1) + 1,
+    JSON.stringify(allowedPublishers),
+    JSON.stringify(allowedEditors)
+  );
+
+  const created = db.prepare('SELECT * FROM sections WHERE id = ?').get(inserted.lastInsertRowid);
+  let syncSummary = null;
+  if (autoScanEnabled && contentMode !== 'manual' && scanPaths.length > 0) {
+    syncSummary = syncSection(db, created, { logger });
+  }
+
+  logActivity(db, req.adminUser.username, 'إنشاء قسم جديد', name);
+  res.status(201).json({ ok: true, section: serializeSectionCard(created, true, req.adminUser), syncSummary });
+});
+
+app.put('/api/admin/sections/reorder', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const orderedIds = Array.isArray(req.body?.orderedIds)
+    ? req.body.orderedIds.map((x) => Number.parseInt(x, 10)).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  if (orderedIds.length === 0) {
+    return res.status(400).json({ error: 'قائمة ترتيب الأقسام فارغة.' });
+  }
+  const tx = db.transaction(() => {
+    const upd = db.prepare("UPDATE sections SET sort_order = ?, updated_at = datetime('now') WHERE id = ?");
+    orderedIds.forEach((secId, idx) => upd.run(idx, secId));
+  });
+  tx();
+  logActivity(db, req.adminUser.username, 'إعادة ترتيب الأقسام', `تم تحديث ترتيب ${orderedIds.length} قسم`);
+  res.json({ ok: true, orderedCount: orderedIds.length });
+});
+
+app.put('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+  if (!sec) return res.status(404).json({ error: 'القسم غير موجود.' });
+  if (!canUserEditInSection(req.adminUser, sec)) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية تعديل هذا القسم.' });
+  }
+
+  let parentId = sec.parent_id;
+  if (req.body?.parentId !== undefined) {
+    const rawPid = req.body.parentId;
+    if (rawPid === null || rawPid === '' || rawPid === 0 || rawPid === '0') {
+      parentId = null;
+    } else {
+      const parsedPid = Number.parseInt(rawPid, 10);
+      if (!Number.isInteger(parsedPid) || parsedPid <= 0) {
+        return res.status(400).json({ error: 'معرّف القسم الأب غير صالح.' });
+      }
+      if (wouldCreateSectionCycle(id, parsedPid)) {
+        return res.status(400).json({ error: 'لا يمكن نقل القسم داخل نفسه أو داخل أحد أقسامه الفرعية.' });
+      }
+      const parentExists = db.prepare('SELECT id FROM sections WHERE id = ?').get(parsedPid);
+      if (!parentExists) return res.status(404).json({ error: 'القسم الأب المحدد غير موجود.' });
+      parentId = parsedPid;
+    }
+  }
+
+  const name = req.body?.name !== undefined ? String(req.body.name).trim() || sec.name : sec.name;
+  const subtitle = req.body?.subtitle !== undefined ? String(req.body.subtitle).trim().slice(0, 180) : sec.subtitle;
+  const sectionType = req.body?.sectionType !== undefined ? (String(req.body.sectionType).trim().slice(0, 40) || sec.section_type) : sec.section_type;
+  const gradient = req.body?.gradient !== undefined ? String(req.body.gradient).trim().slice(0, 120) : sec.gradient;
+  const icon = req.body?.icon !== undefined
+    ? (String(req.body.icon).trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || sec.icon)
+    : sec.icon;
+  const scanPaths = Array.isArray(req.body?.scanPaths)
+    ? req.body.scanPaths.map((p) => normalizeDiskPath(p)).filter((p) => p && !isBlockedSystemPath(p))
+    : parseScanPaths(sec.scan_paths_json);
+  const autoScanEnabled = req.body?.autoScanEnabled !== undefined ? (req.body.autoScanEnabled ? 1 : 0) : sec.auto_scan_enabled;
+  const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : sec.content_mode;
+  const viewSpeedKbps = req.body?.viewSpeedKbps !== undefined ? Math.max(0, Number.parseInt(req.body.viewSpeedKbps || '0', 10) || 0) : sec.view_speed_kbps;
+  const downloadSpeedKbps = req.body?.downloadSpeedKbps !== undefined ? Math.max(0, Number.parseInt(req.body.downloadSpeedKbps || '0', 10) || 0) : sec.download_speed_kbps;
+  const allowDownloads = req.body?.allowDownloads !== undefined ? (req.body.allowDownloads ? 1 : 0) : sec.allow_downloads;
+  const isHidden = req.body?.isHidden !== undefined ? (req.body.isHidden ? 1 : 0) : sec.is_hidden;
+
+  const canSetAcl = req.adminUser.role === 'admin' || hasPermission(req.adminUser, 'users');
+  const allowedPublishers = (canSetAcl && Array.isArray(req.body?.allowedPublishers))
+    ? sanitizeAclList(req.body.allowedPublishers)
+    : parseSectionAcl(sec.allowed_publishers_json);
+  const allowedEditors = (canSetAcl && Array.isArray(req.body?.allowedEditors))
+    ? sanitizeAclList(req.body.allowedEditors)
+    : parseSectionAcl(sec.allowed_editors_json);
+
+  let posterFile = sec.poster_path || '';
+  if (req.body?.clearPoster && posterFile) {
+    deletePosterFile(posterFile);
+    posterFile = '';
+  }
+  if (req.body?.posterDataUrl) {
+    try {
+      const saved = saveBase64Poster(req.body.posterDataUrl, `sec${id}`);
+      if (posterFile) deletePosterFile(posterFile);
+      posterFile = saved;
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  }
+
+  db.prepare(`
+    UPDATE sections SET
+      parent_id = ?, name = ?, subtitle = ?, section_type = ?, poster_path = ?, gradient = ?, icon = ?,
+      scan_paths_json = ?, auto_scan_enabled = ?, content_mode = ?,
+      view_speed_kbps = ?, download_speed_kbps = ?, allow_downloads = ?, is_hidden = ?,
+      allowed_publishers_json = ?, allowed_editors_json = ?,
+      updated_at = datetime('now')
+    WHERE id = ?
+  `).run(
+    parentId, name, subtitle, sectionType, posterFile, gradient, icon,
+    JSON.stringify(scanPaths), autoScanEnabled, contentMode,
+    viewSpeedKbps, downloadSpeedKbps, allowDownloads, isHidden,
+    JSON.stringify(allowedPublishers), JSON.stringify(allowedEditors),
+    id
+  );
+
+  const updated = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+  logActivity(db, req.adminUser.username, 'تعديل قسم', name);
+  res.json({ ok: true, section: serializeSectionCard(updated, true, req.adminUser) });
+});
+
+app.post('/api/admin/sections/:id/reorder', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const direction = req.body?.direction === 'up' ? -1 : 1;
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+  if (!sec) return res.status(404).json({ error: 'القسم غير موجود.' });
+
+  const siblings = sec.parent_id
+    ? db.prepare('SELECT id, sort_order FROM sections WHERE parent_id = ? ORDER BY sort_order ASC, id ASC').all(sec.parent_id)
+    : db.prepare('SELECT id, sort_order FROM sections WHERE parent_id IS NULL ORDER BY sort_order ASC, id ASC').all();
+
+  const idx = siblings.findIndex((s) => s.id === id);
+  const targetIdx = idx + direction;
+  if (idx >= 0 && targetIdx >= 0 && targetIdx < siblings.length) {
+    const temp = siblings[idx];
+    siblings[idx] = siblings[targetIdx];
+    siblings[targetIdx] = temp;
+    const tx = db.transaction(() => {
+      const upd = db.prepare('UPDATE sections SET sort_order = ? WHERE id = ?');
+      siblings.forEach((s, i) => upd.run(i, s.id));
+    });
+    tx();
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/sections/:id/sync', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+  if (!sec) return res.status(404).json({ error: 'القسم غير موجود.' });
+
+  const summary = syncSection(db, sec, { logger });
+  invalidateSearchCache();
+  logActivity(
+    db,
+    req.adminUser.username,
+    'مزامنة قسم',
+    `${sec.name}: ${summary.moviesIndexed || 0} فيلم، ${summary.foldersIndexed || 0} مجلد، ${summary.filesIndexed || 0} ملف (${summary.addedCount || 0} جديد)`
+  );
+  if (Number(summary.addedCount || 0) > 0) {
+    notificationsService.notifyNewContentPublished({
+      title: sec.name,
+      sectionName: sec.name,
+      sectionId: sec.id,
+      createdBy: req.adminUser.displayName || req.adminUser.username,
+      isAutoScan: true,
+      count: Number(summary.addedCount)
+    });
+  }
+  res.json({ ok: true, summary });
+});
+
+app.post('/api/admin/sections/auto-discover', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const norm = normalizeDiskPath(req.body?.rootPath || '');
+  const parentId = req.body?.parentId ? Number.parseInt(req.body.parentId, 10) : null;
+  const sectionType = String(req.body?.sectionType || 'mixed');
+
+  if (!norm || isBlockedSystemPath(norm) || !fs.existsSync(norm) || !fs.statSync(norm).isDirectory()) {
+    return res.status(400).json({ error: 'يرجى تحديد مسار مجلد صالح على القرص لاكتشاف الأقسام تلقائياً.' });
+  }
+
+  const entries = fs.readdirSync(norm, { withFileTypes: true }).filter((e) => e.isDirectory() && !shouldIgnoreEntry(e.name));
+  let createdCount = 0;
+
+  const tx = db.transaction(() => {
+    const maxSortRow = parentId
+      ? db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM sections WHERE parent_id = ?').get(parentId)
+      : db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM sections WHERE parent_id IS NULL').get();
+    let order = Number(maxSortRow?.m ?? -1) + 1;
+
+    for (const entry of entries) {
+      const subPath = normalizeDiskPath(path.join(norm, entry.name));
+      const cleanName = cleanDisplayTitle(entry.name, true);
+      const exists = parentId
+        ? db.prepare('SELECT id FROM sections WHERE parent_id = ? AND LOWER(name) = LOWER(?)').get(parentId, cleanName)
+        : db.prepare('SELECT id FROM sections WHERE parent_id IS NULL AND LOWER(name) = LOWER(?)').get(cleanName);
+      if (exists) continue;
+
+      db.prepare(`
+        INSERT INTO sections (parent_id, name, subtitle, section_type, scan_paths_json, auto_scan_enabled, content_mode, sort_order)
+        VALUES (?, ?, ?, ?, ?, 1, 'both', ?)
+      `).run(parentId, cleanName, parentId ? getSectionTypeLabel(sectionType) : 'قسم رئيسي', sectionType, JSON.stringify([subPath]), order++);
+      createdCount++;
+    }
+  });
+
+  tx();
+  const syncSummary = syncAllAutoSections(db, { logger });
+  invalidateSearchCache();
+  logActivity(db, req.adminUser.username, 'اكتشاف الأقسام تلقائياً', `تم إنشاء ${createdCount} قسم من ${norm}`);
+  res.json({ ok: true, createdCount, syncSummary });
+});
+
+app.delete('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+  if (!sec) return res.status(404).json({ error: 'القسم غير موجود.' });
+  if (sec.poster_path) deletePosterFile(sec.poster_path);
+  db.prepare('DELETE FROM sections WHERE id = ?').run(id);
+  invalidateSearchCache();
+  logActivity(db, req.adminUser.username, 'حذف قسم', sec.name, 'warn');
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// 13. Admin Items Manager (Manual Additions, Metadata Edits, Featured/Exclusives)
+// ============================================================================
+app.get('/api/admin/items', requireAdminAuth, (req, res) => {
+  const sectionId = req.query.sectionId ? Number.parseInt(req.query.sectionId, 10) : null;
+  const q = String(req.query.q || '').trim();
+  const type = String(req.query.type || 'all');
+  const source = String(req.query.source || 'all');
+  const onlyFeatured = req.query.featured === '1';
+  const onlyExclusive = req.query.exclusive === '1';
+
+  const where = ['1 = 1'];
+  const params = {};
+  if (sectionId) { where.push('i.section_id = @sid'); params.sid = sectionId; }
+  if (q) { where.push('(i.title LIKE @q OR i.custom_title LIKE @q OR i.subtitle LIKE @q OR i.full_path LIKE @q)'); params.q = `%${q}%`; }
+  if (type !== 'all') { where.push('i.item_type = @type'); params.type = type; }
+  if (source !== 'all') { where.push('i.source_type = @source'); params.source = source; }
+  if (onlyFeatured) where.push('i.is_featured = 1');
+  if (onlyExclusive) where.push('i.is_exclusive = 1');
+
+  const rows = db.prepare(`
+    SELECT i.*, s.name AS section_name
+    FROM library_items i
+    INNER JOIN sections s ON s.id = i.section_id
+    WHERE ${where.join(' AND ')}
+    ORDER BY i.id DESC
+    LIMIT 250
+  `).all(params);
+
+  const secCache = new Map();
+  const getSec = (sid) => {
+    if (!secCache.has(sid)) secCache.set(sid, db.prepare('SELECT * FROM sections WHERE id = ?').get(sid));
+    return secCache.get(sid);
+  };
+
+  res.json({
+    items: rows.map((r) => ({
+      ...serializeItemCard(r, getSec(r.section_id), null),
+      sectionName: r.section_name
+    }))
+  });
+});
+
+app.post('/api/admin/items', requireAdminAuth, (req, res) => {
+  const sectionId = Number.parseInt(req.body?.sectionId, 10);
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(sectionId);
+  if (!sec) return res.status(404).json({ error: 'القسم غير موجود.' });
+  if (!canUserPublishInSection(req.adminUser, sec)) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية النشر في هذا القسم.' });
+  }
+  if (sec.content_mode === 'auto') {
+    return res.status(400).json({ error: 'هذا القسم مضبوط على «تلقائي فقط». غيّر وضع الإضافة إلى «يدوي» أو «كلاهما معاً» لإضافة عناصر يدوياً.' });
+  }
+
+  const parentItemId = req.body?.parentItemId ? Number.parseInt(req.body.parentItemId, 10) : null;
+  const allowedItemTypes = ['folder', 'video', 'audio', 'image', 'download', 'file', 'article', 'link'];
+  const rawType = String(req.body?.itemType || 'video').trim().toLowerCase();
+  const itemType = allowedItemTypes.includes(rawType) ? (rawType === 'file' ? 'download' : rawType) : 'video';
+  const title = String(req.body?.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'عنوان العنصر مطلوب.' });
+
+  const subtitle = String(req.body?.subtitle || '').trim();
+  const description = String(req.body?.description || '').trim();
+  const articleBody = String(req.body?.articleBody || '').trim();
+
+  let externalUrl = '';
+  if (req.body?.externalUrl && String(req.body.externalUrl).trim()) {
+    try { externalUrl = validateSafeExternalUrl(req.body.externalUrl); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+  }
+  if (itemType === 'link' && !externalUrl) {
+    return res.status(400).json({ error: 'يرجى إدخال رابط صالح يبدأ بـ http:// أو https://' });
+  }
+
+  const canPin = req.adminUser.role === 'admin' || hasPermission(req.adminUser, 'pin');
+  const isFeatured = canPin && req.body?.isFeatured ? 1 : 0;
+  const featuredOrder = canPin ? Math.max(0, Number.parseInt(req.body?.featuredOrder || '0', 10) || 0) : 0;
+  const isExclusive = canPin && req.body?.isExclusive ? 1 : 0;
+
+  let fullPath = '';
+  let fileSize = 0;
+  let mimeType = '';
+  let extension = '';
+
+  if (req.body?.fileDataUrl) {
+    try {
+      const uploaded = saveUploadedItemFile(req.body.fileDataUrl, req.body?.fileName || title);
+      fullPath = uploaded.fullPath;
+      fileSize = uploaded.fileSize;
+      mimeType = uploaded.mimeType;
+      extension = uploaded.extension;
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  } else {
+    const rawDiskPath = String(req.body?.fullPath || '').trim();
+    fullPath = rawDiskPath ? normalizeDiskPath(rawDiskPath) : '';
+    if (fullPath) {
+      const protectedDirs = getProtectedServerDirs();
+      const realFullPath = resolveRealPathSafe(fullPath);
+      const checkReal = realFullPath ? normalizeDiskPath(realFullPath) : fullPath;
+      if (
+        isBlockedSystemPath(fullPath) ||
+        !isWithinAllowedEnvRoots(fullPath) ||
+        isSensitiveServerFile(fullPath, protectedDirs) ||
+        (activeDbPath && path.resolve(fullPath) === path.resolve(activeDbPath)) ||
+        isBlockedSystemPath(checkReal) ||
+        !isWithinAllowedEnvRoots(checkReal) ||
+        isSensitiveServerFile(checkReal, protectedDirs)
+      ) {
+        return res.status(403).json({ error: 'المسار على القرص محظور أو يشير إلى ملف حساس.' });
+      }
+      const secScanPaths = parseScanPaths(sec.scan_paths_json);
+      if (secScanPaths.length > 0) {
+        const insideConfiguredRoot = secScanPaths.some((root) => {
+          const realRoot = resolveRealPathSafe(root) || root;
+          return isPathInsideRoot(fullPath, root) && isPathInsideRoot(checkReal, realRoot);
+        });
+        if (!insideConfiguredRoot) {
+          return res.status(403).json({ error: 'المسار يقع خارج المجلدات المصرح بها لهذا القسم.' });
+        }
+      }
+      if (itemType !== 'folder' && !fs.existsSync(fullPath)) {
+        return res.status(400).json({ error: 'الملف غير موجود على قرص السيرفر بهذا المسار.' });
+      }
+      if (fs.existsSync(fullPath)) {
+        const st = fs.statSync(fullPath);
+        if (st.isFile()) {
+          fileSize = st.size;
+          extension = path.extname(fullPath).toLowerCase();
+          mimeType = getMimeType(fullPath);
+        }
+      }
+    }
+  }
+
+  let customPoster = '';
+  if (req.body?.posterDataUrl) {
+    try { customPoster = saveBase64Poster(req.body.posterDataUrl, 'item'); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+  }
+
+  const category = String(req.body?.category || '').trim().slice(0, 60);
+  const rawYear = req.body?.releaseYear !== undefined && req.body?.releaseYear !== null && String(req.body.releaseYear).trim() !== ''
+    ? Number.parseInt(req.body.releaseYear, 10)
+    : null;
+  const releaseYear = Number.isInteger(rawYear) && rawYear >= 1920 && rawYear <= 2040 ? rawYear : null;
+
+  const nowMs = Date.now();
+  const inserted = db.prepare(`
+    INSERT INTO library_items (
+      section_id, parent_item_id, source_type, item_type, title, custom_title, subtitle,
+      description, article_body, full_path, external_url, raw_name, custom_poster_path,
+      file_size, mime_type, extension, category, release_year,
+      is_featured, featured_order, is_exclusive,
+      created_by_user_id, disk_mtime_ms, latest_activity_ms
+    ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    sectionId, parentItemId, itemType, title, subtitle,
+    description, articleBody, fullPath, externalUrl, path.basename(fullPath || title), customPoster,
+    fileSize, mimeType, extension, category, releaseYear,
+    isFeatured, featuredOrder, isExclusive,
+    req.adminUser.id, nowMs, nowMs
+  );
+
+  if (parentItemId) {
+    db.prepare('UPDATE library_items SET child_count = child_count + 1, latest_activity_ms = ? WHERE id = ?')
+      .run(nowMs, parentItemId);
+  }
+
+  indexLibraryItemSearch(db, inserted.lastInsertRowid, sec);
+  invalidateSearchCache();
+
+  logActivity(db, req.adminUser.username, 'نشر محتوى جديد', `${title} (${sec.name})`);
+  const created = db.prepare('SELECT * FROM library_items WHERE id = ?').get(inserted.lastInsertRowid);
+  if (created && !created.is_hidden && !sec.is_hidden) {
+    notificationsService.notifyNewContentPublished({
+      title: created.title,
+      sectionName: sec.name,
+      sectionId: sec.id,
+      itemId: created.id,
+      itemType: created.item_type,
+      createdBy: req.adminUser.displayName || req.adminUser.username,
+      isAutoScan: false,
+      count: 1
+    });
+  }
+  res.status(201).json({ ok: true, item: serializeItemCard(created, sec, null) });
+});
+
+app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const item = db.prepare('SELECT * FROM library_items WHERE id = ?').get(id);
+  if (!item) return res.status(404).json({ error: 'العنصر غير موجود.' });
+  const currentSec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  if (!canUserEditInSection(req.adminUser, currentSec, item)) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية تعديل هذا العنصر.' });
+  }
+
+  let targetSectionId = item.section_id;
+  if (req.body?.sectionId !== undefined && Number(req.body.sectionId) !== Number(item.section_id)) {
+    const nextSid = Number.parseInt(req.body.sectionId, 10);
+    const nextSec = db.prepare('SELECT * FROM sections WHERE id = ?').get(nextSid);
+    if (!nextSec) return res.status(404).json({ error: 'القسم المستهدف غير موجود.' });
+    if (!canUserPublishInSection(req.adminUser, nextSec)) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية نقل العنصر إلى هذا القسم.' });
+    }
+    targetSectionId = nextSid;
+  }
+
+  const customTitle = req.body?.customTitle !== undefined ? String(req.body.customTitle).trim() : item.custom_title;
+  const subtitle = req.body?.subtitle !== undefined ? String(req.body.subtitle).trim() : item.subtitle;
+  const description = req.body?.description !== undefined ? String(req.body.description).trim() : item.description;
+  const articleBody = req.body?.articleBody !== undefined ? String(req.body.articleBody).trim() : item.article_body;
+
+  let externalUrl = item.external_url || '';
+  if (req.body?.externalUrl !== undefined) {
+    const rawExt = String(req.body.externalUrl || '').trim();
+    if (!rawExt) {
+      if (item.item_type === 'link') return res.status(400).json({ error: 'الرابط مطلوب لعناصر الروابط.' });
+      externalUrl = '';
+    } else {
+      try { externalUrl = validateSafeExternalUrl(rawExt); }
+      catch (err) { return res.status(400).json({ error: err.message }); }
+    }
+  }
+
+  const canPin = req.adminUser.role === 'admin' || hasPermission(req.adminUser, 'pin');
+  const isFeatured = req.body?.isFeatured !== undefined
+    ? (canPin ? (req.body.isFeatured ? 1 : 0) : item.is_featured)
+    : item.is_featured;
+  const featuredOrder = req.body?.featuredOrder !== undefined
+    ? (canPin ? Math.max(0, Number.parseInt(req.body.featuredOrder || '0', 10) || 0) : item.featured_order)
+    : Number(item.featured_order || 0);
+  const isExclusive = req.body?.isExclusive !== undefined
+    ? (canPin ? (req.body.isExclusive ? 1 : 0) : item.is_exclusive)
+    : item.is_exclusive;
+  const isHidden = req.body?.isHidden !== undefined ? (req.body.isHidden ? 1 : 0) : item.is_hidden;
+
+  let poster = item.custom_poster_path || '';
+  if (req.body?.clearPoster && poster) { deletePosterFile(poster); poster = ''; }
+  if (req.body?.posterDataUrl) {
+    try {
+      const saved = saveBase64Poster(req.body.posterDataUrl, `item${id}`);
+      if (poster) deletePosterFile(poster);
+      poster = saved;
+    } catch (err) { return res.status(400).json({ error: err.message }); }
+  }
+
+  let fullPath = item.full_path || '';
+  let fileSize = item.file_size || 0;
+  let mimeType = item.mime_type || '';
+  let extension = item.extension || '';
+  if (req.body?.fileDataUrl) {
+    try {
+      const uploaded = saveUploadedItemFile(req.body.fileDataUrl, req.body?.fileName || customTitle || item.title);
+      if (fullPath) deleteManagedUploadedFile(fullPath);
+      fullPath = uploaded.fullPath;
+      fileSize = uploaded.fileSize;
+      mimeType = uploaded.mimeType;
+      extension = uploaded.extension;
+    } catch (err) { return res.status(400).json({ error: err.message }); }
+  }
+
+  let selectedVideoPath = item.selected_video_path || '';
+  let selectedSubtitlePath = item.selected_subtitle_path || '';
+  let selectedPosterPath = item.selected_poster_path || '';
+  let diskPosterPath = item.disk_poster_path || '';
+  let mediaAssetsJson = item.media_assets_json || '{}';
+
+  if (item.item_type === 'movie') {
+    const assets = parseMovieAssetsJson(item.media_assets_json);
+    let assetsChanged = false;
+
+    if (req.body?.selectedVideoPath !== undefined) {
+      const targetKey = canonicalPathKey(req.body.selectedVideoPath);
+      const found = assets.videos.find((v) => canonicalPathKey(v.path) === targetKey);
+      if (found) {
+        selectedVideoPath = found.path;
+        fileSize = Number(found.size || 0);
+        mimeType = found.mimeType || getMimeType(found.path);
+        extension = found.ext || path.extname(found.path).toLowerCase();
+        assetsChanged = true;
+      }
+    }
+
+    if (req.body?.selectedSubtitlePath !== undefined) {
+      const rawSub = String(req.body.selectedSubtitlePath || '').trim();
+      if (!rawSub) {
+        selectedSubtitlePath = '';
+        assetsChanged = true;
+      } else {
+        const targetKey = canonicalPathKey(rawSub);
+        const found = assets.subtitles.find((s) => canonicalPathKey(s.path) === targetKey);
+        if (found) {
+          selectedSubtitlePath = found.path;
+          assetsChanged = true;
+        }
+      }
+    }
+
+    if (req.body?.selectedPosterPath !== undefined) {
+      const rawImg = String(req.body.selectedPosterPath || '').trim();
+      if (!rawImg) {
+        selectedPosterPath = '';
+        assetsChanged = true;
+      } else {
+        const targetKey = canonicalPathKey(rawImg);
+        const found = assets.images.find((img) => canonicalPathKey(img.path) === targetKey);
+        if (found) {
+          selectedPosterPath = found.path;
+          diskPosterPath = found.path;
+          assetsChanged = true;
+        }
+      }
+    }
+
+    if (assetsChanged) {
+      mediaAssetsJson = JSON.stringify({
+        videos: assets.videos.map((v) => ({ ...v, isDefault: canonicalPathKey(v.path) === canonicalPathKey(selectedVideoPath) })),
+        subtitles: assets.subtitles.map((s) => ({ ...s, isDefault: canonicalPathKey(s.path) === canonicalPathKey(selectedSubtitlePath) })),
+        images: assets.images.map((img) => ({ ...img, isDefault: canonicalPathKey(img.path) === canonicalPathKey(selectedPosterPath) }))
+      });
+    }
+  }
+
+  const nextCategory = req.body?.category !== undefined ? String(req.body.category || '').trim().slice(0, 60) : (item.category || '');
+  let nextReleaseYear = item.release_year !== undefined ? item.release_year : null;
+  if (req.body?.releaseYear !== undefined) {
+    const rawY = String(req.body.releaseYear ?? '').trim();
+    if (!rawY) {
+      nextReleaseYear = null;
+    } else {
+      const parsedY = Number.parseInt(rawY, 10);
+      nextReleaseYear = Number.isInteger(parsedY) && parsedY >= 1920 && parsedY <= 2040 ? parsedY : nextReleaseYear;
+    }
+  }
+
+  db.prepare(`
+    UPDATE library_items SET
+      section_id = ?, custom_title = ?, subtitle = ?, description = ?, article_body = ?,
+      full_path = ?, external_url = ?, custom_poster_path = ?, disk_poster_path = ?, media_assets_json = ?,
+      selected_video_path = ?, selected_subtitle_path = ?, selected_poster_path = ?,
+      file_size = ?, mime_type = ?, extension = ?, category = ?, release_year = ?,
+      is_featured = ?, featured_order = ?, is_exclusive = ?, is_hidden = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(
+    targetSectionId, customTitle, subtitle, description, articleBody,
+    fullPath, externalUrl, poster, diskPosterPath, mediaAssetsJson,
+    selectedVideoPath, selectedSubtitlePath, selectedPosterPath,
+    fileSize, mimeType, extension, nextCategory, nextReleaseYear,
+    isFeatured, featuredOrder, isExclusive, isHidden, id
+  );
+
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(targetSectionId);
+  indexLibraryItemSearch(db, id, sec);
+  invalidateSearchCache();
+
+  const updated = db.prepare('SELECT * FROM library_items WHERE id = ?').get(id);
+  logActivity(db, req.adminUser.username, 'تعديل محتوى', customTitle || item.title);
+  res.json({ ok: true, item: serializeItemCard(updated, sec, null) });
+});
+
+app.delete('/api/admin/items/:id', requireAdminAuth, (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const item = db.prepare('SELECT * FROM library_items WHERE id = ?').get(id);
+  if (!item) return res.status(404).json({ error: 'العنصر غير موجود.' });
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
+  const isOwnerContributor = hasPermission(req.adminUser, 'publish') && Number(item.created_by_user_id || 0) === Number(req.adminUser.id || -1);
+  const canDelete = req.adminUser.role === 'admin'
+    || ((hasPermission(req.adminUser, 'delete') || isOwnerContributor) && canUserEditInSection(req.adminUser, sec, item));
+  if (!canDelete) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية حذف هذا العنصر.' });
+  }
+  if (item.custom_poster_path) deletePosterFile(item.custom_poster_path);
+  if (item.full_path) deleteManagedUploadedFile(item.full_path);
+  db.prepare('DELETE FROM library_items WHERE id = ?').run(id);
+  invalidateSearchCache();
+  logActivity(db, req.adminUser.username, 'حذف عنصر من الفهرس', item.title, 'warn');
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// 14. Admin Live TV, News, Users, Requests, Reports, Messages APIs
+// ============================================================================
+app.get('/api/admin/live', requireAdminAuth, (_req, res) => {
+  const rows = db.prepare('SELECT * FROM live_channels ORDER BY id DESC').all();
+  res.json({
+    channels: rows.map((c) => ({
+      id: c.id, name: c.name, category: c.category, streamUrl: c.stream_url,
+      posterUrl: c.poster_path ? `/uploads/posters/${encodeURIComponent(path.basename(c.poster_path))}` : '',
+      description: c.description, isActive: Boolean(c.is_active), views: Number(c.views || 0)
+    }))
+  });
+});
+
+app.post('/api/admin/live', requireAdminAuth, requirePermission('live'), (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const streamUrl = String(req.body?.streamUrl || '').trim();
+  if (!name || !streamUrl) return res.status(400).json({ error: 'اسم القناة ورابط البث مطلوبان.' });
+  if (!/^(https?|rtsp|rtmp):\/\//i.test(streamUrl)) return res.status(400).json({ error: 'صيغة رابط البث غير صالحة.' });
+
+  let poster = '';
+  if (req.body?.posterDataUrl) {
+    try { poster = saveBase64Poster(req.body.posterDataUrl, 'live'); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+  }
+  db.prepare('INSERT INTO live_channels (name, category, stream_url, poster_path, description, is_active) VALUES (?, ?, ?, ?, ?, 1)')
+    .run(name, String(req.body?.category || 'بث مباشر'), streamUrl, poster, String(req.body?.description || ''));
+  logActivity(db, req.adminUser.username, 'إضافة قناة بث مباشر', name);
+  res.status(201).json({ ok: true });
+});
+
+app.delete('/api/admin/live/:id', requireAdminAuth, requirePermission('live'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const existing = db.prepare('SELECT * FROM live_channels WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'القناة غير موجودة.' });
+  if (existing.poster_path) deletePosterFile(existing.poster_path);
+  db.prepare('DELETE FROM live_channels WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+// News
+app.get('/api/admin/news', requireAdminAuth, (_req, res) => {
+  res.json({ news: db.prepare('SELECT * FROM news_items ORDER BY id DESC').all() });
+});
+
+app.post('/api/admin/news', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const title = String(req.body?.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'عنوان الخبر مطلوب.' });
+  db.prepare('INSERT INTO news_items (title, body, level, is_active) VALUES (?, ?, ?, 1)')
+    .run(title, String(req.body?.body || ''), String(req.body?.level || 'info'));
+  logActivity(db, req.adminUser.username, 'إضافة خبر', title);
+  res.status(201).json({ ok: true });
+});
+
+app.delete('/api/admin/news/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  db.prepare('DELETE FROM news_items WHERE id = ?').run(Number.parseInt(req.params.id, 10));
+  res.json({ ok: true });
+});
+
+// Admin Users, Permissions, Sessions & Auth Audit Log Management
+app.get('/api/admin/users', requireAdminAuth, requirePermission('users'), (_req, res) => {
+  const now = Date.now();
+  const sessCounts = new Map();
+  for (const r of db.prepare('SELECT user_id, COUNT(*) AS cnt FROM admin_sessions WHERE expires_at_ms > ? GROUP BY user_id').all(now)) {
+    sessCounts.set(Number(r.user_id), Number(r.cnt || 0));
+  }
+
+  const users = db.prepare(`
+    SELECT
+      id, username, display_name, avatar_path, role, permissions_json,
+      allowed_sections_json, preferences_json, is_active, last_login_at, created_at
+    FROM admin_users
+    ORDER BY id ASC
+  `).all().map((u) => {
+    const safe = serializeSafeUserRow(u);
+    return {
+      ...safe,
+      display_name: u.display_name,
+      is_active: u.is_active,
+      last_login_at: u.last_login_at,
+      created_at: u.created_at,
+      activeSessionsCount: sessCounts.get(Number(u.id)) || 0
+    };
+  });
+
+  const sectionsList = db.prepare(`
+    SELECT id, parent_id, name, is_hidden, sort_order
+    FROM sections
+    ORDER BY parent_id IS NOT NULL, sort_order ASC, id ASC
+  `).all().map((s) => ({
+    id: Number(s.id),
+    parentId: s.parent_id ? Number(s.parent_id) : null,
+    name: s.name,
+    isHidden: Boolean(s.is_hidden)
+  }));
+
+  res.json({
+    users,
+    sectionsList,
+    availableRoles: Object.keys(ROLE_PERMISSIONS),
+    availablePermissions: ALL_PERMISSION_KEYS,
+    rolePermissions: ROLE_PERMISSIONS
+  });
+});
+
+app.post('/api/admin/users', requireAdminAuth, requirePermission('users'), (req, res) => {
+  const username = String(req.body?.username || '').trim().toLowerCase();
+  const displayName = String(req.body?.displayName || username).trim().slice(0, 80);
+  const role = Object.prototype.hasOwnProperty.call(ROLE_PERMISSIONS, req.body?.role) ? req.body.role : 'user';
+  const password = String(req.body?.password || '').trim();
+  const isActive = req.body?.isActive !== false ? 1 : 0;
+  if (!/^[a-z0-9._-]{3,32}$/.test(username)) return res.status(400).json({ error: 'اسم المستخدم غير صالح (3 إلى 32 حرفاً إنجليزياً أو أرقاماً).' });
+  if (password.length < 4) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 4 أحرف على الأقل.' });
+
+  const exists = db.prepare('SELECT id FROM admin_users WHERE LOWER(username) = ?').get(username);
+  if (exists) return res.status(409).json({ error: 'اسم المستخدم موجود بالفعل.' });
+
+  let permissions;
+  if (role === 'user') {
+    permissions = [];
+  } else if (Array.isArray(req.body?.permissions) && req.body.permissions.length > 0) {
+    permissions = req.body.permissions.map((p) => String(p)).filter((p) => ALL_PERMISSION_KEYS.includes(p));
+  } else {
+    permissions = ROLE_PERMISSIONS[role];
+  }
+
+  const allowedSectionIds = role === 'admin'
+    ? []
+    : parseAllowedSectionIds(req.body?.allowedSectionIds || []);
+
+  let avatarPath = '';
+  if (req.body?.avatarDataUrl) {
+    try {
+      avatarPath = saveBase64Avatar(req.body.avatarDataUrl, username);
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  }
+
+  const { salt, hash } = hashPassword(password);
+  const inserted = db.prepare(`
+    INSERT INTO admin_users (
+      username, display_name, avatar_path, role, permissions_json,
+      allowed_sections_json, password_salt, password_hash, is_active
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    username,
+    displayName,
+    avatarPath,
+    role,
+    JSON.stringify(permissions),
+    JSON.stringify(allowedSectionIds),
+    salt,
+    hash,
+    isActive
+  );
+
+  const meta = getRequestSessionMeta(req);
+  logAuthEvent(db, {
+    userId: Number(inserted.lastInsertRowid),
+    username,
+    displayName,
+    role,
+    eventType: 'account_created',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: `تم إنشاء الحساب بواسطة ${req.adminUser.username} (الدور: ${role})`
+  });
+  logActivity(db, req.adminUser.username, 'إضافة مستخدم جديد', `${username} (${role})`);
+
+  const createdRow = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(inserted.lastInsertRowid);
+  res.status(201).json({ ok: true, id: inserted.lastInsertRowid, user: serializeSafeUserRow(createdRow) });
+});
+
+app.put('/api/admin/users/:id', requireAdminAuth, requirePermission('users'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const existing = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'المستخدم غير موجود.' });
+
+  const displayName = req.body?.displayName !== undefined
+    ? (String(req.body.displayName).trim().slice(0, 80) || existing.display_name)
+    : existing.display_name;
+  const role = Object.prototype.hasOwnProperty.call(ROLE_PERMISSIONS, req.body?.role) ? req.body.role : existing.role;
+  const isActive = req.body?.isActive !== undefined ? (req.body.isActive ? 1 : 0) : existing.is_active;
+
+  if (id === req.adminUser.id && !isActive) {
+    return res.status(400).json({ error: 'لا يمكنك تعطيل حسابك النشط حالياً.' });
+  }
+
+  // Prevent disabling or demoting the last active admin account
+  if (existing.role === 'admin' && (role !== 'admin' || !isActive)) {
+    const otherAdmins = db.prepare(
+      "SELECT COUNT(*) AS cnt FROM admin_users WHERE role = 'admin' AND is_active = 1 AND id != ?"
+    ).get(id);
+    if (!otherAdmins || Number(otherAdmins.cnt) === 0) {
+      return res.status(400).json({ error: 'لا يمكن تعطيل أو تخفيض صلاحية آخر مدير عام نشط في النظام.' });
+    }
+  }
+
+  let permissions;
+  if (role === 'user') {
+    permissions = [];
+  } else if (Array.isArray(req.body?.permissions) && req.body.permissions.length > 0) {
+    permissions = req.body.permissions.map((p) => String(p)).filter((p) => ALL_PERMISSION_KEYS.includes(p));
+  } else {
+    permissions = ROLE_PERMISSIONS[role];
+  }
+
+  const allowedSectionIds = role === 'admin'
+    ? []
+    : (req.body?.allowedSectionIds !== undefined
+        ? parseAllowedSectionIds(req.body.allowedSectionIds)
+        : parseAllowedSectionIds(existing.allowed_sections_json));
+
+  let avatarPath = String(existing.avatar_path || '');
+  if (req.body?.clearAvatar) {
+    if (avatarPath) deleteAvatarFile(avatarPath);
+    avatarPath = '';
+  } else if (req.body?.avatarDataUrl) {
+    try {
+      const saved = saveBase64Avatar(req.body.avatarDataUrl, existing.username);
+      if (avatarPath) deleteAvatarFile(avatarPath);
+      avatarPath = saved;
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  }
+
+  const meta = getRequestSessionMeta(req);
+  let salt = existing.password_salt;
+  let hash = existing.password_hash;
+  let passwordChanged = false;
+  if (req.body?.password && String(req.body.password).trim().length > 0) {
+    const newPass = String(req.body.password).trim();
+    if (newPass.length < 4) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 4 أحرف على الأقل.' });
+    const hashed = hashPassword(newPass);
+    salt = hashed.salt;
+    hash = hashed.hash;
+    passwordChanged = true;
+    db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(id);
+  }
+
+  // Immediately revoke all sessions when disabling account or revoking admin access
+  if (!isActive || (existing.role !== 'user' && role === 'user')) {
+    db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(id);
+  }
+
+  db.prepare(`
+    UPDATE admin_users
+    SET display_name = ?, avatar_path = ?, role = ?, permissions_json = ?, allowed_sections_json = ?,
+        password_salt = ?, password_hash = ?, is_active = ?
+    WHERE id = ?
+  `).run(
+    displayName,
+    avatarPath,
+    role,
+    JSON.stringify(permissions),
+    JSON.stringify(allowedSectionIds),
+    salt,
+    hash,
+    isActive,
+    id
+  );
+
+  if (existing.is_active && !isActive) {
+    logAuthEvent(db, {
+      userId: id,
+      username: existing.username,
+      displayName,
+      role,
+      eventType: 'account_disabled',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: `تم تعطيل الحساب وإنهاء جلساته بواسطة ${req.adminUser.username}`
+    });
+  } else if (!existing.is_active && isActive) {
+    logAuthEvent(db, {
+      userId: id,
+      username: existing.username,
+      displayName,
+      role,
+      eventType: 'account_enabled',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: `تم إعادة تفعيل الحساب بواسطة ${req.adminUser.username}`
+    });
+  }
+  if (passwordChanged) {
+    logAuthEvent(db, {
+      userId: id,
+      username: existing.username,
+      displayName,
+      role,
+      eventType: 'password_changed',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      details: `تم تعيين كلمة مرور جديدة للحساب بواسطة ${req.adminUser.username}`
+    });
+  }
+
+  logActivity(db, req.adminUser.username, 'تعديل بيانات وصلاحيات مستخدم', `${existing.username} (${role})`);
+  const updatedRow = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(id);
+  res.json({ ok: true, user: serializeSafeUserRow(updatedRow) });
+});
+
+app.patch('/api/admin/users/:id/status', requireAdminAuth, requirePermission('users'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const existing = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'المستخدم غير موجود.' });
+
+  const isActive = req.body?.isActive ? 1 : 0;
+  if (id === req.adminUser.id && !isActive) {
+    return res.status(400).json({ error: 'لا يمكنك تعطيل حسابك النشط حالياً.' });
+  }
+  if (existing.role === 'admin' && !isActive) {
+    const otherAdmins = db.prepare(
+      "SELECT COUNT(*) AS cnt FROM admin_users WHERE role = 'admin' AND is_active = 1 AND id != ?"
+    ).get(id);
+    if (!otherAdmins || Number(otherAdmins.cnt) === 0) {
+      return res.status(400).json({ error: 'لا يمكن تعطيل آخر مدير عام نشط في النظام.' });
+    }
+  }
+
+  db.prepare('UPDATE admin_users SET is_active = ? WHERE id = ?').run(isActive, id);
+  if (!isActive) {
+    db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(id);
+  }
+
+  const meta = getRequestSessionMeta(req);
+  logAuthEvent(db, {
+    userId: id,
+    username: existing.username,
+    displayName: existing.display_name || existing.username,
+    role: existing.role,
+    eventType: isActive ? 'account_enabled' : 'account_disabled',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: isActive
+      ? `تم تفعيل الحساب بواسطة ${req.adminUser.username}`
+      : `تم تعطيل الحساب وإنهاء جلساته فوراً بواسطة ${req.adminUser.username}`
+  });
+  logActivity(db, req.adminUser.username, isActive ? 'تفعيل حساب مستخدم' : 'تعطيل حساب مستخدم', existing.username, isActive ? 'info' : 'warn');
+  res.json({ ok: true, isActive: Boolean(isActive) });
+});
+
+app.delete('/api/admin/users/:id', requireAdminAuth, requirePermission('users'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (id === req.adminUser.id) return res.status(400).json({ error: 'لا يمكنك حذف حسابك النشط حالياً.' });
+  const target = db.prepare('SELECT id, username, display_name, role, avatar_path FROM admin_users WHERE id = ?').get(id);
+  if (!target) return res.status(404).json({ error: 'المستخدم غير موجود.' });
+  if (target.role === 'admin') {
+    const otherAdmins = db.prepare(
+      "SELECT COUNT(*) AS cnt FROM admin_users WHERE role = 'admin' AND is_active = 1 AND id != ?"
+    ).get(id);
+    if (!otherAdmins || Number(otherAdmins.cnt) === 0) {
+      return res.status(400).json({ error: 'لا يمكن حذف آخر مدير عام نشط في النظام.' });
+    }
+  }
+  if (target.avatar_path) deleteAvatarFile(target.avatar_path);
+  db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(id);
+  db.prepare('DELETE FROM admin_users WHERE id = ?').run(id);
+  const meta = getRequestSessionMeta(req);
+  logAuthEvent(db, {
+    userId: null,
+    username: target.username,
+    displayName: target.display_name || target.username,
+    role: target.role,
+    eventType: 'account_deleted',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: `تم حذف الحساب بواسطة ${req.adminUser.username}`
+  });
+  logActivity(db, req.adminUser.username, 'حذف حساب مستخدم', target.username, 'warn');
+  res.json({ ok: true });
+});
+
+// Active Sessions Administration
+app.get('/api/admin/sessions', requireAdminAuth, requirePermission('users'), (req, res) => {
+  const rows = db.prepare(`
+    SELECT
+      s.session_id, s.token, s.remember, s.ip_address, s.user_agent,
+      s.created_at_ms, s.last_active_at_ms, s.expires_at_ms,
+      u.id AS user_id, u.username, u.display_name, u.role, u.avatar_path
+    FROM admin_sessions s
+    INNER JOIN admin_users u ON u.id = s.user_id
+    WHERE s.expires_at_ms > ?
+    ORDER BY s.last_active_at_ms DESC, s.created_at_ms DESC
+  `).all(Date.now());
+
+  res.json({
+    sessions: rows.map((r) => ({
+      sessionId: r.session_id || '',
+      isCurrent: r.token === req.adminToken,
+      userId: Number(r.user_id),
+      username: r.username,
+      displayName: r.display_name || r.username,
+      role: r.role,
+      avatarUrl: r.avatar_path ? `/uploads/avatars/${encodeURIComponent(r.avatar_path)}` : '',
+      remember: Boolean(r.remember),
+      ipAddress: r.ip_address || '',
+      userAgent: r.user_agent || '',
+      createdAt: new Date(Number(r.created_at_ms || 0)).toISOString(),
+      lastActiveAt: new Date(Number(r.last_active_at_ms || r.created_at_ms || 0)).toISOString(),
+      expiresAt: new Date(Number(r.expires_at_ms || 0)).toISOString()
+    }))
+  });
+});
+
+app.delete('/api/admin/sessions/:sessionId', requireAdminAuth, requirePermission('users'), (req, res) => {
+  const sessionId = String(req.params.sessionId || '').trim();
+  if (!sessionId) return res.status(400).json({ error: 'معرّف الجلسة غير صالح.' });
+  const target = db.prepare(`
+    SELECT s.token, s.user_id, u.username, u.display_name, u.role
+    FROM admin_sessions s
+    LEFT JOIN admin_users u ON u.id = s.user_id
+    WHERE s.session_id = ?
+  `).get(sessionId);
+  if (!target) return res.status(404).json({ error: 'الجلسة غير موجودة.' });
+
+  db.prepare('DELETE FROM admin_sessions WHERE session_id = ?').run(sessionId);
+  const wasCurrent = target.token === req.adminToken;
+  if (wasCurrent) clearSessionCookie(res);
+
+  const meta = getRequestSessionMeta(req);
+  logAuthEvent(db, {
+    userId: target.user_id ? Number(target.user_id) : null,
+    username: target.username || '',
+    displayName: target.display_name || '',
+    role: target.role || '',
+    eventType: 'session_revoked',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    details: `تم إنهاء الجلسة (${sessionId}) بواسطة ${req.adminUser.username}`
+  });
+  logActivity(db, req.adminUser.username, 'إنهاء جلسة مستخدم', `${target.username || sessionId}`, 'warn');
+  res.json({ ok: true, wasCurrent });
+});
+
+// Login & Logout Audit Logs Administration
+app.get('/api/admin/auth-logs', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  if (!hasPermission(req.adminUser, 'users') && !hasPermission(req.adminUser, 'logs')) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'ليست لديك صلاحية عرض سجل الدخول والخروج.' });
+  }
+  const limit = Math.min(500, Math.max(10, Number.parseInt(req.query.limit || '150', 10) || 150));
+  const username = String(req.query.username || '').trim().toLowerCase();
+  const eventType = String(req.query.eventType || '').trim();
+
+  const clauses = [];
+  const params = [];
+  if (username) {
+    clauses.push('LOWER(username) LIKE ?');
+    params.push(`%${username}%`);
+  }
+  if (eventType) {
+    clauses.push('event_type = ?');
+    params.push(eventType);
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const logs = db.prepare(`SELECT * FROM auth_logs ${where} ORDER BY id DESC LIMIT ?`).all(...params, limit);
+  const totalCount = Number(db.prepare(`SELECT COUNT(*) AS cnt FROM auth_logs ${where}`).get(...params)?.cnt || 0);
+  res.json({ logs, totalCount });
+});
+
+app.delete('/api/admin/auth-logs', requireAdminAuth, requirePermission('logs'), (req, res) => {
+  db.prepare('DELETE FROM auth_logs').run();
+  logActivity(db, req.adminUser.username, 'مسح سجل الدخول والخروج', 'تم تنظيف سجل الدخول والخروج', 'warn');
+  res.json({ ok: true });
+});
+
+// Requests, Reports, Messages
+app.get('/api/admin/requests', requireAdminAuth, (_req, res) => {
+  res.json({ requests: db.prepare('SELECT * FROM subscriber_requests ORDER BY id DESC').all() });
+});
+
+app.patch('/api/admin/requests/:id', requireAdminAuth, requirePermission('requests'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const status = ['pending', 'completed', 'rejected'].includes(req.body?.status) ? req.body.status : 'completed';
+  db.prepare('UPDATE subscriber_requests SET status = ?, admin_reply = ? WHERE id = ?')
+    .run(status, String(req.body?.adminReply || ''), id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/requests/:id', requireAdminAuth, requirePermission('requests'), (req, res) => {
+  db.prepare('DELETE FROM subscriber_requests WHERE id = ?').run(Number.parseInt(req.params.id, 10));
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/reports', requireAdminAuth, (_req, res) => {
+  res.json({ reports: db.prepare('SELECT * FROM subscriber_reports ORDER BY id DESC').all() });
+});
+
+app.patch('/api/admin/reports/:id', requireAdminAuth, requirePermission('requests'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  const status = req.body?.status === 'resolved' ? 'resolved' : 'open';
+  db.prepare('UPDATE subscriber_reports SET status = ? WHERE id = ?').run(status, id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/reports/:id', requireAdminAuth, requirePermission('requests'), (req, res) => {
+  db.prepare('DELETE FROM subscriber_reports WHERE id = ?').run(Number.parseInt(req.params.id, 10));
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/messages', requireAdminAuth, (_req, res) => {
+  res.json({ messages: db.prepare('SELECT * FROM subscriber_messages ORDER BY id DESC').all() });
+});
+
+app.patch('/api/admin/messages/:id', requireAdminAuth, requirePermission('requests'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  db.prepare('UPDATE subscriber_messages SET is_read = 1, admin_reply = ? WHERE id = ?')
+    .run(String(req.body?.adminReply || ''), id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/messages/:id', requireAdminAuth, requirePermission('requests'), (req, res) => {
+  db.prepare('DELETE FROM subscriber_messages WHERE id = ?').run(Number.parseInt(req.params.id, 10));
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// 15. Admin SPA Routes (/admin, /admin/sections, etc.)
+// ============================================================================
+app.get(['/admin', '/admin/*'], (_req, res) => {
+  res.sendFile(path.join(PUBLIC_DIR, 'admin.html'));
+});
+app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: 'نقطة الـ API المطلوبة غير موجودة.' }));
+app.use(logger.errorMiddleware());
+
+// ============================================================================
+// 16. Periodic Auto-Scan, PID Management & Server Boot
+// ============================================================================
+function writePidFile(port) {
+  try {
+    fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
+    fs.writeFileSync(
+      PID_FILE,
+      JSON.stringify({
+        pid: process.pid,
+        port,
+        host: getConfiguredHost(),
+        bindHost: serverRuntime.bindHost,
+        startedAt: new Date(serverRuntime.startedAtMs).toISOString()
+      }, null, 2) + '\n',
+      'utf8'
+    );
+  } catch (err) {
+    logger.warn('تعذر كتابة ملف PID', { error: err.message });
+  }
+}
+
+function removePidFile() {
+  try {
+    if (fs.existsSync(PID_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(PID_FILE, 'utf8'));
+      if (!raw || raw.pid === process.pid) fs.unlinkSync(PID_FILE);
+    }
+  } catch (_e) { /* ignore */ }
+}
+
+function configurePeriodicScan(intervalMinutes) {
+  if (serverRuntime.scanTimer) {
+    clearInterval(serverRuntime.scanTimer);
+    serverRuntime.scanTimer = null;
+  }
+  const mins = Math.max(0, Number.parseInt(intervalMinutes || '0', 10) || 0);
+  if (mins > 0) {
+    serverRuntime.scanTimer = setInterval(() => {
+      try {
+        serverRuntime.lastSyncSummary = syncAllAutoSections(db, { logger });
+        logger.info('اكتمال الفحص الدوري التلقائي', serverRuntime.lastSyncSummary);
+      } catch (err) {
+        logger.error('خطأ أثناء الفحص الدوري التلقائي', err);
+        console.error('[AUTO-SCAN ERROR]', err.message);
+      }
+    }, mins * 60 * 1000);
+    if (typeof serverRuntime.scanTimer.unref === 'function') serverRuntime.scanTimer.unref();
+  }
+}
+
+function syncLibraryPathsFromSections() {
+  if (!db) return;
+  const rows = db.prepare('SELECT id, name, section_type, scan_paths_json, auto_scan_enabled FROM sections').all();
+  const ins = db.prepare(`
+    INSERT OR IGNORE INTO library_paths (label, disk_path, section_id, media_type, is_enabled, auto_scan)
+    VALUES (?, ?, ?, ?, 1, ?)
+  `);
+  for (const row of rows) {
+    for (const rawPath of parseScanPaths(row.scan_paths_json)) {
+      const norm = normalizeDiskPath(rawPath);
+      if (!norm || isBlockedSystemPath(norm)) continue;
+      ins.run(row.name, norm, row.id, row.section_type || 'mixed', row.auto_scan_enabled ? 1 : 0);
+    }
+  }
+}
+
+async function startServer(options = {}) {
+  // Reload centralized config on each start so manual edits to server.config.json always apply
+  const freshConfig = loadConfig();
+  const bindRes = resolveBindHost(freshConfig.server.bindAddress, freshConfig.server.autoFallbackBind);
+
+  activeDbPath = options.dbPath ? path.resolve(options.dbPath) : DB_PATH;
+  activeBackupsDir = options.backupsDir ? path.resolve(options.backupsDir) : BACKUPS_DIR;
+  serverRuntime.skipConfigFileSave = Boolean(options.skipConfigFileSave);
+  fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
+  fs.mkdirSync(activeBackupsDir, { recursive: true });
+
+  db = await createDatabase(activeDbPath, SQL_WASM_PATH);
+  ensureDefaultSettings(db);
+
+  // Keep config file values synchronized on startup if not explicitly preserved in DB
+  if (!options.preserveDbNetworkSettings) {
+    setSetting(db, 'server_host', freshConfig.server.host);
+    setSetting(db, 'server_port', String(freshConfig.server.port));
+    serverRuntime.configuredHost = freshConfig.server.host;
+  } else {
+    serverRuntime.configuredHost = sanitizeHost(getSetting(db, 'server_host', freshConfig.server.host), freshConfig.server.host);
+  }
+
+  bootstrapInitialData();
+  ensurePrimaryMoviesSection();
+  syncLibraryPathsFromSections();
+
+  serverRuntime.lastSyncSummary = syncAllAutoSections(db, { logger });
+  rebuildAllSearchIndexes(db, true);
+  invalidateSearchCache();
+
+  const savedMins = Number.parseInt(getSetting(db, 'auto_scan_interval_minutes', '0'), 10) || 0;
+  configurePeriodicScan(savedMins);
+
+  const effectivePort = options.port !== undefined
+    ? Number(options.port)
+    : sanitizePort(process.env.PORT || freshConfig.server.port, PORT);
+  const effectiveBind = options.host || bindRes.bindHost;
+  serverRuntime.port = effectivePort;
+  serverRuntime.bindHost = effectiveBind;
+  serverRuntime.startedAtMs = Date.now();
+
+  const server = await new Promise((resolve, reject) => {
+    const srv = app.listen(effectivePort, effectiveBind, () => resolve(srv));
+    srv.on('error', reject);
+  });
+
+  // Optimize HTTP server for multi-device LAN streaming & concurrent connections
+  server.keepAliveTimeout = freshConfig.server.keepAliveTimeoutMs || 65000;
+  server.headersTimeout = server.keepAliveTimeout + 2000;
+  server.requestTimeout = 0; // Allow long HD video streaming without premature socket timeout
+  server.maxConnections = freshConfig.server.maxConnections || 200;
+
+  server.on('connection', (socket) => {
+    serverRuntime.activeConnections += 1;
+    if (serverRuntime.activeConnections > serverRuntime.peakConnections) {
+      serverRuntime.peakConnections = serverRuntime.activeConnections;
+    }
+    socket.on('close', () => {
+      serverRuntime.activeConnections = Math.max(0, serverRuntime.activeConnections - 1);
+    });
+  });
+
+  // Phase 11: Attach native RFC 6455 WebSocket server on /ws/chat
+  server.on('upgrade', (req, socket, head) => {
+    chatEngine.handleUpgrade(req, socket, head);
+  });
+
+  const actualPort = server.address()?.port || effectivePort;
+  serverRuntime.port = actualPort;
+
+  if (!options.skipPidFile) {
+    writePidFile(actualPort);
+  }
+
+  logger.info('تم تشغيل سيرفر مجلة الكامل بنجاح', {
+    configuredHost: getConfiguredHost(),
+    bindHost: effectiveBind,
+    port: actualPort,
+    fellBackFrom: bindRes.fellBack ? bindRes.requested : null,
+    maxConnections: server.maxConnections
+  });
+
+  if (!options.silent) {
+    const configuredHost = getConfiguredHost();
+    const configuredUrl = formatServerUrl(configuredHost, actualPort);
+    const lanList = getLanAddresses();
+    console.log('');
+    console.log('====================================================================');
+    console.log(`   مجلة الكامل (Alkamel Magazine) — الإصدار ${freshConfig.app.version}`);
+    console.log('   سيرفر محلي متكامل لنظام Windows 10 (LAN + RTL + Range Streaming)');
+    console.log('====================================================================');
+    console.log(`  وضع التشغيل       : ${IS_PKG ? 'Standalone Windows EXE (pkg + sql.js)' : 'Node.js Runtime (sql.js)'}`);
+    console.log(`  العنوان المعتمد    : ${configuredUrl}`);
+    console.log(`  عنوان الاستماع     : ${effectiveBind}:${actualPort}${bindRes.fellBack ? ` (تحويل آمن من ${bindRes.requested})` : ''}`);
+    console.log(`  العنوان المحلي     : http://localhost:${actualPort}`);
+    if (lanList.length > 0) {
+      lanList.forEach((item, idx) => {
+        const tag = item.isConfiguredHost
+          ? '★ عنوان السيرفر (10.10.10.10)'
+          : idx === 0
+            ? '★ الشبكة المحلية (المكتشف)  '
+            : '  عنوان شبكة إضافي          ';
+        console.log(`  ${tag}: ${item.url}   (${item.interface})`);
+      });
+    }
+    console.log(`  صفحة حالة السيرفر  : ${configuredUrl}/status`);
+    console.log(`  لوحة الإدارة      : ${configuredUrl}/admin`);
+    console.log(`  إدارة الأقسام     : ${configuredUrl}/admin/sections`);
+    console.log(`  فحص الحالة (API)  : http://localhost:${actualPort}/api/status`);
+    console.log('--------------------------------------------------------------------');
+    console.log(`  ملف الإعدادات     : ${APP_CONFIG.configPath}`);
+    console.log(`  قاعدة البيانات     : ${activeDbPath}`);
+    console.log(`  النسخ الاحتياطي   : ${activeBackupsDir}`);
+    console.log(`  مجلد السجلات      : ${LOGS_DIR}`);
+    console.log(`  نتيجة الفحص       : ${serverRuntime.lastSyncSummary.sectionsSynced} قسم | ${serverRuntime.lastSyncSummary.foldersIndexed} مجلد | ${serverRuntime.lastSyncSummary.filesIndexed} ملف`);
+    console.log('====================================================================');
+    console.log('');
+  }
+
+  const closeServer = () => new Promise((resolve) => {
+    if (serverRuntime.scanTimer) {
+      clearInterval(serverRuntime.scanTimer);
+      serverRuntime.scanTimer = null;
+    }
+    chatEngine.closeAll();
+    server.close(() => {
+      if (!options.skipPidFile) removePidFile();
+      if (db) {
+        db.close();
+        db = null;
+      }
+      logger.info('تم إيقاف سيرفر مجلة الكامل بنظافة');
+      resolve();
+    });
+  });
+
+  if (!options.disableSignalHandlers) {
+    const gracefulShutdown = () => {
+      console.log('\n[INFO] Shutting down Alkamel Magazine server safely...');
+      closeServer().then(() => process.exit(0));
+      setTimeout(() => {
+        removePidFile();
+        if (db) db.close();
+        process.exit(0);
+      }, 3000).unref();
+    };
+    process.on('SIGINT', gracefulShutdown);
+    process.on('SIGTERM', gracefulShutdown);
+    process.on('uncaughtException', (err) => {
+      logger.error('استثناء غير معالج في السيرفر (uncaughtException)', err);
+      console.error('[UNCAUGHT EXCEPTION]', err);
+    });
+    process.on('unhandledRejection', (reason) => {
+      logger.error('وعد مرفوض غير معالج (unhandledRejection)', reason instanceof Error ? reason : new Error(String(reason)));
+      console.error('[UNHANDLED REJECTION]', reason);
+    });
+  }
+
+  return { app, server, port: actualPort, logger, close: closeServer };
+}
+
+if (require.main === module) {
+  startServer().catch((err) => {
+    logger.error('فشل تشغيل سيرفر مجلة الكامل', err);
+    console.error('[FATAL] Failed to start Alkamel Magazine server:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, startServer };

@@ -12,11 +12,11 @@ const REQUIRED_CORE_TABLES = ['app_settings', 'admin_users', 'sections', 'librar
 const ROLE_PERMISSIONS = {
   admin: [
     'admin_panel', 'dashboard', 'sections', 'items', 'publish', 'edit', 'delete', 'pin',
-    'live', 'news', 'requests', 'messages', 'settings', 'users', 'database', 'server', 'logs', 'paths'
+    'live', 'news', 'requests', 'messages', 'chat_moderate', 'settings', 'users', 'database', 'server', 'logs', 'paths'
   ],
   moderator: [
     'admin_panel', 'dashboard', 'sections', 'items', 'publish', 'edit', 'delete', 'pin',
-    'live', 'news', 'requests', 'messages', 'paths'
+    'live', 'news', 'requests', 'messages', 'chat_moderate', 'paths'
   ],
   editor: [
     'admin_panel', 'dashboard', 'sections', 'items', 'publish', 'edit', 'delete', 'pin',
@@ -662,6 +662,164 @@ function ensureSchemaTables(db) {
     );
 
     CREATE INDEX IF NOT EXISTS idx_playback_device ON playback_progress(device_id, updated_at);
+
+    -- Phase 11: Real-time Local LAN Chat, Private Rooms, Requests & Moderation
+    CREATE TABLE IF NOT EXISTS chat_participants (
+      participant_key TEXT PRIMARY KEY,
+      user_id INTEGER DEFAULT NULL,
+      guest_token TEXT NOT NULL DEFAULT '',
+      nickname TEXT NOT NULL DEFAULT 'زائر',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      avatar_preset TEXT NOT NULL DEFAULT 'sky',
+      role TEXT NOT NULL DEFAULT 'guest',
+      presence_status TEXT NOT NULL DEFAULT 'online',
+      is_muted INTEGER NOT NULL DEFAULT 0,
+      muted_until_ms INTEGER NOT NULL DEFAULT 0,
+      mute_reason TEXT NOT NULL DEFAULT '',
+      is_banned INTEGER NOT NULL DEFAULT 0,
+      ban_reason TEXT NOT NULL DEFAULT '',
+      banned_by TEXT NOT NULL DEFAULT '',
+      last_ip TEXT NOT NULL DEFAULT '',
+      last_seen_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES admin_users(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_participants_guest ON chat_participants(guest_token);
+    CREATE INDEX IF NOT EXISTS idx_chat_participants_user ON chat_participants(user_id);
+
+    CREATE TABLE IF NOT EXISTS chat_private_rooms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_key TEXT NOT NULL UNIQUE,
+      requester_key TEXT NOT NULL,
+      recipient_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at_ms INTEGER NOT NULL DEFAULT 0,
+      updated_at_ms INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_dm_requester ON chat_private_rooms(requester_key, status);
+    CREATE INDEX IF NOT EXISTS idx_chat_dm_recipient ON chat_private_rooms(recipient_key, status);
+
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_type TEXT NOT NULL DEFAULT 'public',
+      room_id TEXT NOT NULL DEFAULT 'public',
+      sender_key TEXT NOT NULL,
+      sender_user_id INTEGER DEFAULT NULL,
+      sender_name TEXT NOT NULL DEFAULT 'زائر',
+      sender_avatar_url TEXT NOT NULL DEFAULT '',
+      sender_avatar_preset TEXT NOT NULL DEFAULT 'sky',
+      sender_role TEXT NOT NULL DEFAULT 'guest',
+      body TEXT NOT NULL,
+      is_hidden INTEGER NOT NULL DEFAULT 0,
+      hidden_by TEXT NOT NULL DEFAULT '',
+      hidden_reason TEXT NOT NULL DEFAULT '',
+      is_deleted INTEGER NOT NULL DEFAULT 0,
+      deleted_by TEXT NOT NULL DEFAULT '',
+      created_at_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_room ON chat_messages(room_type, room_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_sender ON chat_messages(sender_key, created_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS chat_moderation_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_user_id INTEGER DEFAULT NULL,
+      actor_name TEXT NOT NULL DEFAULT 'system',
+      actor_role TEXT NOT NULL DEFAULT 'system',
+      action TEXT NOT NULL,
+      target_key TEXT NOT NULL DEFAULT '',
+      target_name TEXT NOT NULL DEFAULT '',
+      message_id INTEGER DEFAULT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      duration_minutes INTEGER NOT NULL DEFAULT 0,
+      created_at_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_mod_logs_created ON chat_moderation_logs(created_at_ms DESC);
+
+    -- Phase 12: Internal Notifications & Scheduled Popup Announcements
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      type TEXT NOT NULL DEFAULT 'admin',
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      level TEXT NOT NULL DEFAULT 'info',
+      internal_link TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      section_id INTEGER DEFAULT NULL,
+      item_id INTEGER DEFAULT NULL,
+      target_user_id INTEGER DEFAULT NULL,
+      target_role TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'الإدارة',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_notifications_active_created ON notifications(is_active, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_notifications_target_user ON notifications(target_user_id, id DESC);
+
+    CREATE TABLE IF NOT EXISTS notification_reads (
+      notification_id INTEGER NOT NULL,
+      viewer_key TEXT NOT NULL,
+      read_at_ms INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (notification_id, viewer_key),
+      FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_notif_reads_viewer ON notification_reads(viewer_key);
+
+    CREATE TABLE IF NOT EXISTS notification_preferences (
+      viewer_key TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      new_content_enabled INTEGER NOT NULL DEFAULT 1,
+      admin_notices_enabled INTEGER NOT NULL DEFAULT 1,
+      popups_enabled INTEGER NOT NULL DEFAULT 1,
+      sound_enabled INTEGER NOT NULL DEFAULT 0,
+      updated_at_ms INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS popup_announcements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      image_path TEXT NOT NULL DEFAULT '',
+      internal_link TEXT NOT NULL DEFAULT '',
+      cta_label TEXT NOT NULL DEFAULT 'عرض التفاصيل',
+      priority TEXT NOT NULL DEFAULT 'normal',
+      status TEXT NOT NULL DEFAULT 'active',
+      starts_at_ms INTEGER NOT NULL DEFAULT 0,
+      ends_at_ms INTEGER NOT NULL DEFAULT 0,
+      duration_minutes INTEGER NOT NULL DEFAULT 0,
+      display_seconds INTEGER NOT NULL DEFAULT 0,
+      max_shows_per_user INTEGER NOT NULL DEFAULT 1,
+      cooldown_minutes INTEGER NOT NULL DEFAULT 1440,
+      views_count INTEGER NOT NULL DEFAULT 0,
+      clicks_count INTEGER NOT NULL DEFAULT 0,
+      dismissals_count INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'الإدارة',
+      stopped_by TEXT NOT NULL DEFAULT '',
+      stopped_at_ms INTEGER NOT NULL DEFAULT 0,
+      created_at_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_announcements_status_schedule ON popup_announcements(status, starts_at_ms, ends_at_ms);
+
+    CREATE TABLE IF NOT EXISTS announcement_impressions (
+      announcement_id INTEGER NOT NULL,
+      viewer_key TEXT NOT NULL,
+      shown_count INTEGER NOT NULL DEFAULT 0,
+      last_shown_ms INTEGER NOT NULL DEFAULT 0,
+      dismissed_at_ms INTEGER NOT NULL DEFAULT 0,
+      clicked_at_ms INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (announcement_id, viewer_key),
+      FOREIGN KEY (announcement_id) REFERENCES popup_announcements(id) ON DELETE CASCADE
+    );
   `);
 
   // Safe migration for pre-existing magazine.db files without newer columns
@@ -743,7 +901,7 @@ function ensureSchemaTables(db) {
     db.exec("ALTER TABLE watch_history ADD COLUMN owner_key TEXT NOT NULL DEFAULT '';");
   }
 
-  // Performance indexes for fast large-library search, filtering, sorting, and history queries
+  // Performance indexes for fast large-library search, filtering, sorting, sessions, and report queries
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_items_hidden_section_year_cat ON library_items(is_hidden, section_id, release_year, category);
     CREATE INDEX IF NOT EXISTS idx_items_hidden_views ON library_items(is_hidden, views DESC, id DESC);
@@ -753,6 +911,10 @@ function ensureSchemaTables(db) {
     CREATE INDEX IF NOT EXISTS idx_items_release_year ON library_items(release_year);
     CREATE INDEX IF NOT EXISTS idx_sections_hidden_name ON sections(is_hidden, name);
     CREATE INDEX IF NOT EXISTS idx_watch_history_owner_created ON watch_history(owner_key, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_history_created ON watch_history(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_exp ON admin_sessions(user_id, expires_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_activity_logs_created ON activity_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_auth_logs_created_type ON auth_logs(created_at DESC, event_type);
   `);
 }
 
@@ -762,6 +924,12 @@ async function createDatabase(dbPath, sqlWasmPath) {
   }
   const wasmBinary = fs.readFileSync(sqlWasmPath);
   const SQL = await initSqlJs({ wasmBinary });
+
+  // Clean up any orphaned temporary DB file left behind after an abrupt Windows power loss/reboot
+  const orphanTmpPath = `${dbPath}.tmp`;
+  if (fs.existsSync(orphanTmpPath) && fs.existsSync(dbPath)) {
+    try { fs.unlinkSync(orphanTmpPath); } catch (_e) { /* ignore */ }
+  }
 
   let sqlDb;
   if (fs.existsSync(dbPath)) {
@@ -1318,6 +1486,19 @@ function ensureDefaultSettings(db) {
     global_download_speed_kbps: '0',
     global_allow_downloads: '1',
     allowed_download_extensions: require('./media-files').DEFAULT_ALLOWED_DOWNLOAD_EXTENSIONS.join(','),
+    chat_enabled: '1',
+    chat_allow_guests: '1',
+    chat_max_message_length: '600',
+    chat_rate_limit_max: '5',
+    chat_rate_limit_window_sec: '10',
+    chat_duplicate_cooldown_sec: '15',
+    notifications_enabled: '1',
+    notify_on_new_content: '1',
+    notify_on_auto_scan: '1',
+    popups_enabled: '1',
+    popup_default_cooldown_minutes: '1440',
+    popup_default_max_shows: '1',
+    notifications_retention_limit: '200',
     auto_scan_interval_minutes: '0',
     system_version: '2.1.0',
     instance_key: `ALKAMEL-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,

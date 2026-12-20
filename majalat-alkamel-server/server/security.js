@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const SENSITIVE_URL_PATTERNS = [
   /\0/,
@@ -47,6 +48,44 @@ function isSuspiciousRequestPath(rawUrl) {
 }
 
 /**
+ * Verifies real binary magic bytes for uploaded images (PNG, JPEG, GIF, WEBP)
+ * to block disguised HTML/SVG/script payloads uploaded with fake image MIME prefixes.
+ */
+function hasValidImageMagicBytes(buffer, ext = '') {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return false;
+  const normalizedExt = String(ext || '').toLowerCase().replace(/^\./, '');
+  const isPng =
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a;
+  const isJpeg =
+    buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff;
+  const isGif =
+    buffer.length >= 6 &&
+    (buffer.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+      buffer.subarray(0, 6).toString('ascii') === 'GIF89a');
+  const isWebp =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+  if (normalizedExt === 'png') return isPng;
+  if (normalizedExt === 'jpg' || normalizedExt === 'jpeg') return isJpeg;
+  if (normalizedExt === 'gif') return isGif;
+  if (normalizedExt === 'webp') return isWebp;
+  return isPng || isJpeg || isGif || isWebp;
+}
+
+/**
  * Resolves a filesystem path safely using realpathSync (when it exists)
  * to ensure symbolic links or junctions cannot escape authorized media roots.
  */
@@ -65,9 +104,19 @@ function createSecurityMiddleware(logger) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+
+    const reqPath = String(req.path || '');
+
+    // Prevent shared LAN proxies/browsers from caching sensitive auth/admin API payloads
+    if (reqPath.startsWith('/api/admin') || reqPath.startsWith('/api/auth')) {
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('Pragma', 'no-cache');
+    }
 
     // Enforce UTF-8 Arabic JSON Content-Type for all API routes
-    if (String(req.path || '').startsWith('/api')) {
+    if (reqPath.startsWith('/api')) {
       const originalJson = res.json.bind(res);
       res.json = (body) => {
         if (!res.headersSent) {
@@ -86,7 +135,7 @@ function createSecurityMiddleware(logger) {
           url: req.originalUrl || req.url
         });
       }
-      if (String(req.path || '').startsWith('/api')) {
+      if (reqPath.startsWith('/api')) {
         return res.status(403).json({
           ok: false,
           error: 'وصول مرفوض: المسار المطلوب محمي وغير مصرح بالوصول إليه.'
@@ -98,6 +147,70 @@ function createSecurityMiddleware(logger) {
         .send('وصول مرفوض: المسار المطلوب غير مصرح به.');
     }
 
+    return next();
+  };
+}
+
+/**
+ * Zero-dependency HTTP gzip compression for compressible text/JSON/CSS/JS/VTT payloads >= 1 KB.
+ * Skips binary streams, Range requests, and downloads so media streaming stays zero-overhead.
+ */
+const COMPRESSIBLE_CONTENT_TYPE_RE = /^(?:text\/|application\/json|application\/javascript|application\/xml|image\/svg\+xml)/i;
+
+function createCompressionMiddleware(minBytes = 1024) {
+  return (req, res, next) => {
+    const accept = String(req.headers['accept-encoding'] || '');
+    if (
+      req.method === 'HEAD' ||
+      req.headers.range ||
+      !/\bgzip\b/i.test(accept) ||
+      String(req.path || '').startsWith('/stream/') ||
+      String(req.path || '').startsWith('/download/') ||
+      String(req.path || '').startsWith('/api/stream/') ||
+      String(req.path || '').startsWith('/api/download/') ||
+      String(req.path || '').startsWith('/api/movie/')
+    ) {
+      return next();
+    }
+
+    const origSend = res.send.bind(res);
+    res.send = function compressedSend(body) {
+      if (
+        res.headersSent ||
+        res.getHeader('Content-Encoding') ||
+        res.statusCode < 200 ||
+        res.statusCode === 204 ||
+        res.statusCode === 206 ||
+        res.statusCode === 304
+      ) {
+        return origSend(body);
+      }
+      const ctype = String(res.getHeader('Content-Type') || '');
+      if (ctype && !COMPRESSIBLE_CONTENT_TYPE_RE.test(ctype)) {
+        return origSend(body);
+      }
+      let buf = null;
+      if (Buffer.isBuffer(body)) {
+        buf = body;
+      } else if (typeof body === 'string') {
+        buf = Buffer.from(body, 'utf8');
+      } else {
+        return origSend(body);
+      }
+      if (buf.length < minBytes) {
+        return origSend(body);
+      }
+      try {
+        const gz = zlib.gzipSync(buf, { level: 6 });
+        if (gz.length >= buf.length) return origSend(body);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', gz.length);
+        return origSend(gz);
+      } catch (_e) {
+        return origSend(body);
+      }
+    };
     return next();
   };
 }
@@ -123,7 +236,9 @@ function resolveSafeChildFile(baseDir, fileName) {
 
 module.exports = {
   isSuspiciousRequestPath,
+  hasValidImageMagicBytes,
   resolveRealPathSafe,
   resolveSafeChildFile,
-  createSecurityMiddleware
+  createSecurityMiddleware,
+  createCompressionMiddleware
 };

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+release-bundle/
+magazine.db
+magazine.db.tmp
+uploads/
+library/
+data/
+posters/
+media/
+logs/
+runtime/
+backups/
+.env
+

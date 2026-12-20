@@ -170,6 +170,7 @@
     imageModalMeta: document.getElementById('imageModalMeta'),
     imagePrevBtn: document.getElementById('imagePrevBtn'),
     imageNextBtn: document.getElementById('imageNextBtn'),
+    imageViewerToolbar: document.getElementById('imageViewerToolbar'),
     imageModalStage: document.getElementById('imageModalStage'),
     imageModalDesc: document.getElementById('imageModalDesc'),
     imageModalActions: document.getElementById('imageModalActions'),
@@ -195,6 +196,13 @@
     accountHero: document.getElementById('accountHero'),
     accountTabsBar: document.getElementById('accountTabsBar'),
     accountTabBody: document.getElementById('accountTabBody'),
+
+    downloadManagerTray: document.getElementById('downloadManagerTray'),
+    downloadTrayToggle: document.getElementById('downloadTrayToggle'),
+    downloadTrayCollapseBtn: document.getElementById('downloadTrayCollapseBtn'),
+    downloadTrayCount: document.getElementById('downloadTrayCount'),
+    downloadTrayList: document.getElementById('downloadTrayList'),
+    downloadTrayClearBtn: document.getElementById('downloadTrayClearBtn'),
 
     toast: document.getElementById('toast')
   };
@@ -1770,7 +1778,11 @@
     hideSearchSuggestions();
     state.route = { mode: 'section', sectionId: Number(sectionId), itemId: null, filter: 'all', q: '', category: '', year: '', type: '' };
     syncSearchInputs('');
-    fetch(`/api/library/section/${sectionId}/view`, { method: 'POST' }).catch(() => {});
+    fetch(`/api/library/section/${sectionId}/view`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    }).catch(() => {});
     loadCurrentRoute(true);
   }
 
@@ -1948,7 +1960,10 @@
 
     try {
       const devId = getClientDeviceId();
-      const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+      const headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Requested-With': 'XMLHttpRequest'
+      };
       if (devId) headers['X-Alkamel-Device'] = devId;
       await fetch('/api/playback/progress', {
         method: 'POST',
@@ -1979,7 +1994,11 @@
       const nextItem = data.nextItem || null;
       const sectionName = data.sectionName || '';
 
-      fetch(`/api/library/item/${item.id}/view`, { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+      fetch(`/api/library/item/${item.id}/view`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' }
+      }).catch(() => {});
 
       el.playerModalTitle.textContent = item.title || 'مشغل الفيديو المتكامل';
 
@@ -2233,12 +2252,25 @@
         }
 
         if (downloadUrl) {
-          const dlLink = document.createElement('a');
-          dlLink.href = downloadUrl;
-          dlLink.className = 'btn btn-secondary';
-          dlLink.setAttribute('download', '');
-          dlLink.append(createSvgIcon('download'), document.createTextNode('تحميل مباشر'));
-          el.playerActions.appendChild(dlLink);
+          const activeSizeBytes = Number((activeVideo && activeVideo.size) || item.fileSize || 0);
+          const activeSizeLabel = (activeVideo && activeVideo.sizeFormatted) || item.fileSizeFormatted || (activeSizeBytes > 0 ? formatBytesClient(activeSizeBytes) : '');
+          const dlBtn = document.createElement('button');
+          dlBtn.type = 'button';
+          dlBtn.className = 'btn btn-secondary';
+          dlBtn.append(
+            createSvgIcon('download'),
+            document.createTextNode(activeSizeLabel ? `تحميل مباشر (${activeSizeLabel})` : 'تحميل مباشر')
+          );
+          dlBtn.addEventListener('click', () => {
+            startManagedDownload({
+              itemId: item.id,
+              url: downloadUrl,
+              fileName: (activeVideo && activeVideo.name) || `${item.title || 'video'}${item.extension || '.mp4'}`,
+              totalBytes: activeSizeBytes,
+              videoIndex: activeVideo ? activeVideo.index : null
+            });
+          });
+          el.playerActions.appendChild(dlBtn);
         }
 
         if (activeSubIdx >= 0 && movieSubtitles[activeSubIdx] && movieSubtitles[activeSubIdx].rawUrl) {
@@ -2390,7 +2422,8 @@
           video.currentTime = 0;
           resumeBanner.classList.add('hidden');
           const devId = getClientDeviceId();
-          const hdrs = devId ? { 'X-Alkamel-Device': devId } : {};
+          const hdrs = { 'X-Requested-With': 'XMLHttpRequest' };
+          if (devId) hdrs['X-Alkamel-Device'] = devId;
           fetch(`/api/playback/progress/${item.id}`, { method: 'DELETE', credentials: 'same-origin', headers: hdrs }).catch(() => {});
           delete state.progressMap[String(item.id)];
           writeLocalProgressEntry(item.id, null);
@@ -3132,7 +3165,11 @@
         playBtn.className = 'btn btn-primary';
         playBtn.textContent = 'تشغيل';
         playBtn.addEventListener('click', () => {
-          fetch(`/api/live/${ch.id}/view`, { method: 'POST' }).catch(() => {});
+          fetch(`/api/live/${ch.id}/view`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+          }).catch(() => {});
           el.livePlayerWrap.replaceChildren();
           const video = document.createElement('video');
           video.controls = true;
@@ -3172,7 +3209,11 @@
   async function openArticleReader(itemId, downloadUrl) {
     try {
       const data = await apiFetch(`/api/library/article/${itemId}`);
-      fetch(`/api/library/item/${itemId}/view`, { method: 'POST' }).catch(() => {});
+      fetch(`/api/library/item/${itemId}/view`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' }
+      }).catch(() => {});
 
       el.articleModalTitle.textContent = data.title || 'مقالة';
       el.articleModalMeta.textContent = `${data.subtitle || 'مقالات وتقارير'} • ${formatNumber((data.views || 0) + 1)} قراءة`;
@@ -3194,7 +3235,460 @@
   }
 
   // ========================================================================
-  // Image Lightbox, File & Link Detail Modal (Phase 7)
+  // Phase 10: Smart Resumable Download Manager (Progress, Pause, Resume, Safe RAM)
+  // ========================================================================
+  const downloadTasks = new Map();
+  let downloadTaskSeq = 1;
+  let downloadTrayCollapsed = false;
+
+  function formatBytesClient(bytes) {
+    const val = Number(bytes || 0);
+    if (!Number.isFinite(val) || val <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let idx = 0;
+    let cur = val;
+    while (cur >= 1024 && idx < units.length - 1) {
+      cur /= 1024;
+      idx += 1;
+    }
+    return `${cur >= 100 || idx === 0 ? Math.round(cur) : cur.toFixed(1)} ${units[idx]}`;
+  }
+
+  function formatEtaArabic(seconds) {
+    const sec = Math.round(Number(seconds || 0));
+    if (!Number.isFinite(sec) || sec <= 0 || sec > 86400) return '';
+    if (sec < 60) return `متبقي ${sec} ث`;
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return rem > 0 ? `متبقي ${mins} د ${rem} ث` : `متبقي ${mins} د`;
+  }
+
+  function isLikelyMobileDevice() {
+    return window.innerWidth <= 768 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  }
+
+  function triggerBrowserDirectDownload(url, fileName) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.setAttribute('download', fileName || '');
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function setDownloadTrayCollapsed(collapsed) {
+    downloadTrayCollapsed = Boolean(collapsed);
+    if (el.downloadManagerTray) {
+      el.downloadManagerTray.classList.toggle('collapsed', downloadTrayCollapsed);
+    }
+    if (el.downloadTrayToggle) {
+      el.downloadTrayToggle.setAttribute('aria-expanded', downloadTrayCollapsed ? 'false' : 'true');
+    }
+    if (el.downloadTrayCollapseBtn) {
+      el.downloadTrayCollapseBtn.textContent = downloadTrayCollapsed ? '▴' : '▾';
+    }
+  }
+
+  function renderDownloadTray() {
+    if (!el.downloadManagerTray || !el.downloadTrayList) return;
+    const tasks = Array.from(downloadTasks.values()).reverse();
+    if (tasks.length === 0) {
+      el.downloadManagerTray.classList.add('hidden');
+      return;
+    }
+    el.downloadManagerTray.classList.remove('hidden');
+    if (el.downloadTrayCount) {
+      const activeCount = tasks.filter((t) => t.status === 'downloading' || t.status === 'paused').length;
+      el.downloadTrayCount.textContent = formatNumber(activeCount || tasks.length);
+    }
+
+    el.downloadTrayList.replaceChildren();
+    for (const task of tasks) {
+      const card = document.createElement('div');
+      card.className = 'dl-task-card';
+
+      const top = document.createElement('div');
+      top.className = 'dl-task-top';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'dl-task-name';
+      nameEl.textContent = task.fileName || 'ملف';
+
+      const pct = task.totalBytes > 0
+        ? Math.min(100, Math.round((task.receivedBytes / task.totalBytes) * 100))
+        : (task.status === 'completed' ? 100 : 0);
+      const pctEl = document.createElement('div');
+      pctEl.className = 'dl-task-pct';
+      pctEl.textContent = task.status === 'native' ? 'تنزيل مباشر' : `${pct}%`;
+      top.append(nameEl, pctEl);
+
+      const track = document.createElement('div');
+      track.className = 'dl-progress-track';
+      const fill = document.createElement('div');
+      fill.className = 'dl-progress-fill';
+      if (task.status === 'completed' || task.status === 'native') fill.classList.add('is-done');
+      else if (task.status === 'paused') fill.classList.add('is-paused');
+      else if (task.status === 'interrupted' || task.status === 'error') fill.classList.add('is-error');
+      fill.style.width = `${task.status === 'native' ? 100 : pct}%`;
+      track.appendChild(fill);
+
+      const meta = document.createElement('div');
+      meta.className = 'dl-task-meta';
+      const sizeSpan = document.createElement('span');
+      if (task.status === 'native') {
+        sizeSpan.textContent = task.totalBytes > 0
+          ? `الحجم: ${formatBytesClient(task.totalBytes)} • يتولى المتصفح الاستكمال`
+          : 'بدأ التنزيل المباشر عبر المتصفح';
+      } else {
+        sizeSpan.textContent = task.totalBytes > 0
+          ? `${formatBytesClient(task.receivedBytes)} / ${formatBytesClient(task.totalBytes)}`
+          : `${formatBytesClient(task.receivedBytes)}`;
+      }
+      const statusSpan = document.createElement('span');
+      if (task.status === 'downloading') {
+        const speedTxt = task.speedBps > 0 ? `${formatBytesClient(task.speedBps)}/ث` : 'جاري الاتصال...';
+        const etaTxt = task.etaSec > 0 ? ` • ${formatEtaArabic(task.etaSec)}` : '';
+        statusSpan.textContent = `${speedTxt}${etaTxt}`;
+      } else if (task.status === 'paused') {
+        statusSpan.textContent = 'متوقف مؤقتاً (يدعم الاستكمال)';
+      } else if (task.status === 'interrupted') {
+        statusSpan.textContent = task.errorMsg || 'انقطع الاتصال — يمكنك الاستكمال';
+      } else if (task.status === 'completed') {
+        statusSpan.textContent = 'تم التنزيل والحفظ بنجاح';
+      } else if (task.status === 'native') {
+        statusSpan.textContent = 'ملف كبير • تنزيل مباشر آمن للذاكرة';
+      } else if (task.status === 'error') {
+        statusSpan.textContent = task.errorMsg || 'تعذر التنزيل';
+      } else if (task.status === 'cancelled') {
+        statusSpan.textContent = 'تم الإلغاء';
+      }
+      meta.append(sizeSpan, statusSpan);
+
+      const actions = document.createElement('div');
+      actions.className = 'dl-task-actions';
+
+      if (task.status === 'downloading') {
+        const pauseBtn = document.createElement('button');
+        pauseBtn.type = 'button';
+        pauseBtn.className = 'btn btn-secondary btn-xs';
+        pauseBtn.textContent = 'إيقاف مؤقت';
+        pauseBtn.addEventListener('click', () => pauseDownloadTask(task.id));
+        actions.appendChild(pauseBtn);
+      }
+
+      if (task.status === 'paused' || task.status === 'interrupted') {
+        const resumeBtn = document.createElement('button');
+        resumeBtn.type = 'button';
+        resumeBtn.className = 'btn btn-primary btn-xs';
+        resumeBtn.textContent = 'استكمال التنزيل';
+        resumeBtn.addEventListener('click', () => resumeDownloadTask(task.id));
+        actions.appendChild(resumeBtn);
+      }
+
+      if (task.status === 'downloading' || task.status === 'paused' || task.status === 'interrupted') {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn btn-danger-ghost btn-xs';
+        cancelBtn.textContent = 'إلغاء';
+        cancelBtn.addEventListener('click', () => cancelDownloadTask(task.id));
+        actions.appendChild(cancelBtn);
+      } else {
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'btn btn-secondary btn-xs';
+        dismissBtn.textContent = 'إخفاء';
+        dismissBtn.addEventListener('click', () => {
+          downloadTasks.delete(task.id);
+          renderDownloadTray();
+        });
+        actions.appendChild(dismissBtn);
+      }
+
+      card.append(top, track, meta, actions);
+      el.downloadTrayList.appendChild(card);
+    }
+  }
+
+  function pauseDownloadTask(taskId) {
+    const task = downloadTasks.get(taskId);
+    if (!task || task.status !== 'downloading') return;
+    task.userPaused = true;
+    task.status = 'paused';
+    task.speedBps = 0;
+    task.etaSec = 0;
+    if (task.controller) {
+      try { task.controller.abort(); } catch (_e) {}
+    }
+    renderDownloadTray();
+  }
+
+  async function cancelDownloadTask(taskId) {
+    const task = downloadTasks.get(taskId);
+    if (!task) return;
+    task.userCancelled = true;
+    task.status = 'cancelled';
+    if (task.controller) {
+      try { task.controller.abort(); } catch (_e) {}
+    }
+    if (task.writableStream) {
+      try { await task.writableStream.abort(); } catch (_e) {}
+      task.writableStream = null;
+    }
+    task.chunks = [];
+    downloadTasks.delete(taskId);
+    renderDownloadTray();
+  }
+
+  function clearCompletedDownloads() {
+    for (const [id, task] of downloadTasks.entries()) {
+      if (['completed', 'error', 'cancelled', 'native'].includes(task.status)) {
+        downloadTasks.delete(id);
+      }
+    }
+    renderDownloadTray();
+  }
+
+  function resumeDownloadTask(taskId) {
+    const task = downloadTasks.get(taskId);
+    if (!task || !['paused', 'interrupted'].includes(task.status)) return;
+    task.userPaused = false;
+    task.errorMsg = '';
+    pumpDownloadTask(task);
+  }
+
+  async function pumpDownloadTask(task) {
+    task.status = 'downloading';
+    task.controller = new AbortController();
+    renderDownloadTray();
+
+    const reqHeaders = {};
+    if (task.receivedBytes > 0) {
+      reqHeaders.Range = `bytes=${task.receivedBytes}-`;
+      if (task.etag) {
+        reqHeaders['If-Range'] = task.etag;
+      }
+    }
+
+    let lastUiUpdate = 0;
+    let windowBytes = 0;
+    let windowStart = Date.now();
+
+    try {
+      const response = await fetch(task.url, {
+        method: 'GET',
+        headers: reqHeaders,
+        credentials: 'same-origin',
+        signal: task.controller.signal
+      });
+
+      if (!response.ok && response.status !== 206) {
+        let errMsg = `فشل التنزيل (${response.status})`;
+        try {
+          const errJson = await response.json();
+          if (errJson && errJson.message) errMsg = errJson.message;
+        } catch (_e) {}
+        task.status = 'error';
+        task.errorMsg = errMsg;
+        showToast(errMsg);
+        renderDownloadTray();
+        return;
+      }
+
+      const respEtag = response.headers.get('ETag') || '';
+      if (respEtag) task.etag = respEtag;
+
+      // If we requested Range resume and server returned 200 OK (file changed), restart cleanly from 0
+      if (task.receivedBytes > 0 && response.status === 200) {
+        task.receivedBytes = 0;
+        task.chunks = [];
+        if (task.writableStream) {
+          try { await task.writableStream.truncate(0); } catch (_e) {}
+        }
+      }
+
+      const contentRange = response.headers.get('Content-Range') || '';
+      const rangeMatch = /\/(\d+)$/.exec(contentRange);
+      if (rangeMatch) {
+        task.totalBytes = Number.parseInt(rangeMatch[1], 10);
+      } else {
+        const lenHdr = Number.parseInt(response.headers.get('Content-Length') || '0', 10);
+        if (lenHdr > 0 && response.status === 200) {
+          task.totalBytes = lenHdr;
+        }
+      }
+
+      if (!response.body || typeof response.body.getReader !== 'function') {
+        const blob = await response.blob();
+        task.receivedBytes = blob.size;
+        task.totalBytes = blob.size;
+        const blobUrl = URL.createObjectURL(blob);
+        triggerBrowserDirectDownload(blobUrl, task.fileName);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        task.status = 'completed';
+        renderDownloadTray();
+        return;
+      }
+
+      const reader = response.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        if (task.writableStream) {
+          await task.writableStream.write(value);
+        } else {
+          task.chunks.push(value);
+        }
+        task.receivedBytes += value.byteLength;
+        windowBytes += value.byteLength;
+
+        const now = Date.now();
+        if (now - lastUiUpdate >= 180) {
+          const dt = Math.max(0.05, (now - windowStart) / 1000);
+          task.speedBps = Math.round(windowBytes / dt);
+          if (task.totalBytes > task.receivedBytes && task.speedBps > 0) {
+            task.etaSec = (task.totalBytes - task.receivedBytes) / task.speedBps;
+          } else {
+            task.etaSec = 0;
+          }
+          if (now - windowStart >= 1500) {
+            windowStart = now;
+            windowBytes = 0;
+          }
+          lastUiUpdate = now;
+          renderDownloadTray();
+        }
+      }
+
+      // Finalize & save to disk
+      if (task.writableStream) {
+        await task.writableStream.close();
+        task.writableStream = null;
+      } else {
+        const finalBlob = new Blob(task.chunks, { type: task.mimeType || 'application/octet-stream' });
+        task.chunks = [];
+        const blobUrl = URL.createObjectURL(finalBlob);
+        triggerBrowserDirectDownload(blobUrl, task.fileName);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      }
+
+      task.status = 'completed';
+      task.speedBps = 0;
+      task.etaSec = 0;
+      if (task.totalBytes === 0) task.totalBytes = task.receivedBytes;
+      showToast(`اكتمل تنزيل: ${task.fileName}`);
+      renderDownloadTray();
+    } catch (err) {
+      if (task.userCancelled) return;
+      if (task.userPaused) {
+        task.status = 'paused';
+        renderDownloadTray();
+        return;
+      }
+      // Network interruption — preserve partial bytes & ETag so user can resume cleanly!
+      task.status = 'interrupted';
+      task.speedBps = 0;
+      task.etaSec = 0;
+      task.errorMsg = task.receivedBytes > 0
+        ? `توقف الاتصال عند ${task.totalBytes > 0 ? Math.round((task.receivedBytes / task.totalBytes) * 100) : 0}% — اضغط استكمال`
+        : 'انقطع الاتصال بالسيرفر — اضغط استكمال لإعادة المحاولة';
+      renderDownloadTray();
+    }
+  }
+
+  async function startManagedDownload({ itemId = null, url, fileName = '', totalBytes = 0, mimeType = '', videoIndex = null }) {
+    if (!url) return;
+    let resolvedUrl = url;
+    let resolvedName = fileName;
+    let resolvedSize = Number(totalBytes || 0);
+    let resolvedMime = mimeType;
+    let resolvedEtag = '';
+
+    // Fetch exact real-time file metadata (size, allowlist, ETag) before starting download
+    if (itemId && resolvedUrl.startsWith('/')) {
+      try {
+        const infoUrl = Number.isInteger(videoIndex)
+          ? `/api/file/${itemId}/info?videoIndex=${videoIndex}`
+          : `/api/file/${itemId}/info`;
+        const info = await apiFetch(infoUrl);
+        if (info) {
+          if (info.downloadAllowed === false) {
+            showToast(info.downloadBlockedReason || 'هذا النوع من الملفات غير مسموح بتنزيله.');
+            return;
+          }
+          if (info.fileSize) resolvedSize = Number(info.fileSize);
+          if (info.fileName) resolvedName = info.fileName;
+          if (info.mimeType) resolvedMime = info.mimeType;
+          if (info.etag) resolvedEtag = info.etag;
+          if (info.downloadUrl) resolvedUrl = info.downloadUrl;
+        }
+      } catch (_e) { /* proceed with existing metadata */ }
+    }
+
+    // Memory-safe threshold for in-browser Blob buffering (mobile 48MB, desktop 128MB)
+    const maxBlobBytes = isLikelyMobileDevice() ? 48 * 1024 * 1024 : 128 * 1024 * 1024;
+    let writableStream = null;
+
+    // On desktop browsers with File System Access API, stream directly to disk (0 RAM even for 10GB files!)
+    if (resolvedSize > maxBlobBytes && typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({ suggestedName: resolvedName || 'download' });
+        writableStream = await handle.createWritable();
+      } catch (pickErr) {
+        if (pickErr && pickErr.name === 'AbortError') return;
+        writableStream = null;
+      }
+    }
+
+    // If file is very large and direct-to-disk streaming isn't available (e.g., mobile browser),
+    // hand off to browser's native resumable download manager (Accept-Ranges + ETag) to protect device RAM!
+    if (resolvedSize > maxBlobBytes && !writableStream) {
+      const nativeId = downloadTaskSeq++;
+      downloadTasks.set(nativeId, {
+        id: nativeId,
+        url: resolvedUrl,
+        fileName: resolvedName || 'ملف',
+        totalBytes: resolvedSize,
+        receivedBytes: resolvedSize,
+        status: 'native',
+        chunks: []
+      });
+      setDownloadTrayCollapsed(false);
+      renderDownloadTray();
+      triggerBrowserDirectDownload(resolvedUrl, resolvedName);
+      showToast(`بدأ التنزيل المباشر (${formatBytesClient(resolvedSize)}) عبر مدير تنزيلات المتصفح`);
+      return;
+    }
+
+    const taskId = downloadTaskSeq++;
+    const task = {
+      id: taskId,
+      itemId,
+      url: resolvedUrl,
+      fileName: resolvedName || 'ملف',
+      mimeType: resolvedMime || 'application/octet-stream',
+      totalBytes: resolvedSize,
+      receivedBytes: 0,
+      etag: resolvedEtag,
+      chunks: [],
+      writableStream,
+      controller: null,
+      status: 'downloading',
+      speedBps: 0,
+      etaSec: 0,
+      userPaused: false,
+      userCancelled: false,
+      errorMsg: ''
+    };
+    downloadTasks.set(taskId, task);
+    setDownloadTrayCollapsed(false);
+    renderDownloadTray();
+    pumpDownloadTask(task);
+  }
+
+  // ========================================================================
+  // Phase 10: Image Lightbox (Mobile-Fit + Full-Size 1:1 + Zoom) & File Preview Modal
   // ========================================================================
   async function openImageOrFileModal(cardOrId) {
     const itemId = typeof cardOrId === 'object' ? (cardOrId.itemId || cardOrId.id) : Number(cardOrId);
@@ -3202,36 +3696,54 @@
     let prevItem = null;
     let nextItem = null;
     let sectionName = item?.sectionName || '';
+    let fileInfo = null;
+    let filePreview = null;
 
     if (itemId) {
-      try {
-        const data = await apiFetch(`/api/library/item/${itemId}`);
-        if (data && data.item) {
-          item = data.item;
-          prevItem = data.prevItem || null;
-          nextItem = data.nextItem || null;
-          sectionName = data.sectionName || sectionName;
-        }
-      } catch (_err) {
-        if (!item) {
-          showToast('تعذر تحميل تفاصيل العنصر');
-          return;
-        }
+      const [itemRes, infoRes] = await Promise.allSettled([
+        apiFetch(`/api/library/item/${itemId}`),
+        apiFetch(`/api/file/${itemId}/info`)
+      ]);
+      if (itemRes.status === 'fulfilled' && itemRes.value && itemRes.value.item) {
+        item = itemRes.value.item;
+        prevItem = itemRes.value.prevItem || null;
+        nextItem = itemRes.value.nextItem || null;
+        sectionName = itemRes.value.sectionName || sectionName;
+      } else if (!item) {
+        showToast('تعذر تحميل تفاصيل العنصر');
+        return;
       }
-      fetch(`/api/library/item/${itemId}/view`, { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+      if (infoRes.status === 'fulfilled' && infoRes.value && !infoRes.value.error) {
+        fileInfo = infoRes.value;
+      }
+      fetch(`/api/library/item/${itemId}/view`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' }
+      }).catch(() => {});
     }
 
     if (!item || !el.imageModal) return;
+
+    const effectiveSizeBytes = Number((fileInfo && fileInfo.fileSize) || item.fileSize || 0);
+    const effectiveSizeLabel = (fileInfo && fileInfo.fileSizeFormatted) || item.fileSizeFormatted || (effectiveSizeBytes > 0 ? formatBytesClient(effectiveSizeBytes) : '');
+    const effectiveExt = (fileInfo && fileInfo.extension) || item.extension || '';
+    const effectivePreviewType = (fileInfo && fileInfo.previewType) || item.previewType || (item.type === 'image' ? 'image' : 'none');
+    const downloadAllowed = fileInfo ? Boolean(fileInfo.downloadAllowed) : Boolean(item.downloadUrl);
+    const downloadBlockedReason = (fileInfo && fileInfo.downloadBlockedReason) || item.downloadBlockedReason || '';
+    const effectiveDownloadUrl = downloadAllowed ? ((fileInfo && fileInfo.downloadUrl) || item.downloadUrl || null) : null;
+    const dims = fileInfo && fileInfo.imageDimensions ? fileInfo.imageDimensions : null;
 
     el.imageModalTitle.textContent = item.title || 'عرض المحتوى';
     const metaParts = [];
     if (item.badgeLabel) metaParts.push(item.badgeLabel);
     if (sectionName) metaParts.push(sectionName);
-    if (item.fileSizeFormatted) metaParts.push(item.fileSizeFormatted);
+    if (dims) metaParts.push(`${dims.width} × ${dims.height}`);
+    if (effectiveSizeLabel) metaParts.push(effectiveSizeLabel);
     if (state.config.showViewsCounter) metaParts.push(`${formatNumber((item.views || 0) + 1)} مشاهدة`);
     el.imageModalMeta.textContent = metaParts.join(' • ');
 
-    const isImage = item.type === 'image';
+    const isImage = effectivePreviewType === 'image' || item.type === 'image';
     if (el.imagePrevBtn) {
       const showNav = isImage && (prevItem || nextItem);
       el.imagePrevBtn.classList.toggle('hidden', !showNav);
@@ -3245,17 +3757,125 @@
       el.imageNextBtn.onclick = nextItem ? () => openImageOrFileModal(nextItem.id) : null;
     }
 
+    el.imageModalStage.classList.remove('is-fullsize');
     el.imageModalStage.replaceChildren();
     el.imageModalActions.replaceChildren();
+    if (el.imageViewerToolbar) {
+      el.imageViewerToolbar.replaceChildren();
+      el.imageViewerToolbar.classList.add('hidden');
+    }
 
-    const mediaSrc = item.mediaUrl || item.posterUrl || item.streamUrl || '';
+    const mobileImgSrc = (fileInfo && fileInfo.mobileImageUrl) || item.mobileImageUrl || item.mediaUrl || item.posterUrl || '';
+    const fullImgSrc = (fileInfo && fileInfo.fullImageUrl) || item.fullImageUrl || item.mediaUrl || mobileImgSrc;
 
-    if (isImage && mediaSrc) {
+    if (isImage && mobileImgSrc) {
+      let isFullSize = false;
+      let zoomScale = 1;
+
       const img = document.createElement('img');
       img.className = 'image-lightbox-img';
-      img.src = mediaSrc;
+      img.decoding = 'async';
+      img.src = isLikelyMobileDevice() ? mobileImgSrc : fullImgSrc;
       img.alt = item.title || 'صورة';
       el.imageModalStage.appendChild(img);
+
+      const zoomPill = document.createElement('span');
+      zoomPill.className = 'image-zoom-pill';
+      const toggleFullBtn = document.createElement('button');
+      toggleFullBtn.type = 'button';
+      toggleFullBtn.className = 'btn btn-primary btn-xs';
+
+      const syncImageViewMode = () => {
+        el.imageModalStage.classList.toggle('is-fullsize', isFullSize);
+        if (isFullSize) {
+          if (img.src !== new URL(fullImgSrc, window.location.origin).href) {
+            img.src = fullImgSrc;
+          }
+          const natW = img.naturalWidth || (dims ? dims.width : 0);
+          if (natW > 0) {
+            img.style.width = `${Math.round(natW * zoomScale)}px`;
+            img.style.height = 'auto';
+          } else {
+            img.style.transform = `scale(${zoomScale})`;
+          }
+          toggleFullBtn.textContent = 'ملاءمة الشاشة';
+          zoomPill.textContent = `الحجم الكامل ${Math.round(zoomScale * 100)}%${dims ? ` (${dims.width}×${dims.height})` : ''}`;
+        } else {
+          img.style.width = '';
+          img.style.height = '';
+          img.style.transform = zoomScale === 1 ? '' : `scale(${zoomScale})`;
+          toggleFullBtn.textContent = 'عرض بالحجم الكامل';
+          zoomPill.textContent = `مناسب للشاشة${dims ? ` • ${dims.width}×${dims.height}` : ''}`;
+        }
+      };
+
+      toggleFullBtn.addEventListener('click', () => {
+        isFullSize = !isFullSize;
+        zoomScale = 1;
+        syncImageViewMode();
+      });
+
+      img.addEventListener('click', () => {
+        isFullSize = !isFullSize;
+        zoomScale = 1;
+        syncImageViewMode();
+      });
+
+      img.addEventListener('load', () => {
+        if (!dims && img.naturalWidth && img.naturalHeight) {
+          zoomPill.textContent = `${isFullSize ? 'الحجم الكامل' : 'مناسب للشاشة'} • ${img.naturalWidth}×${img.naturalHeight}`;
+        }
+      });
+
+      const zoomOutBtn = document.createElement('button');
+      zoomOutBtn.type = 'button';
+      zoomOutBtn.className = 'btn btn-secondary btn-xs';
+      zoomOutBtn.textContent = '−';
+      zoomOutBtn.setAttribute('aria-label', 'تصغير الصورة');
+      zoomOutBtn.addEventListener('click', () => {
+        isFullSize = true;
+        zoomScale = Math.max(0.5, Number((zoomScale - 0.25).toFixed(2)));
+        syncImageViewMode();
+      });
+
+      const zoomInBtn = document.createElement('button');
+      zoomInBtn.type = 'button';
+      zoomInBtn.className = 'btn btn-secondary btn-xs';
+      zoomInBtn.textContent = '+';
+      zoomInBtn.setAttribute('aria-label', 'تكبير الصورة');
+      zoomInBtn.addEventListener('click', () => {
+        isFullSize = true;
+        zoomScale = Math.min(3, Number((zoomScale + 0.25).toFixed(2)));
+        syncImageViewMode();
+      });
+
+      const fsBtn = document.createElement('button');
+      fsBtn.type = 'button';
+      fsBtn.className = 'btn btn-secondary btn-xs';
+      fsBtn.textContent = 'ملء الشاشة';
+      fsBtn.addEventListener('click', () => {
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        } else if (el.imageModalStage.requestFullscreen) {
+          el.imageModalStage.requestFullscreen().catch(() => {});
+        }
+      });
+
+      const openOrigLink = document.createElement('a');
+      openOrigLink.href = fullImgSrc;
+      openOrigLink.target = '_blank';
+      openOrigLink.rel = 'noopener noreferrer';
+      openOrigLink.className = 'btn btn-secondary btn-xs';
+      openOrigLink.textContent = 'فتح الأصل';
+
+      if (el.imageViewerToolbar) {
+        const leftGrp = document.createElement('div');
+        leftGrp.className = 'image-toolbar-group';
+        leftGrp.append(toggleFullBtn, zoomOutBtn, zoomInBtn, fsBtn, openOrigLink);
+        el.imageViewerToolbar.append(leftGrp, zoomPill);
+        el.imageViewerToolbar.classList.remove('hidden');
+      }
+      syncImageViewMode();
     } else if (item.type === 'link') {
       const box = document.createElement('div');
       box.className = 'file-preview-box';
@@ -3278,13 +3898,67 @@
       urlBox.textContent = isSafeHttpUrl(item.externalUrl) ? item.externalUrl : 'رابط غير صالح';
       box.appendChild(urlBox);
       el.imageModalStage.appendChild(box);
+    } else if (effectivePreviewType === 'pdf' && (item.mediaUrl || (fileInfo && fileInfo.mediaUrl))) {
+      const frame = document.createElement('iframe');
+      frame.className = 'file-preview-frame';
+      frame.src = (fileInfo && fileInfo.mediaUrl) || item.mediaUrl;
+      frame.title = item.title || 'معاينة PDF';
+      el.imageModalStage.appendChild(frame);
+    } else if (effectivePreviewType === 'text' && itemId) {
+      const loadingTxt = document.createElement('div');
+      loadingTxt.className = 'state-desc';
+      loadingTxt.textContent = 'جاري تحميل معاينة الملف...';
+      el.imageModalStage.appendChild(loadingTxt);
+
+      try {
+        filePreview = await apiFetch(`/api/file/${itemId}/preview`);
+      } catch (_e) { filePreview = null; }
+
+      el.imageModalStage.replaceChildren();
+      if (filePreview && filePreview.previewType === 'text') {
+        const wrap = document.createElement('div');
+        wrap.className = 'file-text-preview-wrap';
+        const bar = document.createElement('div');
+        bar.className = 'file-text-preview-bar';
+        const leftInfo = document.createElement('span');
+        leftInfo.textContent = `${filePreview.fileName || item.title} • ${effectiveSizeLabel || formatBytesClient(filePreview.totalBytes)}`;
+        const rightInfo = document.createElement('span');
+        rightInfo.textContent = filePreview.truncated
+          ? `معاينة أول ${formatBytesClient(filePreview.previewBytes)} من الملف الكامل`
+          : 'معاينة كاملة للملف';
+        bar.append(leftInfo, rightInfo);
+
+        const pre = document.createElement('pre');
+        pre.className = 'file-text-preview';
+        pre.textContent = filePreview.text || '(الملف فارغ)';
+        wrap.append(bar, pre);
+        el.imageModalStage.appendChild(wrap);
+      } else {
+        const errBox = document.createElement('div');
+        errBox.className = 'state-desc';
+        errBox.textContent = 'تعذر عرض المعاينة النصية لهذا الملف — يمكنك تنزيله مباشرة.';
+        el.imageModalStage.appendChild(errBox);
+      }
+    } else if (effectivePreviewType === 'audio' && (item.streamUrl || item.mediaUrl)) {
+      const box = document.createElement('div');
+      box.className = 'file-preview-box';
+      const ico = document.createElement('div');
+      ico.className = 'file-preview-icon';
+      ico.appendChild(createSvgIcon('audio'));
+      const audio = document.createElement('audio');
+      audio.className = 'file-audio-preview';
+      audio.controls = true;
+      audio.preload = 'metadata';
+      audio.src = item.streamUrl || item.mediaUrl;
+      box.append(ico, audio);
+      el.imageModalStage.appendChild(box);
     } else {
       const box = document.createElement('div');
       box.className = 'file-preview-box';
       if (item.posterUrl) {
         const cover = document.createElement('img');
         cover.className = 'image-lightbox-img';
-        cover.style.maxHeight = '240px';
+        cover.style.maxHeight = '220px';
         cover.style.borderRadius = '12px';
         cover.src = item.posterUrl;
         cover.alt = item.title || '';
@@ -3295,13 +3969,28 @@
         ico.appendChild(createSvgIcon('file'));
         box.appendChild(ico);
       }
-      const infoText = document.createElement('div');
-      infoText.className = 'state-desc';
-      const extUpper = String(item.extension || '').replace('.', '').toUpperCase();
-      infoText.textContent = extUpper
-        ? `ملف بصيغة ${extUpper}${item.fileSizeFormatted ? ` • الحجم: ${item.fileSizeFormatted}` : ''}`
-        : 'ملف متاح للتحميل المباشر من السيرفر المحلي';
-      box.appendChild(infoText);
+      const metaGrid = document.createElement('div');
+      metaGrid.className = 'file-meta-grid';
+      const extUpper = String(effectiveExt || '').replace('.', '').toUpperCase();
+      if (extUpper) {
+        const extPill = document.createElement('span');
+        extPill.className = 'file-meta-pill';
+        extPill.textContent = `النوع: ${extUpper}`;
+        metaGrid.appendChild(extPill);
+      }
+      if (effectiveSizeLabel) {
+        const sizePill = document.createElement('span');
+        sizePill.className = 'file-meta-pill pill-size';
+        sizePill.textContent = `الحجم قبل التنزيل: ${effectiveSizeLabel}`;
+        metaGrid.appendChild(sizePill);
+      }
+      if (downloadAllowed) {
+        const resPill = document.createElement('span');
+        resPill.className = 'file-meta-pill pill-resume';
+        resPill.textContent = 'يدعم الإيقاف والاستكمال';
+        metaGrid.appendChild(resPill);
+      }
+      box.appendChild(metaGrid);
       el.imageModalStage.appendChild(box);
     }
 
@@ -3312,7 +4001,7 @@
       el.imageModalDesc.classList.add('hidden');
     }
 
-    // Actions
+    // Actions row
     if (item.type === 'link' && isSafeHttpUrl(item.externalUrl)) {
       const openLink = document.createElement('a');
       openLink.href = item.externalUrl;
@@ -3323,29 +4012,37 @@
       el.imageModalActions.appendChild(openLink);
     }
 
-    if (item.mediaUrl && String(item.extension || '').toLowerCase() === '.pdf') {
-      const previewPdfBtn = document.createElement('button');
-      previewPdfBtn.type = 'button';
-      previewPdfBtn.className = 'btn btn-primary';
-      previewPdfBtn.textContent = 'معاينة PDF داخل الصفحة';
-      previewPdfBtn.addEventListener('click', () => {
-        el.imageModalStage.replaceChildren();
-        const frame = document.createElement('iframe');
-        frame.className = 'file-preview-frame';
-        frame.src = item.mediaUrl;
-        frame.title = item.title || 'معاينة المستند';
-        el.imageModalStage.appendChild(frame);
-      });
-      el.imageModalActions.appendChild(previewPdfBtn);
+    if (effectivePreviewType === 'pdf' && (item.mediaUrl || (fileInfo && fileInfo.mediaUrl))) {
+      const openPdfTab = document.createElement('a');
+      openPdfTab.href = (fileInfo && fileInfo.mediaUrl) || item.mediaUrl;
+      openPdfTab.target = '_blank';
+      openPdfTab.rel = 'noopener noreferrer';
+      openPdfTab.className = 'btn btn-secondary';
+      openPdfTab.textContent = 'فتح PDF في تبويب مستقل';
+      el.imageModalActions.appendChild(openPdfTab);
     }
 
-    if (item.downloadUrl) {
-      const dlBtn = document.createElement('a');
-      dlBtn.href = item.downloadUrl;
+    if (effectiveDownloadUrl) {
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
       dlBtn.className = item.type === 'link' ? 'btn btn-secondary' : 'btn btn-primary';
-      dlBtn.setAttribute('download', '');
-      dlBtn.append(createSvgIcon('download'), document.createTextNode('تحميل الملف'));
+      const dlLabel = effectiveSizeLabel ? `تنزيل الملف (${effectiveSizeLabel})` : 'تنزيل الملف';
+      dlBtn.append(createSvgIcon('download'), document.createTextNode(dlLabel));
+      dlBtn.addEventListener('click', () => {
+        startManagedDownload({
+          itemId: item.id,
+          url: effectiveDownloadUrl,
+          fileName: (fileInfo && fileInfo.fileName) || `${item.title || 'file'}${effectiveExt}`,
+          totalBytes: effectiveSizeBytes,
+          mimeType: (fileInfo && fileInfo.mimeType) || ''
+        });
+      });
       el.imageModalActions.appendChild(dlBtn);
+    } else if (item.type !== 'link' && downloadBlockedReason) {
+      const blockedBox = document.createElement('div');
+      blockedBox.className = 'download-blocked-box';
+      blockedBox.textContent = downloadBlockedReason;
+      el.imageModalActions.appendChild(blockedBox);
     }
 
     const reportBtn = document.createElement('button');
@@ -4546,6 +5243,17 @@
       applyArticleFontScale();
     });
 
+    // Phase 10: Download manager tray controls
+    if (el.downloadTrayToggle) {
+      el.downloadTrayToggle.addEventListener('click', () => setDownloadTrayCollapsed(!downloadTrayCollapsed));
+    }
+    if (el.downloadTrayCollapseBtn) {
+      el.downloadTrayCollapseBtn.addEventListener('click', () => setDownloadTrayCollapsed(!downloadTrayCollapsed));
+    }
+    if (el.downloadTrayClearBtn) {
+      el.downloadTrayClearBtn.addEventListener('click', clearCompletedDownloads);
+    }
+
     // Keyboard shortcuts: "/" focuses search, Escape closes modals/drawer
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
@@ -4575,10 +5283,75 @@
   }
 
   // ========================================================================
+  // Phase 14: LAN Network Disconnect & Automatic Reconnection Monitor
+  // ========================================================================
+  function initNetworkRecoveryMonitor() {
+    let banner = null;
+    let probeTimer = null;
+    let isDisconnected = false;
+
+    function ensureBanner() {
+      if (banner) return banner;
+      banner = document.createElement('div');
+      banner.id = 'alkamelNetBanner';
+      banner.setAttribute('role', 'status');
+      banner.setAttribute('aria-live', 'polite');
+      banner.style.cssText =
+        'position:fixed;bottom:16px;right:16px;z-index:9999;padding:10px 16px;border-radius:12px;' +
+        'font-size:13px;font-weight:700;display:none;align-items:center;gap:10px;box-shadow:0 10px 30px rgba(0,0,0,0.45);';
+      document.body.appendChild(banner);
+      return banner;
+    }
+
+    function showBanner(msg, isOk) {
+      const b = ensureBanner();
+      b.textContent = msg;
+      b.style.background = isOk ? '#065f46' : '#7f1d1d';
+      b.style.color = '#ffffff';
+      b.style.border = isOk ? '1px solid #34d399' : '1px solid #f87171';
+      b.style.display = 'flex';
+    }
+
+    async function probeServerHealth() {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok && isDisconnected) {
+          isDisconnected = false;
+          if (probeTimer) {
+            clearInterval(probeTimer);
+            probeTimer = null;
+          }
+          showBanner('تمت استعادة الاتصال بسيرفر مجلة الكامل بنجاح ✓', true);
+          loadCurrentRoute(false).catch(() => {});
+          setTimeout(() => {
+            if (banner && !isDisconnected) banner.style.display = 'none';
+          }, 3500);
+        }
+      } catch (_e) {
+        // Still offline — continue probing
+      }
+    }
+
+    function handleOffline() {
+      isDisconnected = true;
+      showBanner('انقطع الاتصال بالشبكة المحلية — جاري انتظار عودة السيرفر...', false);
+      if (!probeTimer) {
+        probeTimer = setInterval(probeServerHealth, 4000);
+      }
+    }
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', () => {
+      probeServerHealth();
+    });
+  }
+
+  // ========================================================================
   // Bootstrap Application
   // ========================================================================
   async function bootstrap() {
     bindEvents();
+    initNetworkRecoveryMonitor();
 
     // Load live server config, auth state, root sections, favorites, facets, and playback progress in parallel
     state.progressMap = readLocalProgressMap();
