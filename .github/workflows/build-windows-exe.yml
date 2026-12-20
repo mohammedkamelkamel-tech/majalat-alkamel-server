@@ -34,14 +34,18 @@ jobs:
         working-directory: majalat-alkamel-server
         run: npm ci
 
-      - name: Verify syntax, build offline release, and run Phase 1-16 test suites
-        if: ${{ !inputs.skip_tests }}
+      - name: Verify syntax and build offline release package
         working-directory: majalat-alkamel-server
         shell: pwsh
         run: |
           npm run check
           npm run release:build
-          npm test
+
+      - name: Run Phase 1-16 automated test suites
+        if: ${{ !inputs.skip_tests }}
+        working-directory: majalat-alkamel-server
+        shell: pwsh
+        run: npm test
 
       - name: Verify required bundled server and sql.js WASM assets
         working-directory: majalat-alkamel-server

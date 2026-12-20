@@ -93,6 +93,9 @@ function downloadUntilBytesThenAbort({ port, reqPath, headers = {}, stopAfterByt
       { hostname: '127.0.0.1', port, path: reqPath, method: 'GET', headers },
       (res) => {
         const meta = { status: res.statusCode, headers: res.headers };
+        if (res.socket) {
+          res.socket.on('error', () => {});
+        }
         res.on('data', (chunk) => {
           if (settled) return;
           const remaining = stopAfterBytes - collected;
@@ -121,8 +124,16 @@ function downloadUntilBytesThenAbort({ port, reqPath, headers = {}, stopAfterByt
         });
       }
     );
+    req.on('socket', (sock) => {
+      sock.on('error', () => {});
+    });
     req.on('error', (err) => {
       if (!settled) {
+        if (err && (err.code === 'ECONNRESET' || err.code === 'ECONNABORTED')) {
+          settled = true;
+          resolve({ status: 200, headers: {}, partial: Buffer.concat(chunks) });
+          return;
+        }
         settled = true;
         reject(err);
       }

@@ -6813,13 +6813,32 @@ async function startServer(options = {}) {
     if (serverRuntime.activeConnections > serverRuntime.peakConnections) {
       serverRuntime.peakConnections = serverRuntime.activeConnections;
     }
+    socket.on('error', (err) => {
+      if (err && err.code !== 'ECONNRESET' && err.code !== 'EPIPE' && err.code !== 'ECONNABORTED') {
+        logger.error('خطأ في اتصال الشبكة (Socket)', { code: err.code || '', message: err.message });
+      }
+      if (!socket.destroyed) {
+        try { socket.destroy(); } catch (_e) {}
+      }
+    });
     socket.on('close', () => {
       serverRuntime.activeConnections = Math.max(0, serverRuntime.activeConnections - 1);
     });
   });
 
+  server.on('clientError', (_err, socket) => {
+    if (socket && !socket.destroyed) {
+      try { socket.destroy(); } catch (_e) {}
+    }
+  });
+
   // Phase 11: Attach native RFC 6455 WebSocket server on /ws/chat
   server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {
+      if (!socket.destroyed) {
+        try { socket.destroy(); } catch (_e) {}
+      }
+    });
     chatEngine.handleUpgrade(req, socket, head);
   });
 

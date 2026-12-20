@@ -109,18 +109,18 @@ function connectWs({ port, reqPath = '/ws/chat', headers = {} }) {
     });
 
     req.on('response', (res) => {
+      res.on('error', () => {});
       res.resume();
       reject(Object.assign(new Error(`WS upgrade rejected with HTTP ${res.statusCode}`), { statusCode: res.statusCode }));
+    });
+
+    req.on('socket', (sock) => {
+      sock.on('error', () => {});
     });
 
     req.on('error', reject);
 
     req.on('upgrade', (res, socket, head) => {
-      if (res.headers['sec-websocket-accept'] !== expectedAccept) {
-        socket.destroy();
-        return reject(new Error('Invalid Sec-WebSocket-Accept header'));
-      }
-
       const events = [];
       const waiters = [];
       let closeCode = null;
@@ -139,6 +139,19 @@ function connectWs({ port, reqPath = '/ws/chat', headers = {} }) {
           }
         }
       };
+
+      socket.on('error', () => {
+        if (!closed) {
+          closed = true;
+          events.push({ type: '__ws_closed__', code: closeCode || 1006 });
+          notifyWaiters();
+        }
+      });
+
+      if (res.headers['sec-websocket-accept'] !== expectedAccept) {
+        socket.destroy();
+        return reject(new Error('Invalid Sec-WebSocket-Accept header'));
+      }
 
       const processBuf = () => {
         while (buf.length >= 2) {
@@ -166,13 +179,13 @@ function connectWs({ port, reqPath = '/ws/chat', headers = {} }) {
             } catch (_e) { /* ignore */ }
           } else if (opcode === 0x9) {
             // Respond to server Ping with Pong
-            socket.write(encodeClientMaskedFrame(0xa, payload));
+            try { socket.write(encodeClientMaskedFrame(0xa, payload)); } catch (_e) {}
           } else if (opcode === 0x8) {
             closeCode = payload.length >= 2 ? payload.readUInt16BE(0) : 1000;
             closed = true;
             events.push({ type: '__ws_closed__', code: closeCode });
             notifyWaiters();
-            socket.end();
+            try { socket.end(); } catch (_e) {}
           }
         }
       };

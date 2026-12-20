@@ -79,12 +79,17 @@ function connectWs({ port, reqPath = '/ws/chat', headers = {} }) {
     });
 
     req.on('response', (res) => {
+      res.on('error', () => {});
       res.resume();
       reject(new Error(`WS upgrade rejected with HTTP ${res.statusCode}`));
+    });
+    req.on('socket', (sock) => {
+      sock.on('error', () => {});
     });
     req.on('error', reject);
 
     req.on('upgrade', (res, socket, head) => {
+      socket.on('error', () => {});
       if (res.headers['sec-websocket-accept'] !== expectedAccept) {
         socket.destroy();
         return reject(new Error('Invalid Sec-WebSocket-Accept'));
@@ -127,7 +132,7 @@ function connectWs({ port, reqPath = '/ws/chat', headers = {} }) {
           if (opcode === 0x1) {
             try { notify(JSON.parse(payload.toString('utf8'))); } catch (_e) {}
           } else if (opcode === 0x8) {
-            socket.end();
+            try { socket.end(); } catch (_e) {}
           }
         }
       }

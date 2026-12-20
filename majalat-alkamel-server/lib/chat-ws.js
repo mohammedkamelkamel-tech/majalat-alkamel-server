@@ -1120,6 +1120,11 @@ function createChatEngine({ getDb, getAuthUserFromRequest, getClientIp, logger }
   // WebSocket Upgrade & Message Dispatcher
   // --------------------------------------------------------------------------
   function handleUpgrade(req, socket, head) {
+    socket.on('error', () => {
+      if (!socket.destroyed) {
+        try { socket.destroy(); } catch (_e) {}
+      }
+    });
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     if (urlObj.pathname !== '/ws/chat') {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');

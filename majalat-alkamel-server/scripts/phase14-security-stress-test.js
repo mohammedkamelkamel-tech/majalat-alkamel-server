@@ -700,17 +700,28 @@ async function runPhase14Suite() {
     // =========================================================================
     // 12a. Abruptly drop an in-flight download after receiving first chunk, then resume from exact offset
     const firstChunk = await new Promise((resolve, reject) => {
+      let settled = false;
       const req = http.request(
         { hostname: '127.0.0.1', port, path: `/api/download/${movie1.id}`, method: 'GET' },
         (res) => {
+          res.on('error', () => {});
+          if (res.socket) res.socket.on('error', () => {});
           res.once('data', (chunk) => {
+            if (settled) return;
+            settled = true;
             req.destroy(); // Simulate sudden Wi-Fi disconnect!
             resolve(chunk);
           });
         }
       );
+      req.on('socket', (sock) => {
+        sock.on('error', () => {});
+      });
       req.on('error', (err) => {
-        if (err.code !== 'ECONNRESET') reject(err);
+        if (!settled && err.code !== 'ECONNRESET' && err.code !== 'ECONNABORTED') {
+          settled = true;
+          reject(err);
+        }
       });
       req.end();
     });
