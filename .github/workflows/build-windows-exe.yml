@@ -74,20 +74,31 @@ jobs:
             "public\assets\js\admin-reports.js",
             "public\assets\js\status.js",
             "public\admin.html",
+            "scripts\build-windows-exe.js",
             "node_modules\sql.js\dist\sql-wasm.wasm"
           )
 
           foreach ($file in $requiredFiles) {
             if (-not (Test-Path $file)) {
-              Write-Error "Required asset missing before pkg build: $file"
+              Write-Error "Required asset missing before Windows EXE build: $file"
               exit 1
             }
             Get-Item $file | Select-Object Name, Length
           }
 
-      - name: Build standalone Alkamel-Magazine.exe with pkg
+      - name: Verify available prebuilt pkg win-x64 binaries (never build from source)
         working-directory: majalat-alkamel-server
-        run: npm run build:exe
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/build-windows-exe.js --verify-only --allow-portable-fallback
+
+      - name: Build Alkamel-Magazine.exe (verified prebuilt pkg or portable Windows x64)
+        working-directory: majalat-alkamel-server
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run build:exe:ci
 
       - name: Assemble standalone Windows release bundle
         working-directory: majalat-alkamel-server
@@ -98,19 +109,39 @@ jobs:
             Remove-Item -Recurse -Force $bundleDir
           }
           New-Item -ItemType Directory -Path $bundleDir | Out-Null
-          New-Item -ItemType Directory -Path "$bundleDir\config" | Out-Null
-          New-Item -ItemType Directory -Path "$bundleDir\scripts" | Out-Null
-          New-Item -ItemType Directory -Path "$bundleDir\docs" | Out-Null
 
           $exePath = "dist\Alkamel-Magazine.exe"
+          $manifestPath = "dist\build-manifest.json"
           if (-not (Test-Path $exePath)) {
             Write-Error "Expected executable not found at $exePath"
             exit 1
           }
+          if (-not (Test-Path $manifestPath)) {
+            Write-Error "Expected build manifest not found at $manifestPath"
+            exit 1
+          }
 
-          Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe"
-          Copy-Item "config\server.config.json" -Destination "$bundleDir\config\server.config.json"
-          Copy-Item "config\server.config.json" -Destination "$bundleDir\server.config.json"
+          $manifest = Get-Content -Path $manifestPath -Raw | ConvertFrom-Json
+          Write-Host "Build mode: $($manifest.mode) | Target: $($manifest.target) | BuiltFromSource: $($manifest.builtFromSource)"
+
+          if ($manifest.mode -eq "portable-launcher") {
+            $payloadDir = "dist\portable-payload"
+            if (-not (Test-Path $payloadDir)) {
+              Write-Error "Portable payload directory missing at $payloadDir"
+              exit 1
+            }
+            Copy-Item -Path "$payloadDir\*" -Destination $bundleDir -Recurse -Force
+          }
+
+          New-Item -ItemType Directory -Path "$bundleDir\config" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$bundleDir\scripts" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$bundleDir\docs" -Force | Out-Null
+
+          Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
+          Copy-Item $manifestPath -Destination "$bundleDir\build-manifest.json" -Force
+          Copy-Item "config\server.config.json" -Destination "$bundleDir\config\server.config.json" -Force
+          Copy-Item "config\server.config.json" -Destination "$bundleDir\server.config.json" -Force
+          Copy-Item "node_modules\sql.js\dist\sql-wasm.wasm" -Destination "$bundleDir\sql-wasm.wasm" -Force
 
           $rootFiles = @(
             "install-windows.bat",
@@ -130,7 +161,7 @@ jobs:
           )
           foreach ($rf in $rootFiles) {
             if (Test-Path $rf) {
-              Copy-Item $rf -Destination "$bundleDir\$rf"
+              Copy-Item $rf -Destination "$bundleDir\$rf" -Force
             }
           }
 
@@ -143,21 +174,36 @@ jobs:
           )
           foreach ($sf in $scriptFiles) {
             if (Test-Path $sf) {
-              Copy-Item $sf -Destination "$bundleDir\$sf"
+              Copy-Item $sf -Destination "$bundleDir\$sf" -Force
             }
           }
 
           Get-ChildItem -Path "docs" -Filter "0*.md" | ForEach-Object {
-            Copy-Item $_.FullName -Destination "$bundleDir\docs\$($_.Name)"
+            Copy-Item $_.FullName -Destination "$bundleDir\docs\$($_.Name)" -Force
+          }
+
+          $mustExistInBundle = @(
+            "Alkamel-Magazine.exe",
+            "setup-and-run.bat",
+            "start-magazine.bat",
+            "firewall-setup.bat",
+            "sql-wasm.wasm",
+            "config\server.config.json"
+          )
+          foreach ($req in $mustExistInBundle) {
+            if (-not (Test-Path "$bundleDir\$req")) {
+              Write-Error "Required release bundle file missing: $bundleDir\$req"
+              exit 1
+            }
           }
 
           $nativeAddons = Get-ChildItem -Path $bundleDir -Filter "*.node" -Recurse
           if ($nativeAddons.Count -gt 0) {
-            Write-Error "Unexpected .node native addon found in standalone bundle."
+            Write-Error "Unexpected .node native addon found in release bundle."
             exit 1
           }
 
-          Write-Host "Standalone release bundle contents (zero external .node files):"
+          Write-Host "Release bundle ready (zero external .node files):"
           Get-ChildItem $bundleDir | Format-Table Name, Length -AutoSize
 
       - name: Upload Alkamel Magazine Windows Artifact

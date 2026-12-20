@@ -165,13 +165,19 @@ function loadConfig() {
     process.env.MOVIES_SCAN_PATH || mergedStorage.defaultMoviesScanPath || DEFAULT_CONFIG.storage.defaultMoviesScanPath
   ).trim();
 
+  const bundledWasmPath = path.join(APP_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+  const sidecarWasmPath = path.join(RUNTIME_DIR, 'sql-wasm.wasm');
+  const sqlWasmPath = fs.existsSync(bundledWasmPath)
+    ? bundledWasmPath
+    : (fs.existsSync(sidecarWasmPath) ? sidecarWasmPath : bundledWasmPath);
+
   return {
     isPkg: IS_PKG,
     appDir: APP_DIR,
     runtimeDir: RUNTIME_DIR,
     configPath: RUNTIME_CONFIG_PATH,
     publicDir: path.join(APP_DIR, 'public'),
-    sqlWasmPath: path.join(APP_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
+    sqlWasmPath,
     app: mergedApp,
     server: {
       host,
