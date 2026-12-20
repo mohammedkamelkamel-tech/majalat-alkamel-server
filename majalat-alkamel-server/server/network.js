@@ -1,6 +1,7 @@
 'use strict';
 
 const os = require('os');
+const net = require('net');
 
 function formatServerUrl(host, port, suffix = '') {
   const cleanHost = String(host || '10.10.10.10').trim();
@@ -39,17 +40,21 @@ function getLanAddresses(port = 8080, configuredHost = '10.10.10.10') {
         address: entry.address,
         url: formatServerUrl(entry.address, port),
         adminUrl: formatServerUrl(entry.address, port, '/admin'),
+        sectionsUrl: formatServerUrl(entry.address, port, '/admin/sections'),
+        statusUrl: formatServerUrl(entry.address, port, '/status'),
         isConfiguredHost: entry.address === configuredHost,
         score: scoreLanInterface(name, entry.address, configuredHost)
       });
     }
   }
   list.sort((a, b) => b.score - a.score || a.address.localeCompare(b.address));
-  return list.map(({ interface: iface, address, url, adminUrl, isConfiguredHost }) => ({
+  return list.map(({ interface: iface, address, url, adminUrl, sectionsUrl, statusUrl, isConfiguredHost }) => ({
     interface: iface,
     address,
     url,
     adminUrl,
+    sectionsUrl,
+    statusUrl,
     isConfiguredHost
   }));
 }
@@ -84,9 +89,125 @@ function resolveBindHost(bindAddress = '0.0.0.0', autoFallbackBind = true) {
   return { bindHost: requested, fellBack: false, requested };
 }
 
+function buildServerAccessUrls(host, port, lanAddresses = null) {
+  const cleanHost = String(host || '10.10.10.10').trim();
+  const cleanPort = Number(port) || 8080;
+  const lanList = Array.isArray(lanAddresses) ? lanAddresses : getLanAddresses(cleanPort, cleanHost);
+  return {
+    host: cleanHost,
+    port: cleanPort,
+    mainUrl: formatServerUrl(cleanHost, cleanPort),
+    adminUrl: formatServerUrl(cleanHost, cleanPort, '/admin'),
+    sectionsUrl: formatServerUrl(cleanHost, cleanPort, '/admin/sections'),
+    statusUrl: formatServerUrl(cleanHost, cleanPort, '/status'),
+    localhostUrl: formatServerUrl('localhost', cleanPort),
+    localhostAdminUrl: formatServerUrl('localhost', cleanPort, '/admin'),
+    localhostSectionsUrl: formatServerUrl('localhost', cleanPort, '/admin/sections'),
+    lanUrls: lanList
+  };
+}
+
+function checkPortAvailability(port, bindAddress = '0.0.0.0', activePort = null) {
+  const targetPort = Number(port);
+  const resolvedBind = resolveBindHost(bindAddress, true).bindHost;
+
+  if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+    return Promise.resolve({
+      available: false,
+      inUseBySelf: false,
+      port: targetPort,
+      bindHost: resolvedBind,
+      reason: 'INVALID_PORT',
+      message: 'رقم المنفذ غير صالح.'
+    });
+  }
+
+  if (activePort !== null && activePort !== undefined && Number(activePort) === targetPort) {
+    return Promise.resolve({
+      available: true,
+      inUseBySelf: true,
+      port: targetPort,
+      bindHost: resolvedBind,
+      reason: 'ACTIVE_SELF',
+      message: `المنفذ ${targetPort} هو المنفذ النشط حالياً لسيرفر مجلة الكامل.`
+    });
+  }
+
+  return new Promise((resolve) => {
+    const tester = net.createServer();
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      try { tester.close(); } catch (_e) {}
+      finish({
+        available: false,
+        inUseBySelf: false,
+        port: targetPort,
+        bindHost: resolvedBind,
+        reason: 'TIMEOUT',
+        message: `انتهت مهلة فحص توفر المنفذ ${targetPort}.`
+      });
+    }, 3000);
+
+    tester.unref();
+
+    tester.once('error', (err) => {
+      const code = err && err.code ? err.code : 'UNKNOWN';
+      let message = `تعذر استخدام المنفذ ${targetPort} (${code}).`;
+      if (code === 'EADDRINUSE') {
+        message = `المنفذ ${targetPort} مشغول حالياً ببرنامج أو خدمة أخرى على الجهاز. اختر منفذاً آخر.`;
+      } else if (code === 'EACCES') {
+        message = `المنفذ ${targetPort} يتطلب صلاحيات المسؤول (Administrator) على نظام التشغيل.`;
+      }
+      finish({
+        available: false,
+        inUseBySelf: false,
+        port: targetPort,
+        bindHost: resolvedBind,
+        reason: code,
+        message
+      });
+    });
+
+    tester.once('listening', () => {
+      tester.close(() => {
+        finish({
+          available: true,
+          inUseBySelf: false,
+          port: targetPort,
+          bindHost: resolvedBind,
+          reason: 'AVAILABLE',
+          message: `المنفذ ${targetPort} متاح وجاهز للتشغيل.`
+        });
+      });
+    });
+
+    try {
+      tester.listen({ port: targetPort, host: resolvedBind, exclusive: true });
+    } catch (err) {
+      finish({
+        available: false,
+        inUseBySelf: false,
+        port: targetPort,
+        bindHost: resolvedBind,
+        reason: err.code || 'LISTEN_ERROR',
+        message: `تعذر فحص المنفذ ${targetPort}: ${err.message}`
+      });
+    }
+  });
+}
+
 module.exports = {
   formatServerUrl,
   getLanAddresses,
   isAddressAssignedLocally,
-  resolveBindHost
+  resolveBindHost,
+  buildServerAccessUrls,
+  checkPortAvailability
 };

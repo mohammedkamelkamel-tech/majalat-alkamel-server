@@ -12,6 +12,10 @@ const RUNTIME_CONFIG_PATH = IS_PKG
   ? path.join(RUNTIME_DIR, 'server.config.json')
   : BUNDLED_CONFIG_PATH;
 
+const SUGGESTED_PORTS = [8080, 8090, 9090, 3000];
+const MIN_CUSTOM_PORT = 1024;
+const MAX_CUSTOM_PORT = 65535;
+
 const DEFAULT_CONFIG = {
   app: {
     name: 'مجلة الكامل',
@@ -25,6 +29,8 @@ const DEFAULT_CONFIG = {
     host: '10.10.10.10',
     bindAddress: '10.10.10.10',
     port: 8080,
+    suggestedPorts: [...SUGGESTED_PORTS],
+    allowPort80: true,
     autoFallbackBind: true,
     maxConnections: 200,
     keepAliveTimeoutMs: 65000
@@ -101,6 +107,49 @@ function sanitizePort(value, fallback = 8080) {
   const num = Number.parseInt(String(value ?? ''), 10);
   if (Number.isInteger(num) && num >= 1 && num <= 65535) return num;
   return fallback;
+}
+
+function validateUserPort(value, { allowPort80 = true } = {}) {
+  const raw = String(value ?? '').trim();
+  if (!/^\d{1,5}$/.test(raw)) {
+    return {
+      valid: false,
+      port: null,
+      isPrivilegedPort80: false,
+      error: 'رقم البورت غير صالح. أدخل رقماً صحيحاً بين 1024 و 65535 (أو 80 عند الطلب فقط).'
+    };
+  }
+  const num = Number.parseInt(raw, 10);
+  if (num === 80) {
+    if (!allowPort80) {
+      return {
+        valid: false,
+        port: null,
+        isPrivilegedPort80: true,
+        error: 'المنفذ 80 غير مفعل حالياً. اختر منفذاً بين 1024 و 65535 مثل 8080 أو 8090 أو 9090 أو 3000.'
+      };
+    }
+    return { valid: true, port: 80, isPrivilegedPort80: true, error: null };
+  }
+  if (num < MIN_CUSTOM_PORT || num > MAX_CUSTOM_PORT) {
+    return {
+      valid: false,
+      port: null,
+      isPrivilegedPort80: false,
+      error: 'يجب اختيار رقم بورت حر بين 1024 و 65535 (أو المنفذ 80 عند الطلب فقط).'
+    };
+  }
+  return { valid: true, port: num, isPrivilegedPort80: false, error: null };
+}
+
+function normalizeSuggestedPorts(list) {
+  if (!Array.isArray(list) || list.length === 0) return [...SUGGESTED_PORTS];
+  const clean = [];
+  for (const item of list) {
+    const res = validateUserPort(item, { allowPort80: false });
+    if (res.valid && !clean.includes(res.port)) clean.push(res.port);
+  }
+  return clean.length > 0 ? clean : [...SUGGESTED_PORTS];
 }
 
 function sanitizePositiveInt(value, fallback, min = 1, max = 100000) {
@@ -183,6 +232,8 @@ function loadConfig() {
       host,
       bindAddress,
       port,
+      suggestedPorts: normalizeSuggestedPorts(mergedServer.suggestedPorts),
+      allowPort80: mergedServer.allowPort80 !== false,
       autoFallbackBind,
       maxConnections,
       keepAliveTimeoutMs
@@ -203,8 +254,29 @@ function loadConfig() {
   };
 }
 
+function updateExistingEnvPort(port) {
+  const envPath = path.join(RUNTIME_DIR, '.env');
+  if (!fs.existsSync(envPath)) return { updated: false, path: envPath };
+  try {
+    const raw = fs.readFileSync(envPath, 'utf8');
+    const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+    if (/^\s*PORT\s*=/m.test(raw)) {
+      const updated = raw.replace(/^\s*PORT\s*=.*$/m, `PORT=${port}`);
+      fs.writeFileSync(envPath, updated, 'utf8');
+    } else {
+      const suffix = raw.endsWith('\n') || raw.length === 0 ? '' : eol;
+      fs.writeFileSync(envPath, `${raw}${suffix}PORT=${port}${eol}`, 'utf8');
+    }
+    return { updated: true, path: envPath };
+  } catch (err) {
+    console.warn('[WARN] Could not sync PORT in .env:', err.message);
+    return { updated: false, path: envPath, error: err.message };
+  }
+}
+
 function saveServerConfig({ host, bindAddress, port }) {
   const existing = readJsonSafe(RUNTIME_CONFIG_PATH) || readJsonSafe(BUNDLED_CONFIG_PATH) || DEFAULT_CONFIG;
+  const cleanPort = sanitizePort(port, existing.server?.port || DEFAULT_CONFIG.server.port);
   const next = {
     app: { ...DEFAULT_CONFIG.app, ...(existing.app || {}) },
     server: {
@@ -212,27 +284,51 @@ function saveServerConfig({ host, bindAddress, port }) {
       ...(existing.server || {}),
       host: sanitizeHost(host, existing.server?.host || DEFAULT_CONFIG.server.host),
       bindAddress: sanitizeBindAddress(bindAddress, existing.server?.bindAddress || DEFAULT_CONFIG.server.bindAddress),
-      port: sanitizePort(port, existing.server?.port || DEFAULT_CONFIG.server.port)
+      port: cleanPort,
+      suggestedPorts: normalizeSuggestedPorts(existing.server?.suggestedPorts),
+      allowPort80: existing.server?.allowPort80 !== false
     },
     storage: { ...DEFAULT_CONFIG.storage, ...(existing.storage || {}) },
     windows: { ...DEFAULT_CONFIG.windows, ...(existing.windows || {}) }
   };
 
   try {
+    const serialized = JSON.stringify(next, null, 2) + '\n';
     fs.mkdirSync(path.dirname(RUNTIME_CONFIG_PATH), { recursive: true });
-    fs.writeFileSync(RUNTIME_CONFIG_PATH, JSON.stringify(next, null, 2) + '\n', 'utf8');
-    return { saved: true, path: RUNTIME_CONFIG_PATH, server: next.server };
+    fs.writeFileSync(RUNTIME_CONFIG_PATH, serialized, 'utf8');
+
+    // Keep sidecar config/server.config.json in sync when running standalone .exe
+    const runtimeConfigDirFile = path.join(RUNTIME_DIR, 'config', 'server.config.json');
+    if (runtimeConfigDirFile !== RUNTIME_CONFIG_PATH && fs.existsSync(runtimeConfigDirFile)) {
+      try {
+        fs.writeFileSync(runtimeConfigDirFile, serialized, 'utf8');
+      } catch (_e) {
+        // Non-fatal
+      }
+    }
+
+    const envSync = updateExistingEnvPort(cleanPort);
+    return {
+      saved: true,
+      path: RUNTIME_CONFIG_PATH,
+      envUpdated: envSync.updated,
+      server: next.server
+    };
   } catch (err) {
     console.warn('[WARN] Could not persist server.config.json:', err.message);
-    return { saved: false, error: err.message, path: RUNTIME_CONFIG_PATH, server: next.server };
+    return { saved: false, envUpdated: false, error: err.message, path: RUNTIME_CONFIG_PATH, server: next.server };
   }
 }
 
 module.exports = {
+  SUGGESTED_PORTS,
+  MIN_CUSTOM_PORT,
+  MAX_CUSTOM_PORT,
   DEFAULT_CONFIG,
   loadConfig,
   saveServerConfig,
   sanitizeHost,
   sanitizeBindAddress,
-  sanitizePort
+  sanitizePort,
+  validateUserPort
 };

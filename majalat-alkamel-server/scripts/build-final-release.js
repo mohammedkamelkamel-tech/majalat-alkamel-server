@@ -39,7 +39,10 @@ const ROOT_FILES_TO_COPY = [
   'enable-autostart.bat',
   'disable-autostart.bat',
   'create-shortcuts.bat',
-  'backup-now.bat'
+  'backup-now.bat',
+  'setup-and-run.bat',
+  'start-magazine.bat',
+  'firewall-setup.bat'
 ];
 
 const OPTIONAL_ROOT_FILES = ['.env.example'];

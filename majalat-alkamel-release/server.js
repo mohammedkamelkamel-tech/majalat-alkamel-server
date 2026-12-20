@@ -8,11 +8,13 @@ const crypto = require('crypto');
 const { Transform } = require('stream');
 
 const {
+  SUGGESTED_PORTS,
   loadConfig,
   saveServerConfig,
   sanitizeHost,
   sanitizeBindAddress,
-  sanitizePort
+  sanitizePort,
+  validateUserPort
 } = require('./config');
 
 const {
@@ -64,7 +66,9 @@ const {
 const {
   formatServerUrl,
   getLanAddresses: collectLanAddresses,
-  resolveBindHost
+  resolveBindHost,
+  buildServerAccessUrls,
+  checkPortAvailability
 } = require('./server/network');
 
 const {
@@ -4577,14 +4581,59 @@ app.get('/api/admin/settings', requireAdminAuth, (_req, res) => {
   obj.server_host = obj.server_host || serverRuntime.configuredHost;
   obj.server_bind_host = obj.server_bind_host || APP_CONFIG.server.bindAddress;
   obj.server_port = obj.server_port || String(serverRuntime.port);
+
+  const configuredHost = sanitizeHost(obj.server_host, serverRuntime.configuredHost);
+  const configuredPort = sanitizePort(obj.server_port, serverRuntime.port);
+  const activeUrls = buildServerAccessUrls(serverRuntime.configuredHost, serverRuntime.port);
+  const configuredUrls = buildServerAccessUrls(configuredHost, configuredPort);
+
   res.json({
     settings: obj,
     runtime: {
       activeHost: serverRuntime.configuredHost,
       activeBindHost: serverRuntime.bindHost,
       activePort: serverRuntime.port,
-      configPath: serverRuntime.configPath
+      configuredHost,
+      configuredPort,
+      restartRequired: configuredPort !== serverRuntime.port,
+      suggestedPorts: APP_CONFIG.server.suggestedPorts || SUGGESTED_PORTS,
+      allowPort80: APP_CONFIG.server.allowPort80 !== false,
+      configPath: serverRuntime.configPath,
+      activeUrls,
+      configuredUrls
     }
+  });
+});
+
+app.post('/api/admin/port/check', requireAdminAuth, requirePermission('settings'), async (req, res) => {
+  const rawPort = req.body?.port ?? req.query?.port;
+  const validation = validateUserPort(rawPort, { allowPort80: APP_CONFIG.server.allowPort80 !== false });
+  if (!validation.valid) {
+    return res.status(400).json({
+      ok: false,
+      available: false,
+      error: 'INVALID_PORT',
+      message: validation.error
+    });
+  }
+
+  const targetHost = sanitizeHost(
+    req.body?.host || getSetting(db, 'server_host', serverRuntime.configuredHost),
+    serverRuntime.configuredHost
+  );
+  const targetBind = sanitizeBindAddress(
+    req.body?.bindHost || getSetting(db, 'server_bind_host', APP_CONFIG.server.bindAddress),
+    APP_CONFIG.server.bindAddress
+  );
+
+  const check = await checkPortAvailability(validation.port, targetBind, serverRuntime.port);
+  const urls = buildServerAccessUrls(targetHost, validation.port);
+
+  return res.json({
+    ok: true,
+    ...check,
+    isPrivilegedPort80: validation.isPrivilegedPort80,
+    urls
   });
 });
 
@@ -5050,7 +5099,7 @@ app.get('/api/admin/reports/export', requireAdminAuth, requirePermission('logs')
   return res.send(payload.body);
 });
 
-app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), (req, res) => {
+app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), async (req, res) => {
   const allowedKeys = new Set([
     'site_name', 'site_subtitle', 'server_host', 'server_bind_host', 'server_port',
     'default_theme', 'accent_color', 'new_badge_days', 'show_live_button',
@@ -5062,7 +5111,40 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
     'notifications_enabled', 'popups_enabled', 'movies_root_path', 'default_movies_scan_path'
   ]);
   const updates = req.body?.settings || req.body || {};
+  const skipPortCheck = req.body?.skipPortCheck === true;
   let networkConfigTouched = false;
+  let validatedPort = null;
+  let portCheckResult = null;
+
+  // Pre-validate and check port availability BEFORE mutating DB/config
+  if (Object.prototype.hasOwnProperty.call(updates, 'server_port')) {
+    const portValidation = validateUserPort(updates.server_port, {
+      allowPort80: APP_CONFIG.server.allowPort80 !== false
+    });
+    if (!portValidation.valid) {
+      return res.status(400).json({
+        error: 'INVALID_PORT',
+        message: portValidation.error
+      });
+    }
+    validatedPort = portValidation.port;
+
+    const targetBind = Object.prototype.hasOwnProperty.call(updates, 'server_bind_host')
+      ? sanitizeBindAddress(updates.server_bind_host, APP_CONFIG.server.bindAddress)
+      : sanitizeBindAddress(getSetting(db, 'server_bind_host', APP_CONFIG.server.bindAddress), APP_CONFIG.server.bindAddress);
+
+    if (!skipPortCheck) {
+      portCheckResult = await checkPortAvailability(validatedPort, targetBind, serverRuntime.port);
+      if (!portCheckResult.available) {
+        return res.status(409).json({
+          error: 'PORT_IN_USE',
+          message: portCheckResult.message,
+          port: validatedPort,
+          portCheck: portCheckResult
+        });
+      }
+    }
+  }
 
   for (const [k, v] of Object.entries(updates)) {
     if (!allowedKeys.has(k)) continue;
@@ -5076,7 +5158,7 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
       setSetting(db, k, cleanBind);
       networkConfigTouched = true;
     } else if (k === 'server_port') {
-      const cleanPort = sanitizePort(v, serverRuntime.port);
+      const cleanPort = validatedPort || sanitizePort(v, serverRuntime.port);
       setSetting(db, k, String(cleanPort));
       networkConfigTouched = true;
     } else if (k === 'allowed_download_extensions') {
@@ -5088,12 +5170,16 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
     }
   }
 
+  const savedHost = sanitizeHost(getSetting(db, 'server_host', serverRuntime.configuredHost), serverRuntime.configuredHost);
+  const savedBind = sanitizeBindAddress(getSetting(db, 'server_bind_host', APP_CONFIG.server.bindAddress), APP_CONFIG.server.bindAddress);
+  const savedPort = sanitizePort(getSetting(db, 'server_port', String(serverRuntime.port)), serverRuntime.port);
+
   let configSaveResult = null;
   if (networkConfigTouched && !serverRuntime.skipConfigFileSave) {
     configSaveResult = saveServerConfig({
-      host: getSetting(db, 'server_host', serverRuntime.configuredHost),
-      bindAddress: getSetting(db, 'server_bind_host', '10.10.10.10'),
-      port: Number.parseInt(getSetting(db, 'server_port', String(serverRuntime.port)), 10) || serverRuntime.port
+      host: savedHost,
+      bindAddress: savedBind,
+      port: savedPort
     });
   }
 
@@ -5102,13 +5188,23 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
   }
 
   logActivity(db, req.adminUser.username, 'تحديث الإعدادات', networkConfigTouched
-    ? `تم تحديث إعدادات السيرفر (${getSetting(db, 'server_host', '10.10.10.10')}:${getSetting(db, 'server_port', String(serverRuntime.port))})`
+    ? `تم تحديث إعدادات السيرفر (${savedHost}:${savedPort})`
     : 'تم حفظ إعدادات النظام والواجهة');
 
-  res.json({
+  const urls = buildServerAccessUrls(savedHost, savedPort);
+
+  return res.json({
     ok: true,
-    restartRequired: networkConfigTouched,
-    configFileUpdated: Boolean(configSaveResult?.saved)
+    restartRequired: networkConfigTouched && savedPort !== serverRuntime.port,
+    networkConfigTouched,
+    configFileUpdated: Boolean(configSaveResult?.saved),
+    envFileUpdated: Boolean(configSaveResult?.envUpdated),
+    host: savedHost,
+    bindHost: savedBind,
+    port: savedPort,
+    activePort: serverRuntime.port,
+    portCheck: portCheckResult,
+    urls
   });
 });
 
@@ -6936,10 +7032,42 @@ async function startServer(options = {}) {
   return { app, server, port: actualPort, logger, close: closeServer };
 }
 
+function parseCliPortArg(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = String(argv[i] || '').trim();
+    if (arg === '--port' || arg === '-p') {
+      const nextVal = argv[i + 1];
+      const check = validateUserPort(nextVal, { allowPort80: true });
+      if (!check.valid) throw new Error(check.error);
+      return check.port;
+    }
+    if (arg.startsWith('--port=')) {
+      const check = validateUserPort(arg.slice('--port='.length), { allowPort80: true });
+      if (!check.valid) throw new Error(check.error);
+      return check.port;
+    }
+  }
+  return undefined;
+}
+
 if (require.main === module) {
-  startServer().catch((err) => {
+  let cliPort;
+  try {
+    cliPort = parseCliPortArg(process.argv.slice(2));
+  } catch (err) {
+    console.error(`[ERROR] ${err.message}`);
+    process.exit(1);
+  }
+
+  startServer(cliPort !== undefined ? { port: cliPort } : {}).catch((err) => {
     logger.error('فشل تشغيل سيرفر مجلة الكامل', err);
-    console.error('[FATAL] Failed to start Alkamel Magazine server:', err);
+    if (err && err.code === 'EADDRINUSE') {
+      console.error(`[FATAL] المنفذ المحدد مشغول حالياً (${err.port || process.env.PORT || PORT}). اختر منفذاً آخر مثل 8080 أو 8090 أو 9090 أو 3000 عبر setup-and-run.bat أو start-magazine.bat أو المعامل --port 8090.`);
+    } else if (err && err.code === 'EACCES') {
+      console.error('[FATAL] المنفذ المحدد يتطلب صلاحيات المسؤول (Administrator). اختر منفذاً حراً بين 1024 و 65535 مثل 8080 أو 8090.');
+    } else {
+      console.error('[FATAL] Failed to start Alkamel Magazine server:', err);
+    }
     process.exit(1);
   });
 }

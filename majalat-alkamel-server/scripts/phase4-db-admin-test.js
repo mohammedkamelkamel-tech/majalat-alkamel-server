@@ -4,6 +4,7 @@ const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 
@@ -338,7 +339,70 @@ async function runPhase4Tests() {
     });
     assert.strictEqual(lpUpdate.status, 200);
 
-    // 8. Magazine & Server Settings persistence
+    // 8. Magazine & Server Settings + Port Selection & Busy-Port Verification
+    const settingsBefore = await httpRequest({ port: port1, reqPath: '/api/admin/settings', headers: adminAuthHeaders });
+    assert.strictEqual(settingsBefore.status, 200);
+    assert.ok(Array.isArray(settingsBefore.json.runtime?.suggestedPorts), 'Runtime must expose suggestedPorts');
+    assert.ok(settingsBefore.json.runtime.suggestedPorts.includes(8080), 'Suggested ports must include 8080');
+    assert.ok(settingsBefore.json.runtime.activeUrls?.sectionsUrl?.endsWith('/admin/sections'), 'Active URLs must include /admin/sections');
+
+    // Occupy a real ephemeral TCP port to verify busy-port detection (409 PORT_IN_USE)
+    const blockerServer = net.createServer();
+    await new Promise((resolve) => blockerServer.listen(0, '0.0.0.0', resolve));
+    const busyPort = blockerServer.address().port;
+
+    // Also reserve and release a guaranteed-free port (never hardcoding port 80)
+    const freeProbe = net.createServer();
+    await new Promise((resolve) => freeProbe.listen(0, '0.0.0.0', resolve));
+    const freeTestPort = freeProbe.address().port;
+    await new Promise((resolve) => freeProbe.close(resolve));
+
+    try {
+      const busyCheck = await httpRequest({
+        port: port1,
+        method: 'POST',
+        reqPath: '/api/admin/port/check',
+        headers: adminAuthHeaders,
+        body: { port: busyPort, host: '10.10.10.10', bindHost: '0.0.0.0' }
+      });
+      assert.strictEqual(busyCheck.status, 200);
+      assert.strictEqual(busyCheck.json.available, false, 'Occupied port must be reported unavailable');
+
+      const busySave = await httpRequest({
+        port: port1,
+        method: 'PUT',
+        reqPath: '/api/admin/settings',
+        headers: adminAuthHeaders,
+        body: { server_host: '10.10.10.10', server_bind_host: '0.0.0.0', server_port: String(busyPort) }
+      });
+      assert.strictEqual(busySave.status, 409, 'Saving an occupied port must be blocked with 409');
+      assert.strictEqual(busySave.json.error, 'PORT_IN_USE');
+
+      const invalidPortSave = await httpRequest({
+        port: port1,
+        method: 'PUT',
+        reqPath: '/api/admin/settings',
+        headers: adminAuthHeaders,
+        body: { server_port: '22' }
+      });
+      assert.strictEqual(invalidPortSave.status, 400, 'Privileged non-80 port (22) must be rejected with 400');
+
+      const freeCheck = await httpRequest({
+        port: port1,
+        method: 'POST',
+        reqPath: '/api/admin/port/check',
+        headers: adminAuthHeaders,
+        body: { port: freeTestPort, host: '10.10.10.10', bindHost: '0.0.0.0' }
+      });
+      assert.strictEqual(freeCheck.status, 200);
+      assert.strictEqual(freeCheck.json.available, true, 'Free port must be reported available');
+      assert.strictEqual(freeCheck.json.urls.mainUrl, `http://10.10.10.10:${freeTestPort}`);
+      assert.strictEqual(freeCheck.json.urls.adminUrl, `http://10.10.10.10:${freeTestPort}/admin`);
+      assert.strictEqual(freeCheck.json.urls.sectionsUrl, `http://10.10.10.10:${freeTestPort}/admin/sections`);
+    } finally {
+      await new Promise((resolve) => blockerServer.close(resolve));
+    }
+
     const settingsUpdate = await httpRequest({
       port: port1,
       method: 'PUT',
@@ -347,11 +411,14 @@ async function runPhase4Tests() {
       body: {
         site_name: 'مجلة الكامل - اختبار الثبات',
         server_host: '10.10.10.10',
-        server_port: '8080',
+        server_bind_host: '0.0.0.0',
+        server_port: String(freeTestPort),
         default_theme: 'dark'
       }
     });
     assert.strictEqual(settingsUpdate.status, 200);
+    assert.strictEqual(settingsUpdate.json.port, freeTestPort);
+    assert.strictEqual(settingsUpdate.json.urls.sectionsUrl, `http://10.10.10.10:${freeTestPort}/admin/sections`);
 
     // 9. Watch History & Activity Logs
     const secViewRes = await httpRequest({ port: port1, method: 'POST', reqPath: `/api/library/section/${sec1Id}/view` });

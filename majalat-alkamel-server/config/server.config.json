@@ -11,6 +11,8 @@
     "host": "10.10.10.10",
     "bindAddress": "10.10.10.10",
     "port": 8080,
+    "suggestedPorts": [8080, 8090, 9090, 3000],
+    "allowPort80": true,
     "autoFallbackBind": true,
     "maxConnections": 200,
     "keepAliveTimeoutMs": 65000
