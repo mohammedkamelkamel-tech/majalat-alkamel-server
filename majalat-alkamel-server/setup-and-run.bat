@@ -103,24 +103,50 @@ if %errorlevel%==0 (
 echo.
 echo ====================================================================
 echo   الروابط الفعلية للتشغيل على البورت %SELECTED_PORT%:
-echo   المجلة الرئيسية : http://%SERVER_HOST%%PORT_SUFFIX%
+echo   واجهة الاستراحة : http://%SERVER_HOST%%PORT_SUFFIX%
 echo   لوحة الإدارة    : http://%SERVER_HOST%%PORT_SUFFIX%/admin
 echo   إدارة الأقسام   : http://%SERVER_HOST%%PORT_SUFFIX%/admin/sections
 echo   حالة السيرفر    : http://%SERVER_HOST%%PORT_SUFFIX%/status
 echo ====================================================================
 echo.
 
-if exist "%~dp0Alkamel-Magazine.exe" (
-    echo [START] فتح نافذة إدارة مجلة الكامل ^(Alkamel-Magazine.exe^) على البورت %SELECTED_PORT% ...
-    start "" "%~dp0Alkamel-Magazine.exe" --port %SELECTED_PORT%
+set "MANAGER_EXE="
+for %%M in ("%~dp0Alkamel-Magazine.exe" "%~dp0dist\Alkamel-Magazine.exe" "%~dp0server\Alkamel-Magazine.exe" "%~dp0resources\Alkamel-Magazine.exe") do (
+    if not defined MANAGER_EXE if exist "%%~fM" set "MANAGER_EXE=%%~fM"
+)
+
+set "SERVER_EXE="
+for %%S in ("%~dp0Alkamel-Server.exe" "%~dp0server\Alkamel-Server.exe" "%~dp0dist\Alkamel-Server.exe" "%~dp0resources\Alkamel-Server.exe" "%~dp0..\Alkamel-Server.exe") do (
+    if not defined SERVER_EXE if exist "%%~fS" set "SERVER_EXE=%%~fS"
+)
+
+set "SERVER_JS="
+for %%J in ("%~dp0server.js" "%~dp0server\server.js" "%~dp0dist\server.js" "%~dp0resources\server.js" "%~dp0..\server.js") do (
+    if not defined SERVER_JS if exist "%%~fJ" set "SERVER_JS=%%~fJ"
+)
+
+set "NODE_BIN=node"
+for %%N in ("%~dp0runtime\node.exe" "%~dp0server\runtime\node.exe" "%~dp0resources\runtime\node.exe" "%~dp0..\runtime\node.exe") do (
+    if exist "%%~fN" set "NODE_BIN=%%~fN"
+)
+
+if defined MANAGER_EXE (
+    if not defined SERVER_EXE if not defined SERVER_JS (
+        echo [WARN] لم يُعثر على Alkamel-Server.exe أو server.js بجانب المدير؛ يمكنك تحديده من زر التصفح داخل النافذة.
+    )
+    echo [START] فتح مدير استراحة الكامل ^(%MANAGER_EXE%^) على البورت %SELECTED_PORT% ...
+    start "" "%MANAGER_EXE%" --port %SELECTED_PORT%
     timeout /t 2 /nobreak >nul
     endlocal
     exit /b 0
-) else if exist "%~dp0server.js" (
-    echo [START] تشغيل server.js على البورت %SELECTED_PORT% ...
-    node "%~dp0server.js" --port %SELECTED_PORT%
+) else if defined SERVER_EXE (
+    echo [START] تشغيل محرك السيرفر ^(%SERVER_EXE%^) على البورت %SELECTED_PORT% ...
+    "%SERVER_EXE%" --port %SELECTED_PORT%
+) else if defined SERVER_JS (
+    echo [START] تشغيل %SERVER_JS% على البورت %SELECTED_PORT% ...
+    "%NODE_BIN%" "%SERVER_JS%" --port %SELECTED_PORT%
 ) else (
-    echo [ERROR] لم يتم العثور على Alkamel-Magazine.exe أو server.js بجانب هذا الملف.
+    echo [ERROR] لم يتم العثور على Alkamel-Magazine.exe أو Alkamel-Server.exe أو server.js في المجلد الحالي أو server\ أو dist\ أو resources\ أو المجلد الأب.
 )
 
 echo.

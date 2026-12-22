@@ -610,6 +610,13 @@ function buildPortableLauncherFallback(outputPath) {
     throw new Error(guiResult.reason || 'Failed to compile Windows desktop manager GUI.');
   }
 
+  // Keep Alkamel-Magazine.exe paired right next to server.js and runtime\node.exe inside portable-payload too
+  const pairedGuiInPayload = path.join(PORTABLE_PAYLOAD_DIR, path.basename(outputPath));
+  fs.copyFileSync(outputPath, pairedGuiInPayload);
+  if (!fs.existsSync(path.join(PORTABLE_PAYLOAD_DIR, 'server.js')) || !fs.existsSync(bundledNodeExe)) {
+    throw new Error('Portable payload verification failed: missing server.js or runtime\\node.exe beside Alkamel-Magazine.exe.');
+  }
+
   return {
     mode: 'portable-launcher',
     target: `portable-node${process.versions.node.split('.')[0]}-win-x64`,
@@ -701,6 +708,14 @@ async function main() {
         if (guiRes.compiled) {
           desktopGuiIncluded = true;
           finalExeBytes = guiRes.bytes;
+          // Ensure Alkamel-Server.exe sits in the exact same output folder as Alkamel-Magazine.exe
+          const pairedServerDest = path.join(path.dirname(args.output), 'Alkamel-Server.exe');
+          if (path.resolve(pkgTargetOutput) !== path.resolve(pairedServerDest)) {
+            fs.copyFileSync(pkgTargetOutput, pairedServerDest);
+          }
+          if (!fs.existsSync(pairedServerDest) || fs.statSync(pairedServerDest).size < MIN_PKG_EXE_BYTES) {
+            throw new Error(`Paired server engine missing or invalid beside GUI: ${pairedServerDest}`);
+          }
         } else {
           fs.copyFileSync(pkgTargetOutput, args.output);
         }

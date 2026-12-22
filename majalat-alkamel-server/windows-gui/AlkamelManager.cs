@@ -21,6 +21,412 @@ namespace AlkamelMagazineManager
         public override string ToString() { return Label; }
     }
 
+    internal sealed class ResolvedServerEngine
+    {
+        public string EngineFileName { get; set; }
+        public string ServerTargetPath { get; set; }
+        public string WorkingDirectory { get; set; }
+        public bool IsJsScript { get; set; }
+        public bool IsManualOverride { get; set; }
+
+        public string BuildArguments(int port, string[] extraArgs)
+        {
+            List<string> parts = new List<string>();
+            if (IsJsScript)
+            {
+                parts.Add("\"" + ServerTargetPath + "\"");
+            }
+
+            bool hasPortArg = false;
+            if (extraArgs != null)
+            {
+                for (int i = 0; i < extraArgs.Length; i++)
+                {
+                    string a = extraArgs[i] ?? "";
+                    if (a.Equals("--headless", StringComparison.OrdinalIgnoreCase) ||
+                        a.Equals("--background", StringComparison.OrdinalIgnoreCase) ||
+                        a.Equals("--cli", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (a.Equals("--port", StringComparison.OrdinalIgnoreCase) ||
+                        a.Equals("-p", StringComparison.OrdinalIgnoreCase) ||
+                        a.StartsWith("--port=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasPortArg = true;
+                    }
+                    parts.Add(a.Contains(" ") ? "\"" + a + "\"" : a);
+                }
+            }
+
+            if (port > 0 && !hasPortArg)
+            {
+                parts.Add("--port");
+                parts.Add(port.ToString());
+            }
+
+            return string.Join(" ", parts.ToArray());
+        }
+
+        public string GetDisplayLabel(string baseDir)
+        {
+            if (string.IsNullOrEmpty(ServerTargetPath)) return "غير محدد";
+            try
+            {
+                string fullBase = Path.GetFullPath(baseDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+                string fullTarget = Path.GetFullPath(ServerTargetPath);
+                if (fullTarget.StartsWith(fullBase, StringComparison.OrdinalIgnoreCase))
+                {
+                    return fullTarget.Substring(fullBase.Length);
+                }
+                return fullTarget;
+            }
+            catch
+            {
+                return ServerTargetPath;
+            }
+        }
+    }
+
+    internal static class ServerEngineResolver
+    {
+        private const string SavedPathFileName = "alkamel-manager-server.path";
+        // Standalone pkg Node binaries are >= 15 MB; small C# GUI wrappers are < 1 MB
+        private const long MinStandalonePkgExeBytes = 10L * 1024L * 1024L;
+
+        public static string GetCurrentExecutablePath()
+        {
+            try
+            {
+                string exe = Application.ExecutablePath;
+                if (!string.IsNullOrEmpty(exe)) return Path.GetFullPath(exe);
+            }
+            catch { }
+
+            try
+            {
+                using (Process current = Process.GetCurrentProcess())
+                {
+                    if (current.MainModule != null && !string.IsNullOrEmpty(current.MainModule.FileName))
+                    {
+                        return Path.GetFullPath(current.MainModule.FileName);
+                    }
+                }
+            }
+            catch { }
+
+            return "";
+        }
+
+        private static bool IsSameFilePath(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(a).TrimEnd('\\', '/'),
+                    Path.GetFullPath(b).TrimEnd('\\', '/'),
+                    StringComparison.OrdinalIgnoreCase
+                );
+            }
+            catch
+            {
+                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        private static bool IsStandaloneServerExe(string filePath, string selfExePath)
+        {
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return false;
+            if (IsSameFilePath(filePath, selfExePath)) return false;
+
+            string fileName = Path.GetFileName(filePath) ?? "";
+            if (fileName.Equals("Alkamel-Magazine.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                // Only treat another Alkamel-Magazine.exe as a server engine if it is a real standalone pkg binary
+                try
+                {
+                    FileInfo fi = new FileInfo(filePath);
+                    if (fi.Length < MinStandalonePkgExeBytes) return false;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public static string GetSavedManualPathFile(string baseDir)
+        {
+            return Path.Combine(baseDir, SavedPathFileName);
+        }
+
+        public static string LoadSavedManualPath(string baseDir)
+        {
+            try
+            {
+                string pathFile = GetSavedManualPathFile(baseDir);
+                if (!File.Exists(pathFile)) return null;
+                string saved = (File.ReadAllText(pathFile, Encoding.UTF8) ?? "").Trim().Trim('"');
+                if (!string.IsNullOrEmpty(saved) && File.Exists(saved)) return saved;
+            }
+            catch { }
+            return null;
+        }
+
+        public static void SaveManualPath(string baseDir, string serverFilePath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(serverFilePath)) return;
+                string pathFile = GetSavedManualPathFile(baseDir);
+                File.WriteAllText(pathFile, Path.GetFullPath(serverFilePath), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        public static List<string> GetSearchDirectories(string baseDir)
+        {
+            List<string> dirs = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            Action<string> addDir = delegate(string candidate)
+            {
+                if (string.IsNullOrEmpty(candidate)) return;
+                try
+                {
+                    string full = Path.GetFullPath(candidate).TrimEnd('\\', '/');
+                    if (Directory.Exists(full) && seen.Add(full))
+                    {
+                        dirs.Add(full);
+                    }
+                }
+                catch { }
+            };
+
+            // 1. Current executable directory
+            addDir(baseDir);
+
+            // 2. Subdirectories inside current directory: server/, dist/, resources/, portable-payload/
+            addDir(Path.Combine(baseDir, "server"));
+            addDir(Path.Combine(baseDir, "dist"));
+            addDir(Path.Combine(baseDir, "resources"));
+            addDir(Path.Combine(baseDir, "portable-payload"));
+            addDir(Path.Combine(baseDir, "app"));
+
+            // 3. Parent directory and its server/, dist/, resources/ subdirectories
+            try
+            {
+                DirectoryInfo parent = Directory.GetParent(Path.GetFullPath(baseDir).TrimEnd('\\', '/'));
+                if (parent != null && parent.Exists)
+                {
+                    addDir(parent.FullName);
+                    addDir(Path.Combine(parent.FullName, "server"));
+                    addDir(Path.Combine(parent.FullName, "dist"));
+                    addDir(Path.Combine(parent.FullName, "resources"));
+                    addDir(Path.Combine(parent.FullName, "portable-payload"));
+                    addDir(Path.Combine(parent.FullName, "majalat-alkamel-server"));
+                    addDir(Path.Combine(parent.FullName, "majalat-alkamel-release"));
+                }
+            }
+            catch { }
+
+            // 4. Process current working directory (in case launched via shortcut with custom WorkingDirectory)
+            try
+            {
+                string cwd = Environment.CurrentDirectory;
+                addDir(cwd);
+                addDir(Path.Combine(cwd, "server"));
+                addDir(Path.Combine(cwd, "dist"));
+                addDir(Path.Combine(cwd, "resources"));
+            }
+            catch { }
+
+            return dirs;
+        }
+
+        private static string ResolveNodeExecutable(string scriptDir, string baseDir)
+        {
+            List<string> nodeCandidates = new List<string>();
+            if (!string.IsNullOrEmpty(scriptDir))
+            {
+                nodeCandidates.Add(Path.Combine(scriptDir, "runtime", "node.exe"));
+                nodeCandidates.Add(Path.Combine(scriptDir, "node.exe"));
+                try
+                {
+                    DirectoryInfo p = Directory.GetParent(scriptDir);
+                    if (p != null)
+                    {
+                        nodeCandidates.Add(Path.Combine(p.FullName, "runtime", "node.exe"));
+                        nodeCandidates.Add(Path.Combine(p.FullName, "node.exe"));
+                    }
+                }
+                catch { }
+            }
+            if (!string.IsNullOrEmpty(baseDir))
+            {
+                nodeCandidates.Add(Path.Combine(baseDir, "runtime", "node.exe"));
+                nodeCandidates.Add(Path.Combine(baseDir, "resources", "runtime", "node.exe"));
+                nodeCandidates.Add(Path.Combine(baseDir, "server", "runtime", "node.exe"));
+                nodeCandidates.Add(Path.Combine(baseDir, "node.exe"));
+                try
+                {
+                    DirectoryInfo bp = Directory.GetParent(Path.GetFullPath(baseDir).TrimEnd('\\', '/'));
+                    if (bp != null)
+                    {
+                        nodeCandidates.Add(Path.Combine(bp.FullName, "runtime", "node.exe"));
+                    }
+                }
+                catch { }
+            }
+
+            foreach (string candidate in nodeCandidates)
+            {
+                if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
+                {
+                    return Path.GetFullPath(candidate);
+                }
+            }
+
+            // Check standard Windows Node.js installation paths as fallback
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (!string.IsNullOrEmpty(programFiles))
+            {
+                string stdNode = Path.Combine(programFiles, "nodejs", "node.exe");
+                if (File.Exists(stdNode)) return stdNode;
+            }
+
+            return "node.exe";
+        }
+
+        public static ResolvedServerEngine ResolveExplicitFile(string filePath, string baseDir, string selfExePath, out string errorMsg)
+        {
+            errorMsg = null;
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            {
+                errorMsg = "الملف المحدد غير موجود.";
+                return null;
+            }
+
+            string fullPath = Path.GetFullPath(filePath);
+            if (IsSameFilePath(fullPath, selfExePath))
+            {
+                errorMsg = "لا يمكن اختيار ملف مدير الواجهة نفسه كملف سيرفر. اختر Alkamel-Server.exe أو server.js.";
+                return null;
+            }
+
+            string ext = (Path.GetExtension(fullPath) ?? "").ToLowerInvariant();
+            string workDir = Path.GetDirectoryName(fullPath) ?? baseDir;
+
+            if (ext == ".js" || ext == ".cjs" || ext == ".mjs")
+            {
+                return new ResolvedServerEngine
+                {
+                    EngineFileName = ResolveNodeExecutable(workDir, baseDir),
+                    ServerTargetPath = fullPath,
+                    WorkingDirectory = workDir,
+                    IsJsScript = true,
+                    IsManualOverride = true
+                };
+            }
+
+            if (ext == ".exe")
+            {
+                string name = Path.GetFileName(fullPath) ?? "";
+                if (name.Equals("Alkamel-Magazine.exe", StringComparison.OrdinalIgnoreCase) && !IsStandaloneServerExe(fullPath, selfExePath))
+                {
+                    errorMsg = "الملف Alkamel-Magazine.exe المختار هو واجهة المدير وليس محرك السيرفر. اختر Alkamel-Server.exe أو server.js.";
+                    return null;
+                }
+                return new ResolvedServerEngine
+                {
+                    EngineFileName = fullPath,
+                    ServerTargetPath = fullPath,
+                    WorkingDirectory = workDir,
+                    IsJsScript = false,
+                    IsManualOverride = true
+                };
+            }
+
+            errorMsg = "يرجى اختيار ملف صالح: Alkamel-Server.exe أو Alkamel-Magazine.exe (النسخة المدمجة) أو server.js.";
+            return null;
+        }
+
+        public static ResolvedServerEngine Resolve(string baseDir, string manualOverridePath)
+        {
+            string selfExePath = GetCurrentExecutablePath();
+
+            // 1. Check explicit manual override first (in-memory or persisted)
+            string overrideCandidate = !string.IsNullOrEmpty(manualOverridePath)
+                ? manualOverridePath
+                : LoadSavedManualPath(baseDir);
+
+            if (!string.IsNullOrEmpty(overrideCandidate) && File.Exists(overrideCandidate))
+            {
+                string ignoreErr;
+                ResolvedServerEngine manualEngine = ResolveExplicitFile(overrideCandidate, baseDir, selfExePath, out ignoreErr);
+                if (manualEngine != null) return manualEngine;
+            }
+
+            List<string> searchDirs = GetSearchDirectories(baseDir);
+
+            // 2. First pass: look for Alkamel-Server.exe across all candidate directories
+            foreach (string dir in searchDirs)
+            {
+                string serverExe = Path.Combine(dir, "Alkamel-Server.exe");
+                if (IsStandaloneServerExe(serverExe, selfExePath))
+                {
+                    return new ResolvedServerEngine
+                    {
+                        EngineFileName = Path.GetFullPath(serverExe),
+                        ServerTargetPath = Path.GetFullPath(serverExe),
+                        WorkingDirectory = dir,
+                        IsJsScript = false,
+                        IsManualOverride = false
+                    };
+                }
+            }
+
+            // 3. Second pass: look for server.js paired with bundled runtime/node.exe or system node.exe
+            foreach (string dir in searchDirs)
+            {
+                string serverJs = Path.Combine(dir, "server.js");
+                if (File.Exists(serverJs))
+                {
+                    string fullJs = Path.GetFullPath(serverJs);
+                    return new ResolvedServerEngine
+                    {
+                        EngineFileName = ResolveNodeExecutable(dir, baseDir),
+                        ServerTargetPath = fullJs,
+                        WorkingDirectory = dir,
+                        IsJsScript = true,
+                        IsManualOverride = false
+                    };
+                }
+            }
+
+            // 4. Third pass: look for standalone bundled Alkamel-Magazine.exe in another folder (never self!)
+            foreach (string dir in searchDirs)
+            {
+                string standaloneExe = Path.Combine(dir, "Alkamel-Magazine.exe");
+                if (IsStandaloneServerExe(standaloneExe, selfExePath))
+                {
+                    return new ResolvedServerEngine
+                    {
+                        EngineFileName = Path.GetFullPath(standaloneExe),
+                        ServerTargetPath = Path.GetFullPath(standaloneExe),
+                        WorkingDirectory = dir,
+                        IsJsScript = false,
+                        IsManualOverride = false
+                    };
+                }
+            }
+
+            return null;
+        }
+    }
+
     internal sealed class RoundedPanel : Panel
     {
         public int CornerRadius { get; set; }
@@ -154,6 +560,8 @@ namespace AlkamelMagazineManager
     internal sealed class ManagerForm : Form
     {
         private readonly string _baseDir;
+        private string _manualServerPath;
+        private ResolvedServerEngine _resolvedEngine;
         private Process _serverProcess;
         private int _activePort = 8080;
         private string _activeHost = "10.10.10.10";
@@ -162,6 +570,8 @@ namespace AlkamelMagazineManager
         private bool _intentionalStop;
 
         private readonly Label _statusBadge;
+        private readonly Button _btnBrowseServer;
+        private readonly Label _enginePathLabel;
         private readonly ComboBox _portCombo;
         private readonly Button _applyPortBtn;
         private readonly Label _portWarnLabel;
@@ -175,9 +585,14 @@ namespace AlkamelMagazineManager
         public ManagerForm(string baseDir, int? cliPort)
         {
             _baseDir = baseDir;
+            _resolvedEngine = ServerEngineResolver.Resolve(_baseDir, null);
+            if (_resolvedEngine != null && _resolvedEngine.IsManualOverride)
+            {
+                _manualServerPath = _resolvedEngine.ServerTargetPath;
+            }
 
             Text = "استراحة الكامل — مدير السيرفر (Alkamel Manager)";
-            Size = new Size(600, 488);
+            Size = new Size(600, 514);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -219,7 +634,7 @@ namespace AlkamelMagazineManager
             logoCard.Controls.Add(logoTitle);
             Controls.Add(logoCard);
 
-            // 2. Status Row (RTL Right-Aligned: الحالة : [Green/Red Badge])
+            // 2. Status Row (RTL Right-Aligned: الحالة : [Green/Red Badge] + Manual Browse Button on Left)
             Label statusTitle = new Label
             {
                 Text = "الحالة :",
@@ -227,7 +642,7 @@ namespace AlkamelMagazineManager
                 ForeColor = Color.FromArgb(203, 213, 225),
                 AutoSize = false,
                 Size = new Size(68, 30),
-                Location = new Point(ClientSize.Width - 96, 102),
+                Location = new Point(ClientSize.Width - 96, 100),
                 TextAlign = ContentAlignment.MiddleRight
             };
             Controls.Add(statusTitle);
@@ -240,10 +655,39 @@ namespace AlkamelMagazineManager
                 BackColor = Color.FromArgb(217, 119, 6),
                 AutoSize = false,
                 Size = new Size(242, 30),
-                Location = new Point(ClientSize.Width - 344, 102),
+                Location = new Point(ClientSize.Width - 344, 100),
                 TextAlign = ContentAlignment.MiddleCenter
             };
             Controls.Add(_statusBadge);
+
+            _btnBrowseServer = new Button
+            {
+                Text = "تصفح ملف السيرفر...",
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                BackColor = Color.FromArgb(51, 60, 74),
+                FlatStyle = FlatStyle.Flat,
+                Size = new Size(166, 30),
+                Location = new Point(28, 100),
+                Cursor = Cursors.Hand
+            };
+            _btnBrowseServer.FlatAppearance.BorderColor = Color.FromArgb(74, 85, 104);
+            _btnBrowseServer.FlatAppearance.BorderSize = 1;
+            _btnBrowseServer.Click += (s, e) => BrowseAndSelectServerFile(true);
+            Controls.Add(_btnBrowseServer);
+
+            _enginePathLabel = new Label
+            {
+                Text = "",
+                Font = new Font("Consolas", 8.5f, FontStyle.Regular),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                AutoSize = false,
+                Size = new Size(ClientSize.Width - 56, 20),
+                Location = new Point(28, 134),
+                TextAlign = ContentAlignment.MiddleRight
+            };
+            Controls.Add(_enginePathLabel);
+            UpdateEnginePathLabel();
 
             // 3. Listening Port Section (منفذ التنصت)
             Label portLabel = new Label
@@ -253,14 +697,14 @@ namespace AlkamelMagazineManager
                 ForeColor = Color.FromArgb(203, 213, 225),
                 AutoSize = false,
                 Size = new Size(260, 24),
-                Location = new Point(ClientSize.Width - 288, 148),
+                Location = new Point(ClientSize.Width - 288, 166),
                 TextAlign = ContentAlignment.MiddleRight
             };
             Controls.Add(portLabel);
 
             RoundedPanel portBox = new RoundedPanel
             {
-                Location = new Point(118, 176),
+                Location = new Point(118, 194),
                 Size = new Size(ClientSize.Width - 146, 40),
                 CornerRadius = 6,
                 FillColor = Color.FromArgb(16, 19, 25),
@@ -291,7 +735,7 @@ namespace AlkamelMagazineManager
                 BackColor = Color.FromArgb(99, 102, 241),
                 FlatStyle = FlatStyle.Flat,
                 Size = new Size(82, 40),
-                Location = new Point(28, 176),
+                Location = new Point(28, 194),
                 Cursor = Cursors.Hand
             };
             _applyPortBtn.FlatAppearance.BorderSize = 0;
@@ -305,7 +749,7 @@ namespace AlkamelMagazineManager
                 ForeColor = Color.FromArgb(148, 163, 184),
                 AutoSize = false,
                 Size = new Size(ClientSize.Width - 56, 20),
-                Location = new Point(28, 220),
+                Location = new Point(28, 238),
                 TextAlign = ContentAlignment.MiddleRight
             };
             Controls.Add(portHint);
@@ -317,7 +761,7 @@ namespace AlkamelMagazineManager
                 ForeColor = Color.FromArgb(252, 165, 165),
                 AutoSize = false,
                 Size = new Size(ClientSize.Width - 56, 20),
-                Location = new Point(28, 240),
+                Location = new Point(28, 258),
                 TextAlign = ContentAlignment.MiddleRight,
                 Visible = false
             };
@@ -331,14 +775,14 @@ namespace AlkamelMagazineManager
                 ForeColor = Color.FromArgb(203, 213, 225),
                 AutoSize = false,
                 Size = new Size(340, 24),
-                Location = new Point(ClientSize.Width - 368, 270),
+                Location = new Point(ClientSize.Width - 368, 288),
                 TextAlign = ContentAlignment.MiddleRight
             };
             Controls.Add(nicLabel);
 
             RoundedPanel nicBox = new RoundedPanel
             {
-                Location = new Point(28, 298),
+                Location = new Point(28, 316),
                 Size = new Size(ClientSize.Width - 56, 40),
                 CornerRadius = 6,
                 FillColor = Color.FromArgb(16, 19, 25),
@@ -375,13 +819,13 @@ namespace AlkamelMagazineManager
                 ForeColor = Color.FromArgb(148, 163, 184),
                 AutoSize = false,
                 Size = new Size(ClientSize.Width - 56, 20),
-                Location = new Point(28, 342),
+                Location = new Point(28, 360),
                 TextAlign = ContentAlignment.MiddleRight
             };
             Controls.Add(nicHint);
 
             // 5. Three Split-Icon Bottom Buttons (Matching Reference Screenshot Layout)
-            int btnY = 376;
+            int btnY = 396;
             int btnW = 166;
             int btnGap = 15;
             int startX = (ClientSize.Width - (btnW * 3 + btnGap * 2)) / 2;
@@ -437,7 +881,7 @@ namespace AlkamelMagazineManager
                 ForeColor = Color.FromArgb(125, 211, 252),
                 AutoSize = false,
                 Size = new Size(ClientSize.Width - 56, 20),
-                Location = new Point(28, 426),
+                Location = new Point(28, 448),
                 TextAlign = ContentAlignment.MiddleCenter
             };
             Controls.Add(_urlFooterLabel);
@@ -462,40 +906,71 @@ namespace AlkamelMagazineManager
             return port == 80 || (port >= 1024 && port <= 65535);
         }
 
-        private void LoadSavedNetworkConfig()
+        private List<string> GetConfigBaseDirectories()
         {
-            string[] cfgPaths =
+            List<string> dirs = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string> add = delegate(string d)
             {
-                Path.Combine(_baseDir, "server.config.json"),
-                Path.Combine(_baseDir, "config", "server.config.json")
-            };
-
-            foreach (string cfg in cfgPaths)
-            {
-                if (!File.Exists(cfg)) continue;
+                if (string.IsNullOrEmpty(d)) return;
                 try
                 {
-                    string raw = File.ReadAllText(cfg, Encoding.UTF8);
-                    Match mHost = Regex.Match(raw, "\"host\"\\s*:\\s*\"([^\"]+)\"");
-                    if (mHost.Success) _activeHost = mHost.Groups[1].Value.Trim();
-
-                    Match mBind = Regex.Match(raw, "\"bindAddress\"\\s*:\\s*\"([^\"]+)\"");
-                    if (mBind.Success) _activeBind = mBind.Groups[1].Value.Trim();
-
-                    Match mPort = Regex.Match(raw, "\"port\"\\s*:\\s*(\\d{1,5})");
-                    int p;
-                    if (mPort.Success && int.TryParse(mPort.Groups[1].Value, out p) && IsValidUserPort(p))
-                    {
-                        _activePort = p;
-                    }
-                    break;
+                    string full = Path.GetFullPath(d).TrimEnd('\\', '/');
+                    if (Directory.Exists(full) && seen.Add(full)) dirs.Add(full);
                 }
                 catch { }
+            };
+
+            add(_baseDir);
+            if (_resolvedEngine != null && !string.IsNullOrEmpty(_resolvedEngine.WorkingDirectory))
+            {
+                add(_resolvedEngine.WorkingDirectory);
+            }
+            return dirs;
+        }
+
+        private void LoadSavedNetworkConfig()
+        {
+            List<string> cfgDirs = GetConfigBaseDirectories();
+            foreach (string dir in cfgDirs)
+            {
+                string[] cfgPaths =
+                {
+                    Path.Combine(dir, "server.config.json"),
+                    Path.Combine(dir, "config", "server.config.json")
+                };
+
+                bool loadedCfg = false;
+                foreach (string cfg in cfgPaths)
+                {
+                    if (!File.Exists(cfg)) continue;
+                    try
+                    {
+                        string raw = File.ReadAllText(cfg, Encoding.UTF8);
+                        Match mHost = Regex.Match(raw, "\"host\"\\s*:\\s*\"([^\"]+)\"");
+                        if (mHost.Success) _activeHost = mHost.Groups[1].Value.Trim();
+
+                        Match mBind = Regex.Match(raw, "\"bindAddress\"\\s*:\\s*\"([^\"]+)\"");
+                        if (mBind.Success) _activeBind = mBind.Groups[1].Value.Trim();
+
+                        Match mPort = Regex.Match(raw, "\"port\"\\s*:\\s*(\\d{1,5})");
+                        int p;
+                        if (mPort.Success && int.TryParse(mPort.Groups[1].Value, out p) && IsValidUserPort(p))
+                        {
+                            _activePort = p;
+                        }
+                        loadedCfg = true;
+                        break;
+                    }
+                    catch { }
+                }
+                if (loadedCfg) break;
             }
 
-            string envPath = Path.Combine(_baseDir, ".env");
-            if (File.Exists(envPath))
+            foreach (string dir in cfgDirs)
             {
+                string envPath = Path.Combine(dir, ".env");
+                if (!File.Exists(envPath)) continue;
                 try
                 {
                     foreach (string line in File.ReadAllLines(envPath, Encoding.UTF8))
@@ -510,6 +985,7 @@ namespace AlkamelMagazineManager
                             _activePort = ep;
                         }
                     }
+                    break;
                 }
                 catch { }
             }
@@ -517,47 +993,113 @@ namespace AlkamelMagazineManager
 
         private void SaveNetworkConfig(string host, string bindAddress, int port)
         {
-            string[] cfgPaths =
+            List<string> cfgDirs = GetConfigBaseDirectories();
+            foreach (string dir in cfgDirs)
             {
-                Path.Combine(_baseDir, "config", "server.config.json"),
-                Path.Combine(_baseDir, "server.config.json")
-            };
-
-            foreach (string cfg in cfgPaths)
-            {
-                if (!File.Exists(cfg)) continue;
-                try
+                string[] cfgPaths =
                 {
-                    string raw = File.ReadAllText(cfg, Encoding.UTF8);
-                    raw = Regex.Replace(raw, "(\"host\"\\s*:\\s*\")[^\"]*(\")", "${1}" + host + "${2}");
-                    raw = Regex.Replace(raw, "(\"bindAddress\"\\s*:\\s*\")[^\"]*(\")", "${1}" + bindAddress + "${2}");
-                    raw = Regex.Replace(raw, "(\"port\"\\s*:\\s*)\\d{1,5}", "${1}" + port);
-                    File.WriteAllText(cfg, raw, new UTF8Encoding(false));
+                    Path.Combine(dir, "config", "server.config.json"),
+                    Path.Combine(dir, "server.config.json")
+                };
+
+                foreach (string cfg in cfgPaths)
+                {
+                    if (!File.Exists(cfg)) continue;
+                    try
+                    {
+                        string raw = File.ReadAllText(cfg, Encoding.UTF8);
+                        raw = Regex.Replace(raw, "(\"host\"\\s*:\\s*\")[^\"]*(\")", "${1}" + host + "${2}");
+                        raw = Regex.Replace(raw, "(\"bindAddress\"\\s*:\\s*\")[^\"]*(\")", "${1}" + bindAddress + "${2}");
+                        raw = Regex.Replace(raw, "(\"port\"\\s*:\\s*)\\d{1,5}", "${1}" + port);
+                        File.WriteAllText(cfg, raw, new UTF8Encoding(false));
+                    }
+                    catch { }
                 }
-                catch { }
+
+                string envPath = Path.Combine(dir, ".env");
+                if (File.Exists(envPath))
+                {
+                    try
+                    {
+                        string raw = File.ReadAllText(envPath, Encoding.UTF8);
+                        if (Regex.IsMatch(raw, "^\\s*PORT\\s*=", RegexOptions.Multiline))
+                        {
+                            raw = Regex.Replace(raw, "^\\s*PORT\\s*=.*$", "PORT=" + port, RegexOptions.Multiline);
+                        }
+                        else
+                        {
+                            raw = raw.TrimEnd() + Environment.NewLine + "PORT=" + port + Environment.NewLine;
+                        }
+                        if (Regex.IsMatch(raw, "^\\s*SERVER_HOST\\s*=", RegexOptions.Multiline))
+                        {
+                            raw = Regex.Replace(raw, "^\\s*SERVER_HOST\\s*=.*$", "SERVER_HOST=" + host, RegexOptions.Multiline);
+                        }
+                        File.WriteAllText(envPath, raw, new UTF8Encoding(false));
+                    }
+                    catch { }
+                }
             }
+        }
 
-            string envPath = Path.Combine(_baseDir, ".env");
-            if (File.Exists(envPath))
+        private void UpdateEnginePathLabel()
+        {
+            if (_enginePathLabel == null) return;
+            if (_resolvedEngine != null)
             {
-                try
+                _enginePathLabel.Text = "ملف السيرفر: " + _resolvedEngine.GetDisplayLabel(_baseDir);
+                _enginePathLabel.ForeColor = Color.FromArgb(148, 163, 184);
+            }
+            else
+            {
+                _enginePathLabel.Text = "ملف السيرفر: غير موجود تلقائياً — اضغط «تصفح ملف السيرفر...» لتحديده يدوياً";
+                _enginePathLabel.ForeColor = Color.FromArgb(252, 165, 165);
+            }
+        }
+
+        private bool BrowseAndSelectServerFile(bool autoStartAfterPick)
+        {
+            using (OpenFileDialog dlg = new OpenFileDialog())
+            {
+                dlg.Title = "اختر ملف سيرفر استراحة الكامل (Alkamel-Server.exe أو server.js)";
+                dlg.Filter = "ملفات السيرفر (Alkamel-Server.exe;Alkamel-Magazine.exe;server.js)|Alkamel-Server.exe;Alkamel-Magazine.exe;server.js|ملفات تنفيذية (*.exe)|*.exe|ملفات JavaScript (*.js)|*.js|كل الملفات (*.*)|*.*";
+                dlg.CheckFileExists = true;
+                dlg.Multiselect = false;
+                if (!string.IsNullOrEmpty(_baseDir) && Directory.Exists(_baseDir))
                 {
-                    string raw = File.ReadAllText(envPath, Encoding.UTF8);
-                    if (Regex.IsMatch(raw, "^\\s*PORT\\s*=", RegexOptions.Multiline))
-                    {
-                        raw = Regex.Replace(raw, "^\\s*PORT\\s*=.*$", "PORT=" + port, RegexOptions.Multiline);
-                    }
-                    else
-                    {
-                        raw = raw.TrimEnd() + Environment.NewLine + "PORT=" + port + Environment.NewLine;
-                    }
-                    if (Regex.IsMatch(raw, "^\\s*SERVER_HOST\\s*=", RegexOptions.Multiline))
-                    {
-                        raw = Regex.Replace(raw, "^\\s*SERVER_HOST\\s*=.*$", "SERVER_HOST=" + host, RegexOptions.Multiline);
-                    }
-                    File.WriteAllText(envPath, raw, new UTF8Encoding(false));
+                    dlg.InitialDirectory = _baseDir;
                 }
-                catch { }
+
+                if (dlg.ShowDialog(this) != DialogResult.OK)
+                {
+                    return false;
+                }
+
+                string err;
+                string selfExe = ServerEngineResolver.GetCurrentExecutablePath();
+                ResolvedServerEngine picked = ServerEngineResolver.ResolveExplicitFile(dlg.FileName, _baseDir, selfExe, out err);
+                if (picked == null)
+                {
+                    MessageBox.Show(
+                        err ?? "الملف المختار غير صالح لتشغيل السيرفر.",
+                        "ملف غير صالح",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                    return false;
+                }
+
+                _manualServerPath = picked.ServerTargetPath;
+                _resolvedEngine = picked;
+                ServerEngineResolver.SaveManualPath(_baseDir, _manualServerPath);
+                UpdateEnginePathLabel();
+
+                if (autoStartAfterPick)
+                {
+                    if (_isRunning) StopServerProcess();
+                    SaveNetworkConfig(_activeHost, _activeBind, _activePort);
+                    StartServerProcess();
+                }
+                return true;
             }
         }
 
@@ -664,7 +1206,7 @@ namespace AlkamelMagazineManager
             {
                 if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
                 {
-                    reason = "تنبيه تعارض: المنفذ " + port + " مشغول ببرنامج آخر — اختر منفذاً آخر مثل 8080 أو 8090 أو 9090.";
+                    reason = "تنبيه تعارض: المنفذ " + port + " مشغول ببرنامج آخر — اختر منفذاً آخر مثل 8080 أو 8090 أو 9090 أو 3000.";
                 }
                 else if (ex.SocketErrorCode == SocketError.AccessDenied)
                 {
@@ -753,37 +1295,6 @@ namespace AlkamelMagazineManager
             StartServerProcess();
         }
 
-        private bool ResolveServerEngine(out string fileName, out string arguments)
-        {
-            string pkgServerExe = Path.Combine(_baseDir, "Alkamel-Server.exe");
-            if (File.Exists(pkgServerExe))
-            {
-                fileName = pkgServerExe;
-                arguments = "--port " + _activePort;
-                return true;
-            }
-
-            string serverJs = Path.Combine(_baseDir, "server.js");
-            string portableNode = Path.Combine(_baseDir, "runtime", "node.exe");
-            if (File.Exists(portableNode) && File.Exists(serverJs))
-            {
-                fileName = portableNode;
-                arguments = "\"" + serverJs + "\" --port " + _activePort;
-                return true;
-            }
-
-            if (File.Exists(serverJs))
-            {
-                fileName = "node.exe";
-                arguments = "\"" + serverJs + "\" --port " + _activePort;
-                return true;
-            }
-
-            fileName = null;
-            arguments = null;
-            return false;
-        }
-
         private void StartServerProcess()
         {
             if (_isRunning) return;
@@ -797,28 +1308,39 @@ namespace AlkamelMagazineManager
                 return;
             }
 
-            string engineFile;
-            string engineArgs;
-            if (!ResolveServerEngine(out engineFile, out engineArgs))
+            _resolvedEngine = ServerEngineResolver.Resolve(_baseDir, _manualServerPath);
+            UpdateEnginePathLabel();
+
+            if (_resolvedEngine == null)
             {
                 SetUiStopped("ملف السيرفر مفقود");
-                MessageBox.Show(
-                    "لم يتم العثور على Alkamel-Server.exe أو server.js بجانب البرنامج.",
-                    "خطأ في التشغيل",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error
+                DialogResult choice = MessageBox.Show(
+                    "لم يتم العثور على Alkamel-Server.exe أو server.js أو Alkamel-Magazine.exe (النسخة المدمجة).\n" +
+                    "تم البحث تلقائياً في: المجلد الحالي، المجلد الأب، والمجلدات server/ و dist/ و resources/.\n\n" +
+                    "هل تريد اختيار ملف السيرفر يدوياً الآن؟",
+                    "ملف السيرفر مفقود",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning
                 );
+                if (choice == DialogResult.Yes)
+                {
+                    BrowseAndSelectServerFile(true);
+                }
                 return;
             }
 
             try
             {
                 _intentionalStop = false;
+                string workDir = !string.IsNullOrEmpty(_resolvedEngine.WorkingDirectory) && Directory.Exists(_resolvedEngine.WorkingDirectory)
+                    ? _resolvedEngine.WorkingDirectory
+                    : _baseDir;
+
                 ProcessStartInfo psi = new ProcessStartInfo
                 {
-                    FileName = engineFile,
-                    Arguments = engineArgs,
-                    WorkingDirectory = _baseDir,
+                    FileName = _resolvedEngine.EngineFileName,
+                    Arguments = _resolvedEngine.BuildArguments(_activePort, null),
+                    WorkingDirectory = workDir,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
@@ -846,7 +1368,12 @@ namespace AlkamelMagazineManager
             catch (Exception ex)
             {
                 SetUiStopped("تعذر تشغيل السيرفر");
-                MessageBox.Show("فشل تشغيل سيرفر استراحة الكامل:\n" + ex.Message, "خطأ", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(
+                    "فشل تشغيل سيرفر استراحة الكامل (" + _resolvedEngine.GetDisplayLabel(_baseDir) + "):\n" + ex.Message,
+                    "خطأ في التشغيل",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error
+                );
             }
         }
 
@@ -938,49 +1465,23 @@ namespace AlkamelMagazineManager
 
     internal static class Program
     {
-        private static int RunHeadless(string baseDir, string[] args)
+        private static int RunHeadless(string baseDir, string[] args, int? cliPort)
         {
-            string pkgServer = Path.Combine(baseDir, "Alkamel-Server.exe");
-            string portableNode = Path.Combine(baseDir, "runtime", "node.exe");
-            string serverJs = Path.Combine(baseDir, "server.js");
-
-            string fileName;
-            List<string> fwd = new List<string>();
-            if (File.Exists(pkgServer))
-            {
-                fileName = pkgServer;
-            }
-            else if (File.Exists(portableNode) && File.Exists(serverJs))
-            {
-                fileName = portableNode;
-                fwd.Add("\"" + serverJs + "\"");
-            }
-            else if (File.Exists(serverJs))
-            {
-                fileName = "node.exe";
-                fwd.Add("\"" + serverJs + "\"");
-            }
-            else
+            ResolvedServerEngine engine = ServerEngineResolver.Resolve(baseDir, null);
+            if (engine == null)
             {
                 return 1;
             }
 
-            foreach (string a in args)
-            {
-                if (a.Equals("--headless", StringComparison.OrdinalIgnoreCase) ||
-                    a.Equals("--background", StringComparison.OrdinalIgnoreCase) ||
-                    a.Equals("--cli", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-                fwd.Add(a.Contains(" ") ? "\"" + a + "\"" : a);
-            }
+            string workDir = !string.IsNullOrEmpty(engine.WorkingDirectory) && Directory.Exists(engine.WorkingDirectory)
+                ? engine.WorkingDirectory
+                : baseDir;
 
             ProcessStartInfo psi = new ProcessStartInfo
             {
-                FileName = fileName,
-                Arguments = string.Join(" ", fwd.ToArray()),
-                WorkingDirectory = baseDir,
+                FileName = engine.EngineFileName,
+                Arguments = engine.BuildArguments(cliPort.HasValue ? cliPort.Value : 0, args),
+                WorkingDirectory = workDir,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
@@ -1022,7 +1523,7 @@ namespace AlkamelMagazineManager
 
             if (headless)
             {
-                return RunHeadless(baseDir, args);
+                return RunHeadless(baseDir, args, cliPort);
             }
 
             Application.EnableVisualStyles();

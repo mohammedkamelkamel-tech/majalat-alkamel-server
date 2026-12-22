@@ -213,13 +213,32 @@ jobs:
             }
           }
 
+          # Strict pairing check: Alkamel-Magazine.exe MUST sit beside Alkamel-Server.exe (pkg GUI mode)
+          # OR beside server.js + runtime\node.exe (portable mode) OR be a standalone >=15MB pkg binary.
+          $hasServerExe = (Test-Path "$bundleDir\Alkamel-Server.exe") -and ((Get-Item "$bundleDir\Alkamel-Server.exe").Length -ge 15MB)
+          $hasPortableServer = (Test-Path "$bundleDir\server.js") -and (Test-Path "$bundleDir\runtime\node.exe")
+          $isStandaloneSelf = (Get-Item "$bundleDir\Alkamel-Magazine.exe").Length -ge 15MB
+
+          if ($manifest.mode -eq "pkg" -and $manifest.desktopGuiIncluded -eq $true -and -not $hasServerExe) {
+            Write-Error "FATAL: Desktop GUI mode requires Alkamel-Server.exe (>= 15 MB) in the same folder as Alkamel-Magazine.exe!"
+            exit 1
+          }
+          if ($manifest.mode -eq "portable-launcher" -and -not $hasPortableServer) {
+            Write-Error "FATAL: Portable mode requires server.js and runtime\node.exe in the same folder as Alkamel-Magazine.exe!"
+            exit 1
+          }
+          if (-not ($hasServerExe -or $hasPortableServer -or $isStandaloneSelf)) {
+            Write-Error "FATAL: No valid server engine found beside Alkamel-Magazine.exe in $bundleDir!"
+            exit 1
+          }
+
           $nativeAddons = Get-ChildItem -Path $bundleDir -Filter "*.node" -Recurse
           if ($nativeAddons.Count -gt 0) {
             Write-Error "Unexpected .node native addon found in release bundle."
             exit 1
           }
 
-          Write-Host "Release bundle ready (zero external .node files):"
+          Write-Host "Release bundle verified (paired GUI + server engine present, zero external .node files):"
           Get-ChildItem $bundleDir | Format-Table Name, Length -AutoSize
 
       - name: Upload Alkamel Magazine Windows Artifact

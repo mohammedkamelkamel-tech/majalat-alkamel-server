@@ -213,10 +213,24 @@ function buildFinalRelease() {
     copiedPkgCount += 1;
   }
 
-  // Verify sql-wasm.wasm is bundled
+  // Verify sql-wasm.wasm and server.js are bundled
   const wasmPath = path.join(RELEASE_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
   if (!fs.existsSync(wasmPath)) {
     throw new Error('ملف sql-wasm.wasm مفقود من حزمة الإنتاج!');
+  }
+  const bundledServerJs = path.join(RELEASE_DIR, 'server.js');
+  if (!fs.existsSync(bundledServerJs)) {
+    throw new Error('ملف server.js مفقود من حزمة الإنتاج!');
+  }
+
+  // If Windows EXE artifacts were built in dist/, copy both Manager and Server together into RELEASE_DIR
+  const distManagerExe = path.join(SOURCE_DIR, 'dist', 'Alkamel-Magazine.exe');
+  const distServerExe = path.join(SOURCE_DIR, 'dist', 'Alkamel-Server.exe');
+  if (fs.existsSync(distManagerExe)) {
+    fs.copyFileSync(distManagerExe, path.join(RELEASE_DIR, 'Alkamel-Magazine.exe'));
+  }
+  if (fs.existsSync(distServerExe)) {
+    fs.copyFileSync(distServerExe, path.join(RELEASE_DIR, 'Alkamel-Server.exe'));
   }
 
   // 6. Initialize clean release SQLite database + initial verified backup inside RELEASE_DIR

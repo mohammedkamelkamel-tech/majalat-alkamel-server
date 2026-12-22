@@ -2,7 +2,7 @@
   "product": "مجلة الكامل (Majalat Alkamel)",
   "edition": "Windows 10 Offline LAN Final Release",
   "version": "2.0.0",
-  "builtAt": "2026-12-22T00:19:25.581Z",
+  "builtAt": "2026-12-22T00:40:43.148Z",
   "networkDefaults": {
     "host": "10.10.10.10",
     "port": 8080,
@@ -28,18 +28,18 @@
   "database": {
     "file": "magazine.db",
     "sizeBytes": 364544,
-    "sha256": "e75c6c9a636fddd18a22eb9daaae59cbec80d87d53ceab92e6ce2c8186963301",
+    "sha256": "769d29d93760cbd37c027752c7f802db2480de73cc84bb133f0f50b00fe8c172",
     "initialBackups": [
       {
-        "name": "alkamel-initial-release-2026-12-22_00-19-25.db",
+        "name": "alkamel-initial-release-2026-12-22_00-40-43.db",
         "sizeBytes": 364544,
-        "sha256": "e75c6c9a636fddd18a22eb9daaae59cbec80d87d53ceab92e6ce2c8186963301"
+        "sha256": "769d29d93760cbd37c027752c7f802db2480de73cc84bb133f0f50b00fe8c172"
       }
     ]
   },
   "stats": {
     "totalFiles": 732,
-    "totalSizeBytes": 36747464,
-    "totalSizeMB": 35.05
+    "totalSizeBytes": 36771271,
+    "totalSizeMB": 35.07
   }
 }
