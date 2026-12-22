@@ -5266,10 +5266,18 @@
         ${snapshots.length === 0 ? '<div class="empty-state">لا توجد نسخ احتياطية محفوظة بعد — اضغط «إنشاء نسخة احتياطية» أو «تصدير وحفظ نسخة ZIP» أعلاه.</div>' : `
           <div class="table-wrap"><table>
             <thead><tr><th>اسم الملف</th><th>الصيغة</th><th>الحجم</th><th>تاريخ الإنشاء</th><th>إجراءات</th></tr></thead>
-            <tbody>${snapshots.map((s) => `
+            <tbody>${snapshots.map((s) => {
+              const lowerName = String(s.name || '').toLowerCase();
+              const isZip = s.format === 'zip' || lowerName.endsWith('.zip');
+              const isPreRestore = Boolean(s.isPreRestore) || /^(alkamel-)?pre-restore-/i.test(lowerName);
+              const badgeClass = isZip ? 'pill-purple' : (isPreRestore ? 'pill-amber' : 'pill-slate');
+              const badgeLabel = isZip
+                ? 'ZIP'
+                : (isPreRestore ? 'نسخة أمان (DB)' : (s.formatLabel || 'SQLite'));
+              return `
               <tr>
                 <td class="ltr"><strong>${esc(s.name)}</strong></td>
-                <td><span class="pill ${s.format === 'zip' ? 'pill-purple' : 'pill-slate'}">${s.format === 'zip' ? 'ZIP' : 'SQLite'}</span></td>
+                <td><span class="pill ${badgeClass}">${esc(badgeLabel)}</span></td>
                 <td><span class="pill pill-slate">${esc(s.sizeFormatted)}</span></td>
                 <td class="ltr" style="font-size:12px; color:var(--muted);">${esc(s.createdAt)}</td>
                 <td>
@@ -5279,7 +5287,8 @@
                     <button class="btn btn-sm btn-red" onclick="deleteServerBackup('${escJsAttr(s.name)}')">حذف</button>
                   </div>
                 </td>
-              </tr>`).join('')}
+              </tr>`;
+            }).join('')}
             </tbody>
           </table></div>
         `}
@@ -5288,7 +5297,7 @@
       <div class="panel">
         <div class="panel-title"><span>استعادة النسخة الاحتياطية من ملف خارجي (.zip أو .db)</span></div>
         <p style="font-size:13px; color:var(--muted); margin-bottom:12px;">
-          يدعم السيرفر استعادة حزم النسخ الاحتياطي المضغوطة (<code class="ltr">.zip</code> المتضمنة <code class="ltr">db/estra7ah.json</code> وصور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> أو قاعدة SQLite) وكذلك ملفات <code class="ltr">.db</code> المباشرة. يتم فحص الأرشيف أمنياً وحفظ نسخة أمان تلقائية (<code class="ltr">pre-restore-*.db</code>) قبل التنفيذ.
+          يدعم السيرفر استعادة حزم النسخ الاحتياطي المضغوطة (<code class="ltr">.zip</code> المتضمنة <code class="ltr">db/estra7ah.json</code> وصور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> أو قاعدة SQLite) وكذلك ملفات <code class="ltr">.db</code> المباشرة. يتم التحقق من صحة البيانات قبل التنفيذ وحفظ نسخة أمان تلقائية (<code class="ltr">alkamel-pre-restore-*.db</code>) عند الحاجة فقط.
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
           <input id="restoreFileInput" class="input" type="file" accept=".zip,.db,.sqlite,.sqlite3" style="max-width:340px;" />
@@ -5296,6 +5305,14 @@
         </div>
       </div>
     `;
+  }
+
+  function resetClientDataCachesAfterRestore() {
+    state.sectionParentId = null;
+    state.sectionsData = null;
+    state.allSectionsCache = [];
+    state.dashboardData = null;
+    state.permOptionsCache = null;
   }
 
   async function createServerBackup() {
@@ -5313,7 +5330,7 @@
       const res = await api('/api/admin/database/backups/zip', { method: 'POST', body: { label } });
       const snap = res.snapshot || {};
       const st = snap.stats || {};
-      toast(`تم إنشاء حزمة ZIP بنجاح: ${snap.name || ''} (الأقسام: ${st.sectionsCount || 0}، الصور: ${(st.secsImagesCount || 0) + (st.extsImagesCount || 0)})`);
+      toast(`تم إنشاء حزمة ZIP بنجاح: ${snap.name || ''} (الأقسام: ${st.sectionsCount || 0}، العناصر: ${st.itemsCount || 0}، الصور: ${(st.secsImagesCount || 0) + (st.extsImagesCount || 0)})`);
       if (autoDownload && snap.downloadUrl && snap.name) {
         downloadAuthenticatedFile(snap.downloadUrl, snap.name);
       }
@@ -5322,22 +5339,20 @@
   }
 
   function formatRestoreSuccessMessage(res) {
-    if (res && res.format === 'zip') {
-      const parts = [];
-      if (res.sectionsImported) parts.push(`الأقسام: ${res.sectionsImported}`);
-      const totalItems = (res.itemsImported || 0) + (res.extensionsImported || 0);
-      if (totalItems) parts.push(`العناصر: ${totalItems}`);
-      if (res.imagesRestored) parts.push(`الصور: ${res.imagesRestored}`);
-      const summary = parts.length ? ` (${parts.join(' • ')})` : '';
-      return `تمت استعادة حزمة ZIP بنجاح${summary} — نسخة الأمان: ${res.safetyBackupName || ''}`;
-    }
-    return `تمت استعادة قاعدة البيانات بنجاح (نسخة الأمان: ${res?.safetyBackupName || ''})`;
+    const baseMsg = (res && typeof res.message === 'string' && res.message.trim())
+      ? res.message.trim()
+      : `تمت الاستعادة: ${Number(res?.sectionsCount || res?.sectionsImported || 0)} قسم، ${Number(res?.itemsCount || ((res?.itemsImported || 0) + (res?.extensionsImported || 0)))} عنصر، ${Number(res?.imagesRestored || 0)} صورة`;
+    const safety = res?.safetyBackupName
+      ? ` — نسخة الأمان: ${res.safetyBackupName}`
+      : '';
+    return `${baseMsg}${safety}`;
   }
 
   async function restoreServerBackup(name) {
-    if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم حفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
+    if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم التحقق من صحة الملف وحفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
     try {
       const res = await api('/api/admin/database/restore', { method: 'POST', body: { backupName: name } });
+      resetClientDataCachesAfterRestore();
       toast(formatRestoreSuccessMessage(res));
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
@@ -5360,7 +5375,7 @@
     if (!/\.(zip|db|sqlite|sqlite3)$/i.test(lowerName)) {
       return toast('الصيغة غير مدعومة — يرجى اختيار ملف .zip أو .db', 'err');
     }
-    if (!confirm(`استعادة البيانات من الملف «${file.name}»؟ سيتم إنشاء نسخة أمان تلقائية للوضع الحالي أولاً.`)) return;
+    if (!confirm(`استعادة البيانات من الملف «${file.name}»؟ سيتم التحقق من محتوى الملف وحفظ نسخة أمان تلقائية للوضع الحالي أولاً.`)) return;
     try {
       const binaryBody = await file.arrayBuffer();
       const res = await fetch('/api/admin/database/restore', {
@@ -5375,6 +5390,8 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `فشلت الاستعادة (HTTP ${res.status})`);
+      resetClientDataCachesAfterRestore();
+      if (input) input.value = '';
       toast(formatRestoreSuccessMessage(data));
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }

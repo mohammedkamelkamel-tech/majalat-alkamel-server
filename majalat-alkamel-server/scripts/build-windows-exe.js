@@ -1,49 +1,49 @@
 'use strict';
 
 /**
- * Windows x64 Executable Builder for Majalat Al-Kamel (Offline LAN Edition)
+ * Unified Single-EXE Windows x64 Builder for استراحة الكامل (Alkamel-Straha.exe)
+ *
+ * Produces ONE self-contained executable: dist/Alkamel-Straha.exe
+ * which embeds:
+ *   - Native dark RTL Windows Manager GUI (AlkamelManager.cs)
+ *   - Multi-size Windows icon (assets/straha.ico) & logo (assets/straha-logo.png)
+ *   - Offline maintenance page (public/maintenance.html)
+ *   - Complete Node.js server engine + sql-wasm.wasm + public/ + config/ + database/ + lib/
+ *     (either as compressed @yao-pkg/pkg binary `alkamel-engine.exe.gz` OR compressed
+ *     portable Node.js bundle `alkamel-portable-bundle.zip` if remote pkg-fetch is unavailable)
  *
  * Guarantees:
- *  1. NEVER triggers "Building base binary from source" in @yao-pkg/pkg.
- *  2. Dynamically inspects installed @yao-pkg/pkg-fetch patches/releases and
- *     verifies remotely (HTTP 200) that a real prebuilt win-x64 binary exists
- *     for Node 22 / Node 20 / Node 24 BEFORE invoking pkg.
- *  3. Pre-downloads the verified prebuilt binary into a local PKG_CACHE_PATH
- *     and monitors pkg stdout/stderr in real time to abort immediately if pkg
- *     ever attempts a source build.
- *  4. When --allow-portable-fallback is enabled and no prebuilt pkg binary is
- *     available (or pkg fails), builds a 100% self-contained Windows x64
- *     portable bundle (bundled node.exe + offline app + native C# launcher
- *     Alkamel-Magazine.exe compiled with built-in .NET Framework csc.exe —
- *     zero Visual Studio required).
+ *   1. NEVER triggers "Building base binary from source" in @yao-pkg/pkg.
+ *   2. NEVER outputs multiple separate EXEs (no Alkamel-Server.exe, no Alkamel-Magazine.exe).
+ *   3. Works standalone from any empty folder on Windows with zero external files required.
  */
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const zlib = require('zlib');
 const { spawn, execFileSync } = require('child_process');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const WORKSPACE_DIR = path.resolve(ROOT_DIR, '..');
-const DEFAULT_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Straha.exe');
-const STRAHA_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Straha.exe');
-const LEGACY_MANAGER_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Magazine.exe');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
-const SERVER_ENGINE_OUTPUT = path.join(DIST_DIR, 'Alkamel-Server.exe');
+const DEFAULT_OUTPUT = path.join(DIST_DIR, 'Alkamel-Straha.exe');
+const STAGE_DIR = path.join(ROOT_DIR, '.single-exe-stage');
 const GUI_SOURCE_PATH = path.join(ROOT_DIR, 'windows-gui', 'AlkamelManager.cs');
 const MANAGER_ICON_PATH = path.join(ROOT_DIR, 'assets', 'straha.ico');
 const MANAGER_LOGO_PATH = path.join(ROOT_DIR, 'assets', 'straha-logo.png');
+const MAINTENANCE_HTML_PATH = path.join(ROOT_DIR, 'public', 'maintenance.html');
 const CACHE_DIR = path.join(ROOT_DIR, '.pkg-cache');
 const MANIFEST_PATH = path.join(DIST_DIR, 'build-manifest.json');
-const PORTABLE_PAYLOAD_DIR = path.join(DIST_DIR, 'portable-payload');
 const RELEASE_SOURCE_DIR = path.join(WORKSPACE_DIR, 'majalat-alkamel-release');
 
 // Preferred Node LTS majors for win-x64 (explicitly excludes EOL node18)
 const PREFERRED_MAJORS = [22, 20, 24];
-const MIN_PREBUILT_BINARY_BYTES = 15 * 1024 * 1024; // 15 MB sanity floor
+const MIN_PREBUILT_BINARY_BYTES = 15 * 1024 * 1024;
 const MIN_PKG_EXE_BYTES = 15 * 1024 * 1024;
-const MIN_LAUNCHER_EXE_BYTES = 4 * 1024;
+const MIN_SINGLE_EXE_BYTES = 10 * 1024 * 1024;
 
 function parseArgs(argv) {
   const args = {
@@ -98,7 +98,7 @@ function readJsonIfExists(filePath) {
 
 function getGithubHeaders(accept = 'application/vnd.github+json') {
   const headers = {
-    'User-Agent': 'majalat-alkamel-windows-builder/2.0',
+    'User-Agent': 'alkamel-straha-single-exe-builder/3.0',
     Accept: accept
   };
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
@@ -122,7 +122,6 @@ function getInstalledPkgFetchMeta() {
   const minorTag = `v${major}.${minor}`;
   const exactTag = `v${version}`;
 
-  // Try to read exact tag exported by @yao-pkg/pkg-fetch if available
   let exportedTag = minorTag;
   try {
     const placesMod = require(path.join(pkgFetchDir, 'lib-es5', 'places.js'));
@@ -133,7 +132,6 @@ function getInstalledPkgFetchMeta() {
     // Fallback to minorTag
   }
 
-  // Group supported Node versions from patches.json by major
   const versionsByMajor = new Map();
   if (patches && typeof patches === 'object') {
     for (const key of Object.keys(patches)) {
@@ -254,7 +252,6 @@ async function discoverAvailablePrebuiltCandidates(meta, requestedTargets) {
         ? `node${major}-win-x64`
         : `node${candidateNodeVersion.replace(/^v/i, '')}-win-x64`;
 
-      // 1. Check live GitHub Releases API first (prefer matching release tag)
       if (releases.length > 0) {
         const sortedReleases = [...releases].sort((a, b) => {
           const aPref = preferredTags.includes(a.tag_name) ? 0 : 1;
@@ -280,7 +277,6 @@ async function discoverAvailablePrebuiltCandidates(meta, requestedTargets) {
         }
       }
 
-      // 2. Direct URL probe fallback if GitHub Releases API didn't list it or was rate-limited
       if (!found) {
         for (const tag of preferredTags) {
           const directUrl = `https://github.com/yao-pkg/pkg-fetch/releases/download/${tag}/${assetName}`;
@@ -324,7 +320,6 @@ async function downloadPrebuiltBinaryToCache(candidate, meta) {
   const cachedFileName = `fetched-${candidate.nodeVersion}-win-x64`;
   const primaryFilePath = path.join(primaryDir, cachedFileName);
 
-  // Reuse already downloaded verified file if size matches
   if (fs.existsSync(primaryFilePath)) {
     const stat = fs.statSync(primaryFilePath);
     if (stat.size >= MIN_PREBUILT_BINARY_BYTES && (!candidate.size || stat.size === candidate.size)) {
@@ -334,9 +329,7 @@ async function downloadPrebuiltBinaryToCache(candidate, meta) {
   }
 
   const tmpPath = `${primaryFilePath}.part`;
-  if (fs.existsSync(tmpPath)) {
-    fs.unlinkSync(tmpPath);
-  }
+  if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
 
   console.log(`[FETCH] Downloading verified prebuilt binary: ${candidate.downloadUrl}`);
   const res = await fetch(candidate.downloadUrl, {
@@ -360,17 +353,11 @@ async function downloadPrebuiltBinaryToCache(candidate, meta) {
   fs.renameSync(tmpPath, primaryFilePath);
   console.log(`[CACHE] Saved prebuilt binary to ${primaryFilePath} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)`);
 
-  // Also ensure flat PKG_CACHE_PATH compatibility (if PKG_IGNORE_TAG is used)
   const flatPath = path.join(CACHE_DIR, cachedFileName);
   if (!fs.existsSync(flatPath)) {
-    try {
-      fs.copyFileSync(primaryFilePath, flatPath);
-    } catch (_err) {
-      // Non-fatal
-    }
+    try { fs.copyFileSync(primaryFilePath, flatPath); } catch (_err) { /* non-fatal */ }
   }
 
-  // If pkg-fetch expects a secondary tag folder (e.g., v3.6 vs v3.6.10), mirror it
   for (const extraTag of cacheTags.slice(1)) {
     const extraDir = path.join(CACHE_DIR, extraTag);
     const extraFile = path.join(extraDir, cachedFileName);
@@ -378,9 +365,7 @@ async function downloadPrebuiltBinaryToCache(candidate, meta) {
       try {
         fs.mkdirSync(extraDir, { recursive: true });
         fs.copyFileSync(primaryFilePath, extraFile);
-      } catch (_err) {
-        // Non-fatal
-      }
+      } catch (_err) { /* non-fatal */ }
     }
   }
 
@@ -407,25 +392,19 @@ async function runPkgWithAntiSourceBuildGuard(candidate, outputPath) {
   }
 
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  if (fs.existsSync(outputPath)) {
-    fs.unlinkSync(outputPath);
-  }
+  if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
 
   const hostMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
   const pkgArgs = [pkgBin, '.', '--targets', candidate.target, '--output', outputPath];
 
-  // Cross-major bytecode compilation can fail when host Node != target Node
   if (hostMajor !== candidate.major) {
     console.log(`[INFO] Host Node is v${hostMajor}, target is ${candidate.target} -> adding --no-bytecode for clean cross-version packaging.`);
     pkgArgs.push('--no-bytecode', '--public-packages', '*', '--public');
   }
 
-  console.log(`[BUILD] Running @yao-pkg/pkg for target ${candidate.target}...`);
+  console.log(`[BUILD] Running @yao-pkg/pkg for embedded server engine (${candidate.target})...`);
 
-  const env = {
-    ...process.env,
-    PKG_CACHE_PATH: CACHE_DIR
-  };
+  const env = { ...process.env, PKG_CACHE_PATH: CACHE_DIR };
   delete env.PKG_IGNORE_TAG;
 
   return new Promise((resolve, reject) => {
@@ -436,12 +415,10 @@ async function runPkgWithAntiSourceBuildGuard(candidate, outputPath) {
     });
 
     let abortedForSourceBuild = false;
-    let combinedTail = '';
 
     const inspectChunk = (chunk, stream) => {
       const text = chunk.toString('utf8');
       stream.write(text);
-      combinedTail = (combinedTail + text).slice(-4000);
 
       if (
         !abortedForSourceBuild &&
@@ -459,7 +436,6 @@ async function runPkgWithAntiSourceBuildGuard(candidate, outputPath) {
 
     child.stdout.on('data', (chunk) => inspectChunk(chunk, process.stdout));
     child.stderr.on('data', (chunk) => inspectChunk(chunk, process.stderr));
-
     child.on('error', (err) => reject(err));
     child.on('close', (code) => {
       if (abortedForSourceBuild) {
@@ -473,7 +449,7 @@ async function runPkgWithAntiSourceBuildGuard(candidate, outputPath) {
       }
       const stat = fs.statSync(outputPath);
       if (stat.size < MIN_PKG_EXE_BYTES) {
-        return reject(new Error(`Generated executable is unexpectedly small (${stat.size} bytes).`));
+        return reject(new Error(`Generated server engine is unexpectedly small (${stat.size} bytes).`));
       }
       resolve(stat.size);
     });
@@ -506,21 +482,70 @@ function copyDirRecursive(src, dest) {
   }
 }
 
-function compileDesktopManagerExe(outputPath) {
+async function gzipFileWithSha256(srcFilePath, destGzPath) {
+  const hash = crypto.createHash('sha256');
+  const readStream = fs.createReadStream(srcFilePath);
+  readStream.on('data', (chunk) => hash.update(chunk));
+  await pipeline(
+    readStream,
+    zlib.createGzip({ level: 6 }),
+    fs.createWriteStream(destGzPath)
+  );
+  const sha256 = hash.digest('hex');
+  const gzStat = fs.statSync(destGzPath);
+  return { sha256, gzBytes: gzStat.size };
+}
+
+async function computeFileSha256(filePath) {
+  const hash = crypto.createHash('sha256');
+  await new Promise((resolve, reject) => {
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (c) => hash.update(c));
+    rs.on('error', reject);
+    rs.on('end', resolve);
+  });
+  return hash.digest('hex');
+}
+
+function cleanupLegacyDistOutputs(keepFilePath) {
+  const resolvedKeep = path.resolve(keepFilePath);
+  const legacyNames = [
+    'Alkamel-Server.exe',
+    'Alkamel-Magazine.exe',
+    'Majalat-Alkamel-Server-Build10.exe',
+    'portable-payload'
+  ];
+  for (const name of legacyNames) {
+    const full = path.join(DIST_DIR, name);
+    if (path.resolve(full) === resolvedKeep) continue;
+    if (fs.existsSync(full)) {
+      fs.rmSync(full, { recursive: true, force: true });
+    }
+  }
+}
+
+function compileSingleExeWithEmbeddedPayload({
+  outputPath,
+  payloadFilePath,
+  payloadResourceName,
+  sha256FilePath
+}) {
   const cscExe = findWindowsCscExe();
   if (!cscExe) {
-    return { compiled: false, reason: 'Built-in .NET Framework csc.exe not found on this OS.' };
+    throw new Error('Built-in .NET Framework csc.exe not found on this OS (Windows x64 required to build Alkamel-Straha.exe).');
   }
   if (!fs.existsSync(GUI_SOURCE_PATH)) {
-    return { compiled: false, reason: `Desktop GUI source not found at ${GUI_SOURCE_PATH}` };
+    throw new Error(`Desktop GUI source not found at ${GUI_SOURCE_PATH}`);
+  }
+  if (!fs.existsSync(payloadFilePath)) {
+    throw new Error(`Embedded server payload missing at ${payloadFilePath}`);
   }
 
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  if (fs.existsSync(outputPath)) {
-    fs.unlinkSync(outputPath);
-  }
+  if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
 
-  console.log(`[GUI]   Compiling native dark-mode Windows Manager GUI -> ${outputPath}`);
+  console.log(`[SINGLE-EXE] Embedding server payload + GUI + icon + logo + maintenance.html -> ${outputPath}`);
+
   const cscArgs = [
     '/nologo',
     '/target:winexe',
@@ -530,72 +555,72 @@ function compileDesktopManagerExe(outputPath) {
     '/utf8output',
     '/r:System.dll',
     '/r:System.Drawing.dll',
-    '/r:System.Windows.Forms.dll'
+    '/r:System.Windows.Forms.dll',
+    '/r:System.IO.Compression.dll',
+    '/r:System.IO.Compression.FileSystem.dll'
   ];
 
   if (fs.existsSync(MANAGER_ICON_PATH)) {
     cscArgs.push(`/win32icon:${MANAGER_ICON_PATH}`);
     cscArgs.push(`/resource:${MANAGER_ICON_PATH},straha.ico`);
-    console.log(`[GUI]   Embedding Windows icon: ${path.relative(ROOT_DIR, MANAGER_ICON_PATH)}`);
+    console.log(`[SINGLE-EXE] Embedded icon: ${path.relative(ROOT_DIR, MANAGER_ICON_PATH)}`);
   }
   if (fs.existsSync(MANAGER_LOGO_PATH)) {
     cscArgs.push(`/resource:${MANAGER_LOGO_PATH},straha-logo.png`);
-    console.log(`[GUI]   Embedding Manager logo: ${path.relative(ROOT_DIR, MANAGER_LOGO_PATH)}`);
+    console.log(`[SINGLE-EXE] Embedded logo: ${path.relative(ROOT_DIR, MANAGER_LOGO_PATH)}`);
+  }
+  if (fs.existsSync(MAINTENANCE_HTML_PATH)) {
+    cscArgs.push(`/resource:${MAINTENANCE_HTML_PATH},maintenance.html`);
+    console.log(`[SINGLE-EXE] Embedded maintenance page: ${path.relative(ROOT_DIR, MAINTENANCE_HTML_PATH)}`);
   }
 
+  cscArgs.push(`/resource:${payloadFilePath},${payloadResourceName}`);
+  cscArgs.push(`/resource:${sha256FilePath},alkamel-engine.sha256`);
   cscArgs.push(`/out:${outputPath}`);
   cscArgs.push(GUI_SOURCE_PATH);
 
-  execFileSync(cscExe, cscArgs, { cwd: DIST_DIR, stdio: 'inherit' });
+  execFileSync(cscExe, cscArgs, { cwd: ROOT_DIR, stdio: 'inherit' });
 
   if (!fs.existsSync(outputPath)) {
-    throw new Error(`csc.exe did not produce desktop manager at ${outputPath}`);
+    throw new Error(`csc.exe did not produce Single-EXE at ${outputPath}`);
   }
 
   const exeStat = fs.statSync(outputPath);
-  if (exeStat.size < MIN_LAUNCHER_EXE_BYTES) {
-    throw new Error(`Compiled desktop manager EXE is unexpectedly small (${exeStat.size} bytes).`);
+  if (exeStat.size < MIN_SINGLE_EXE_BYTES) {
+    throw new Error(`Generated Alkamel-Straha.exe is unexpectedly small (${exeStat.size} bytes) — embedded server payload may be missing.`);
   }
 
-  // Ensure both unified Alkamel-Straha.exe and compatibility Alkamel-Magazine.exe exist with the exact same embedded icon & logo
-  const outDir = path.dirname(outputPath);
-  const brandedStrahaPath = path.join(outDir, 'Alkamel-Straha.exe');
-  const legacyMagPath = path.join(outDir, 'Alkamel-Magazine.exe');
-  if (path.resolve(outputPath) !== path.resolve(brandedStrahaPath)) {
-    fs.copyFileSync(outputPath, brandedStrahaPath);
-  }
-  if (path.resolve(outputPath) !== path.resolve(legacyMagPath)) {
-    fs.copyFileSync(outputPath, legacyMagPath);
-  }
-
-  console.log(`[GUI]   Compiled Alkamel-Straha.exe (+ Alkamel-Magazine.exe alias) desktop manager (${(exeStat.size / 1024).toFixed(1)} KB)`);
-  return { compiled: true, bytes: exeStat.size, iconEmbedded: fs.existsSync(MANAGER_ICON_PATH), logoEmbedded: fs.existsSync(MANAGER_LOGO_PATH) };
+  cleanupLegacyDistOutputs(outputPath);
+  console.log(`[SINGLE-EXE] Built unified Alkamel-Straha.exe (${(exeStat.size / (1024 * 1024)).toFixed(2)} MB)`);
+  return {
+    bytes: exeStat.size,
+    iconEmbedded: fs.existsSync(MANAGER_ICON_PATH),
+    logoEmbedded: fs.existsSync(MANAGER_LOGO_PATH),
+    maintenanceEmbedded: fs.existsSync(MAINTENANCE_HTML_PATH)
+  };
 }
 
-function buildPortableLauncherFallback(outputPath) {
-  console.log('\n[FALLBACK] Building Portable Windows x64 package (bundled node.exe + dark desktop GUI Alkamel-Magazine.exe, ZERO source build)...');
+async function buildPortableSingleExeFallback(outputPath) {
+  console.log('\n[FALLBACK] Building Single-EXE Alkamel-Straha.exe with embedded portable Node.js bundle (ZERO source build)...');
 
   if (process.platform !== 'win32') {
-    throw new Error('Portable Windows .exe launcher fallback can only be compiled on Windows.');
+    throw new Error('Windows Single-EXE build can only be compiled on Windows.');
   }
 
-  // Ensure offline release payload exists (contains ONLY production node_modules + sql-wasm.wasm)
   const releaseServerJs = path.join(RELEASE_SOURCE_DIR, 'server.js');
   const releaseWasm = path.join(RELEASE_SOURCE_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
   if (!fs.existsSync(releaseServerJs) || !fs.existsSync(releaseWasm)) {
-    console.log('[FALLBACK] Running release:build to prepare clean production payload...');
+    console.log('[FALLBACK] Running release:build to prepare clean offline production payload...');
     execFileSync(process.execPath, [path.join(ROOT_DIR, 'scripts', 'build-final-release.js')], {
       cwd: ROOT_DIR,
       stdio: 'inherit'
     });
   }
 
-  if (fs.existsSync(PORTABLE_PAYLOAD_DIR)) {
-    fs.rmSync(PORTABLE_PAYLOAD_DIR, { recursive: true, force: true });
-  }
-  fs.mkdirSync(PORTABLE_PAYLOAD_DIR, { recursive: true });
+  const portableRoot = path.join(STAGE_DIR, 'portable-root');
+  if (fs.existsSync(portableRoot)) fs.rmSync(portableRoot, { recursive: true, force: true });
+  fs.mkdirSync(portableRoot, { recursive: true });
 
-  // Copy core app runtime directories & files from the clean offline release
   const payloadItems = [
     'server.js',
     'maintenance.html',
@@ -611,45 +636,52 @@ function buildPortableLauncherFallback(outputPath) {
 
   for (const item of payloadItems) {
     const src = path.join(RELEASE_SOURCE_DIR, item);
-    const dst = path.join(PORTABLE_PAYLOAD_DIR, item);
+    const dst = path.join(portableRoot, item);
     if (!fs.existsSync(src)) {
-      throw new Error(`Missing required portable release item: ${src}`);
+      throw new Error(`Missing required offline release item: ${src}`);
     }
     const stat = fs.statSync(src);
-    if (stat.isDirectory()) {
-      copyDirRecursive(src, dst);
-    } else {
-      fs.copyFileSync(src, dst);
-    }
+    if (stat.isDirectory()) copyDirRecursive(src, dst);
+    else fs.copyFileSync(src, dst);
   }
 
-  // Bundle the runner's official Windows x64 node.exe
-  const runtimeDir = path.join(PORTABLE_PAYLOAD_DIR, 'runtime');
+  const runtimeDir = path.join(portableRoot, 'runtime');
   fs.mkdirSync(runtimeDir, { recursive: true });
   const bundledNodeExe = path.join(runtimeDir, 'node.exe');
   fs.copyFileSync(process.execPath, bundledNodeExe);
-  const nodeStat = fs.statSync(bundledNodeExe);
-  console.log(`[FALLBACK] Bundled portable runtime\\node.exe (${(nodeStat.size / (1024 * 1024)).toFixed(1)} MB)`);
 
-  const guiResult = compileDesktopManagerExe(outputPath);
-  if (!guiResult.compiled) {
-    throw new Error(guiResult.reason || 'Failed to compile Windows desktop manager GUI.');
-  }
+  const bundleZipPath = path.join(STAGE_DIR, 'alkamel-portable-bundle.zip');
+  if (fs.existsSync(bundleZipPath)) fs.unlinkSync(bundleZipPath);
 
-  // Keep Alkamel-Straha.exe & Alkamel-Magazine.exe paired right next to server.js and runtime\node.exe inside portable-payload too
-  fs.copyFileSync(outputPath, path.join(PORTABLE_PAYLOAD_DIR, 'Alkamel-Straha.exe'));
-  fs.copyFileSync(outputPath, path.join(PORTABLE_PAYLOAD_DIR, 'Alkamel-Magazine.exe'));
-  if (!fs.existsSync(path.join(PORTABLE_PAYLOAD_DIR, 'server.js')) || !fs.existsSync(bundledNodeExe)) {
-    throw new Error('Portable payload verification failed: missing server.js or runtime\\node.exe beside Alkamel-Straha.exe.');
-  }
+  console.log('[FALLBACK] Compressing portable Node.js + server bundle into embedded ZIP resource...');
+  const psScript = [
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    `[System.IO.Compression.ZipFile]::CreateFromDirectory('${portableRoot.replace(/'/g, "''")}', '${bundleZipPath.replace(/'/g, "''")}', [System.IO.Compression.CompressionLevel]::Optimal, $false)`
+  ].join('; ');
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { stdio: 'inherit' });
+
+  const sha256 = await computeFileSha256(bundleZipPath);
+  const shaPath = path.join(STAGE_DIR, 'alkamel-engine.sha256');
+  fs.writeFileSync(shaPath, sha256, 'utf8');
+
+  const compiled = compileSingleExeWithEmbeddedPayload({
+    outputPath,
+    payloadFilePath: bundleZipPath,
+    payloadResourceName: 'alkamel-portable-bundle.zip',
+    sha256FilePath: shaPath
+  });
 
   return {
-    mode: 'portable-launcher',
+    mode: 'portable-single-exe',
+    singleFileExe: true,
     target: `portable-node${process.versions.node.split('.')[0]}-win-x64`,
     nodeVersion: process.version,
-    executableBytes: guiResult.bytes,
-    portableRuntimeBytes: nodeStat.size,
-    desktopGuiIncluded: true
+    executableBytes: compiled.bytes,
+    embeddedSha256: sha256,
+    desktopGuiIncluded: true,
+    iconEmbedded: compiled.iconEmbedded,
+    logoEmbedded: compiled.logoEmbedded,
+    maintenanceEmbedded: compiled.maintenanceEmbedded
   };
 }
 
@@ -674,135 +706,164 @@ async function main() {
   const meta = getInstalledPkgFetchMeta();
 
   console.log('============================================================');
-  console.log('  Alkamel Straha (استراحة الكامل) - Windows x64 EXE Builder');
+  console.log('  استراحة الكامل — Single-EXE Windows x64 Builder');
+  console.log('  Output: dist/Alkamel-Straha.exe (All-In-One Single File)');
   console.log('  Policy: NEVER build Node.js base binary from source');
   console.log('============================================================');
 
-  if (args.forcePortable) {
-    const portable = buildPortableLauncherFallback(args.output);
-    writeBuildManifest({
-      ...portable,
-      executable: path.relative(ROOT_DIR, args.output).replace(/\\/g, '/'),
-      portablePayloadDir: path.relative(ROOT_DIR, PORTABLE_PAYLOAD_DIR).replace(/\\/g, '/'),
-      builtFromSource: false,
-      portableRuntimeIncluded: true,
-      timestamp: new Date().toISOString()
-    });
-    return;
-  }
+  fs.mkdirSync(STAGE_DIR, { recursive: true });
 
-  const candidates = await discoverAvailablePrebuiltCandidates(meta, args.targets);
-
-  if (args.verifyOnly) {
-    if (candidates.length > 0) {
-      console.log(`\n[VERIFY OK] ${candidates.length} prebuilt win-x64 target(s) confirmed available: ${candidates.map((c) => `${c.target} (${c.nodeVersion})`).join(', ')}`);
-      appendStepSummary([
-        '### Windows EXE Prebuilt Binary Verification',
-        `- Verified prebuilt \`@yao-pkg/pkg-fetch\` targets: **${candidates.map((c) => `${c.target} (${c.nodeVersion})`).join(', ')}**`,
-        '- Source compilation: **Disabled / Blocked**'
-      ]);
+  try {
+    if (args.forcePortable) {
+      const portable = await buildPortableSingleExeFallback(args.output);
+      writeBuildManifest({
+        ...portable,
+        executable: path.relative(ROOT_DIR, args.output).replace(/\\/g, '/'),
+        builtFromSource: false,
+        timestamp: new Date().toISOString()
+      });
       return;
+    }
+
+    const candidates = await discoverAvailablePrebuiltCandidates(meta, args.targets);
+
+    if (args.verifyOnly) {
+      if (candidates.length > 0) {
+        console.log(`\n[VERIFY OK] ${candidates.length} prebuilt win-x64 target(s) confirmed available: ${candidates.map((c) => `${c.target} (${c.nodeVersion})`).join(', ')}`);
+        appendStepSummary([
+          '### Single-EXE Prebuilt Binary Verification (استراحة الكامل)',
+          `- Verified prebuilt \`@yao-pkg/pkg-fetch\` targets: **${candidates.map((c) => `${c.target} (${c.nodeVersion})`).join(', ')}**`,
+          '- Packaging mode: **All-in-One Single File (`Alkamel-Straha.exe`)**',
+          '- Source compilation: **Disabled / Blocked**'
+        ]);
+        return;
+      }
+
+      if (args.allowPortableFallback) {
+        console.warn('\n[VERIFY WARN] No remote prebuilt pkg-fetch win-x64 binary available; will embed portable Node.js inside Single-EXE Alkamel-Straha.exe.');
+        appendStepSummary([
+          '### Single-EXE Prebuilt Binary Verification (استراحة الكامل)',
+          '- Remote prebuilt `@yao-pkg/pkg-fetch` win-x64 binaries: **Unavailable**',
+          '- Fallback mode armed: **All-in-One Single File (`Alkamel-Straha.exe` with embedded Node.js runtime)**'
+        ]);
+        return;
+      }
+
+      console.error('\n[VERIFY FAIL] No prebuilt win-x64 binary found in remote @yao-pkg/pkg-fetch releases (and source builds are disabled).');
+      process.exit(1);
+    }
+
+    let lastError = null;
+    for (const candidate of candidates) {
+      try {
+        await downloadPrebuiltBinaryToCache(candidate, meta);
+        const rawEnginePath = path.join(STAGE_DIR, 'alkamel-engine.exe');
+        const engineSize = await runPkgWithAntiSourceBuildGuard(candidate, rawEnginePath);
+
+        if (process.platform !== 'win32' || !findWindowsCscExe()) {
+          // Non-Windows host build: output headless pkg engine directly
+          fs.mkdirSync(path.dirname(args.output), { recursive: true });
+          fs.copyFileSync(rawEnginePath, args.output);
+          cleanupLegacyDistOutputs(args.output);
+          const manifest = {
+            mode: 'pkg-headless',
+            singleFileExe: true,
+            target: candidate.target,
+            nodeVersion: candidate.nodeVersion,
+            releaseTag: candidate.releaseTag,
+            executable: path.relative(ROOT_DIR, args.output).replace(/\\/g, '/'),
+            executableBytes: engineSize,
+            desktopGuiIncluded: false,
+            builtFromSource: false,
+            timestamp: new Date().toISOString()
+          };
+          writeBuildManifest(manifest);
+          return;
+        }
+
+        const gzEnginePath = path.join(STAGE_DIR, 'alkamel-engine.exe.gz');
+        const shaPath = path.join(STAGE_DIR, 'alkamel-engine.sha256');
+        console.log('[SINGLE-EXE] Compressing embedded server engine (GZip level 6 + SHA-256)...');
+        const { sha256, gzBytes } = await gzipFileWithSha256(rawEnginePath, gzEnginePath);
+        fs.writeFileSync(shaPath, sha256, 'utf8');
+        console.log(`[SINGLE-EXE] Compressed engine: ${(engineSize / (1024 * 1024)).toFixed(1)} MB -> ${(gzBytes / (1024 * 1024)).toFixed(1)} MB (SHA256: ${sha256.slice(0, 16)}...)`);
+
+        const compiled = compileSingleExeWithEmbeddedPayload({
+          outputPath: args.output,
+          payloadFilePath: gzEnginePath,
+          payloadResourceName: 'alkamel-engine.exe.gz',
+          sha256FilePath: shaPath
+        });
+
+        const manifest = {
+          mode: 'pkg-single-exe',
+          singleFileExe: true,
+          target: candidate.target,
+          nodeVersion: candidate.nodeVersion,
+          releaseTag: candidate.releaseTag,
+          executable: path.relative(ROOT_DIR, args.output).replace(/\\/g, '/'),
+          executableBytes: compiled.bytes,
+          rawEngineBytes: engineSize,
+          compressedEngineBytes: gzBytes,
+          embeddedSha256: sha256,
+          desktopGuiIncluded: true,
+          iconEmbedded: compiled.iconEmbedded,
+          logoEmbedded: compiled.logoEmbedded,
+          maintenanceEmbedded: compiled.maintenanceEmbedded,
+          builtFromSource: false,
+          timestamp: new Date().toISOString()
+        };
+        writeBuildManifest(manifest);
+
+        console.log(`\n[SUCCESS] Single-File Alkamel-Straha.exe built (${(compiled.bytes / (1024 * 1024)).toFixed(2)} MB) — 100% self-contained!`);
+        appendStepSummary([
+          '### Single-EXE Build Result (استراحة الكامل)',
+          '- Output File: **`Alkamel-Straha.exe`** (ملف واحد فقط مدمج بالكامل)',
+          `- Mode: **Embedded \`@yao-pkg/pkg\` Engine + Native Dark Windows Manager GUI**`,
+          `- Verified Prebuilt Target: **\`${candidate.target}\` (${candidate.nodeVersion}, release \`${candidate.releaseTag}\`)**`,
+          `- Final Single-EXE Size: **${(compiled.bytes / (1024 * 1024)).toFixed(2)} MB**`,
+          '- Built from source: **No**'
+        ]);
+        return;
+      } catch (err) {
+        lastError = err;
+        console.warn(`[WARN] Prebuilt pkg single-EXE build failed for ${candidate.target}: ${err.message}`);
+      }
     }
 
     if (args.allowPortableFallback) {
-      console.warn('\n[VERIFY WARN] No remote prebuilt pkg-fetch win-x64 binary available; build step will use Portable Node.js + native launcher fallback (zero source build).');
-      appendStepSummary([
-        '### Windows EXE Prebuilt Binary Verification',
-        '- Remote prebuilt `@yao-pkg/pkg-fetch` win-x64 binaries: **Unavailable**',
-        '- Fallback mode armed: **Portable Node.js + native Windows x64 launcher EXE (zero source build)**'
-      ]);
-      return;
-    }
-
-    console.error('\n[VERIFY FAIL] No prebuilt win-x64 binary found in remote @yao-pkg/pkg-fetch releases (and source builds are disabled).');
-    process.exit(1);
-  }
-
-  // Try each verified prebuilt candidate with @yao-pkg/pkg (never compiling from source)
-  let lastError = null;
-  for (const candidate of candidates) {
-    try {
-      await downloadPrebuiltBinaryToCache(candidate, meta);
-      const guiAvailable = process.platform === 'win32' && Boolean(findWindowsCscExe()) && fs.existsSync(GUI_SOURCE_PATH);
-      const pkgTargetOutput = guiAvailable ? SERVER_ENGINE_OUTPUT : args.output;
-      const engineSize = await runPkgWithAntiSourceBuildGuard(candidate, pkgTargetOutput);
-
-      let desktopGuiIncluded = false;
-      let finalExeBytes = engineSize;
-      if (guiAvailable) {
-        const guiRes = compileDesktopManagerExe(args.output);
-        if (guiRes.compiled) {
-          desktopGuiIncluded = true;
-          finalExeBytes = guiRes.bytes;
-          // Ensure Alkamel-Server.exe sits in the exact same output folder as Alkamel-Magazine.exe
-          const pairedServerDest = path.join(path.dirname(args.output), 'Alkamel-Server.exe');
-          if (path.resolve(pkgTargetOutput) !== path.resolve(pairedServerDest)) {
-            fs.copyFileSync(pkgTargetOutput, pairedServerDest);
-          }
-          if (!fs.existsSync(pairedServerDest) || fs.statSync(pairedServerDest).size < MIN_PKG_EXE_BYTES) {
-            throw new Error(`Paired server engine missing or invalid beside GUI: ${pairedServerDest}`);
-          }
-        } else {
-          fs.copyFileSync(pkgTargetOutput, args.output);
-        }
-      }
-
+      const portable = await buildPortableSingleExeFallback(args.output);
       const manifest = {
-        mode: 'pkg',
-        target: candidate.target,
-        nodeVersion: candidate.nodeVersion,
-        releaseTag: candidate.releaseTag,
+        ...portable,
         executable: path.relative(ROOT_DIR, args.output).replace(/\\/g, '/'),
-        executableBytes: finalExeBytes,
-        serverEngine: desktopGuiIncluded ? path.relative(ROOT_DIR, SERVER_ENGINE_OUTPUT).replace(/\\/g, '/') : null,
-        serverEngineBytes: engineSize,
-        desktopGuiIncluded,
         builtFromSource: false,
-        portableRuntimeIncluded: false,
+        fallbackReason: lastError ? lastError.message : 'No remote prebuilt pkg-fetch win-x64 binary available',
         timestamp: new Date().toISOString()
       };
       writeBuildManifest(manifest);
-      console.log(`\n[SUCCESS] Unified Alkamel-Straha.exe built with verified prebuilt ${candidate.target} (GUI: ${desktopGuiIncluded ? 'Yes' : 'No'}, Engine: ${(engineSize / (1024 * 1024)).toFixed(1)} MB)`);
+      console.log(`\n[SUCCESS] Single-File Alkamel-Straha.exe (portable-embedded) built (${(portable.executableBytes / (1024 * 1024)).toFixed(2)} MB)!`);
       appendStepSummary([
-        '### Windows EXE Build Result (استراحة الكامل)',
-        `- Mode: **Standalone \`@yao-pkg/pkg\` Engine + Native Dark Windows Manager GUI (\`Alkamel-Straha.exe\`)**`,
-        `- Verified Prebuilt Target: **\`${candidate.target}\` (${candidate.nodeVersion}, release \`${candidate.releaseTag}\`)**`,
-        `- Engine Size: **${(engineSize / (1024 * 1024)).toFixed(1)} MB** | Desktop Manager GUI: **${desktopGuiIncluded ? 'Included' : 'Headless'}**`,
+        '### Single-EXE Build Result (استراحة الكامل)',
+        '- Output File: **`Alkamel-Straha.exe`** (ملف واحد فقط مدمج بالكامل)',
+        '- Mode: **Embedded Portable Node.js + Native Dark Windows Manager GUI**',
+        `- Final Single-EXE Size: **${(portable.executableBytes / (1024 * 1024)).toFixed(2)} MB**`,
+        `- Fallback reason: ${manifest.fallbackReason}`,
         '- Built from source: **No**'
       ]);
       return;
-    } catch (err) {
-      lastError = err;
-      console.warn(`[WARN] Prebuilt pkg build failed for ${candidate.target}: ${err.message}`);
+    }
+
+    console.error(`\n[ERROR] Failed to build Single-EXE Alkamel-Straha.exe: ${lastError ? lastError.message : 'No prebuilt win-x64 binaries found.'}`);
+    process.exit(1);
+  } finally {
+    try {
+      if (fs.existsSync(STAGE_DIR)) {
+        fs.rmSync(STAGE_DIR, { recursive: true, force: true });
+      }
+    } catch (_e) {
+      // Non-fatal
     }
   }
-
-  // Portable fallback if allowed
-  if (args.allowPortableFallback) {
-    const portable = buildPortableLauncherFallback(args.output);
-    const manifest = {
-      ...portable,
-      executable: path.relative(ROOT_DIR, args.output).replace(/\\/g, '/'),
-      portablePayloadDir: path.relative(ROOT_DIR, PORTABLE_PAYLOAD_DIR).replace(/\\/g, '/'),
-      builtFromSource: false,
-      portableRuntimeIncluded: true,
-      fallbackReason: lastError ? lastError.message : 'No remote prebuilt pkg-fetch win-x64 binary available',
-      timestamp: new Date().toISOString()
-    };
-    writeBuildManifest(manifest);
-    console.log('\n[SUCCESS] Portable Windows x64 Alkamel-Magazine.exe launcher + bundled Node runtime ready.');
-    appendStepSummary([
-      '### Windows EXE Build Result',
-      '- Mode: **Portable Windows x64 (`Alkamel-Magazine.exe` launcher + bundled `runtime/node.exe`)**',
-      `- Fallback reason: ${manifest.fallbackReason}`,
-      '- Built from source: **No**'
-    ]);
-    return;
-  }
-
-  console.error(`\n[ERROR] Failed to build Alkamel-Magazine.exe with prebuilt binaries: ${lastError ? lastError.message : 'No prebuilt win-x64 binaries found.'}`);
-  console.error('[HINT] Re-run with --allow-portable-fallback to build the portable Node.js + native launcher Windows package without source compilation.');
-  process.exit(1);
 }
 
 main().catch((err) => {

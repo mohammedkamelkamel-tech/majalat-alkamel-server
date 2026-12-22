@@ -228,6 +228,78 @@ class SqlJsAdapter {
   }
 
   /**
+   * Validates a SQLite3 binary buffer without modifying the active database.
+   * Ensures failed restore attempts never mutate state or leave behind redundant pre-restore backups.
+   */
+  validateBuffer(rawBuffer) {
+    const buffer = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || []);
+    if (buffer.length < 100 || !buffer.subarray(0, 16).equals(SQLITE_HEADER)) {
+      throw new Error('ملف النسخة الاحتياطية غير صالح (ليس قاعدة بيانات SQLite سليمة).');
+    }
+
+    let candidate = null;
+    try {
+      candidate = new this._SQL.Database(new Uint8Array(buffer));
+      const integrityStmt = candidate.prepare('PRAGMA integrity_check;');
+      let integrityOk = false;
+      try {
+        if (integrityStmt.step()) {
+          const val = String(Object.values(integrityStmt.getAsObject())[0] || '').toLowerCase();
+          integrityOk = val === 'ok';
+        }
+      } finally {
+        integrityStmt.free();
+      }
+      if (!integrityOk) {
+        throw new Error('فشل فحص سلامة قاعدة البيانات (Integrity Check).');
+      }
+
+      const tblStmt = candidate.prepare("SELECT name FROM sqlite_master WHERE type = 'table'");
+      const tableSet = new Set();
+      try {
+        while (tblStmt.step()) {
+          tableSet.add(String(tblStmt.getAsObject().name || ''));
+        }
+      } finally {
+        tblStmt.free();
+      }
+
+      const missing = REQUIRED_CORE_TABLES.filter((t) => !tableSet.has(t));
+      if (missing.length > 0) {
+        throw new Error(`النسخة الاحتياطية لا تحتوي على جداول استراحة الكامل الأساسية (${missing.join(', ')}).`);
+      }
+
+      return { ok: true, sizeBytes: buffer.length };
+    } finally {
+      if (candidate) {
+        try { candidate.close(); } catch (_e) { /* ignore */ }
+      }
+    }
+  }
+
+  /**
+   * Reloads the active SQLite database instance directly from disk (magazine.db)
+   * so any external or restored data is immediately visible without restarting the server.
+   */
+  reloadFromDisk() {
+    if (!this._filePath || !fs.existsSync(this._filePath)) {
+      return { ok: false };
+    }
+    const diskBuf = fs.readFileSync(this._filePath);
+    if (diskBuf.length < 100 || !diskBuf.subarray(0, 16).equals(SQLITE_HEADER)) {
+      throw new Error('تعذر إعادة تحميل قاعدة البيانات من القرص (الملف غير صالح).');
+    }
+    const fresh = new this._SQL.Database(new Uint8Array(diskBuf));
+    const previous = this._db;
+    this._db = fresh;
+    this._inTransaction = false;
+    this._dirty = false;
+    ensureSchemaTables(this);
+    try { previous.close(); } catch (_e) { /* ignore */ }
+    return { ok: true, sizeBytes: diskBuf.length };
+  }
+
+  /**
    * Validates a SQLite3 binary buffer, checks schema tables & integrity,
    * then hot-swaps the active in-memory SQLite instance and persists atomically to disk.
    */

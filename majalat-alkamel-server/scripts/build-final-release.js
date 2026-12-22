@@ -225,13 +225,8 @@ function buildFinalRelease() {
     throw new Error('ملف server.js مفقود من حزمة الإنتاج!');
   }
 
-  // If Windows EXE artifacts were built in dist/, copy Manager and Server together into RELEASE_DIR
-  const distExecutables = [
-    'Alkamel-Straha.exe',
-    'Alkamel-Magazine.exe',
-    'Alkamel-Server.exe',
-    'Majalat-Alkamel-Server-Build10.exe'
-  ];
+  // If unified Single-EXE Alkamel-Straha.exe was built in dist/, copy it into RELEASE_DIR
+  const distExecutables = ['Alkamel-Straha.exe'];
   for (const exeName of distExecutables) {
     const srcExe = path.join(SOURCE_DIR, 'dist', exeName);
     if (fs.existsSync(srcExe)) {

@@ -953,6 +953,132 @@ async function runPhase4Tests() {
     assert.ok(fs.existsSync(path.join(tmpPostersDir, 'nested-sec-poster.png')), 'Nested SecsImag PNG must exist in postersDir');
     assert.ok(fs.existsSync(path.join(tmpPostersDir, 'nested-ext-icon.png')), 'Nested ExtsImage PNG must exist in postersDir');
 
+    // 11e3. Reject empty/unmappable db/estra7ah.json cleanly with HTTP 400 (must NEVER report fake success or spawn pre-restore spam)
+    const preFailList = await httpRequest({ port: port2, reqPath: '/api/admin/database/backups', headers: headers2 });
+    const preFailPreRestoreCount = preFailList.json.snapshots.filter((s) => s.isPreRestore).length;
+    const unmappableZipBuf = createZipBuffer([
+      { name: 'db/estra7ah.json', data: Buffer.from(JSON.stringify({ empty: true, metadataOnly: 'hello' }), 'utf8') },
+      { name: 'SecsImag/orphan-cover.png', data: tinyPng }
+    ]);
+    const unmappableRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('empty-estra7ah.zip')
+      },
+      body: unmappableZipBuf
+    });
+    assert.strictEqual(unmappableRes.status, 400, `Empty/unmappable estra7ah.json MUST be rejected with 400, got ${unmappableRes.status}: ${unmappableRes.body}`);
+    const postFailList = await httpRequest({ port: port2, reqPath: '/api/admin/database/backups', headers: headers2 });
+    const postFailPreRestoreCount = postFailList.json.snapshots.filter((s) => s.isPreRestore).length;
+    assert.strictEqual(postFailPreRestoreCount, preFailPreRestoreCount, 'Failed ZIP restore must NOT create a new pre-restore safety file');
+
+    // 11e4. Restore PascalCase + wrapped Data.Sections / SubSecs / Exts schema -> verify exact COUNT message & immediate public/admin visibility without restart
+    const pascalArchiveJson = {
+      Data: {
+        Sections: [
+          {
+            SecID: 501,
+            SecName: 'أفلام وثائقية مختارة',
+            SecType: 'movies',
+            SecImg: 'doc-cover',
+            SortOrder: 1,
+            SubSecs: [
+              {
+                SubSecID: 502,
+                SubSecName: 'وثائقيات الطبيعة',
+                SecType: 'movies',
+                ImageName: 'doc-cover.png'
+              }
+            ]
+          }
+        ],
+        Exts: [
+          {
+            ExtName: 'دليل البث السريع',
+            Link: 'http://10.10.10.10:3000/status',
+            ExtImg: 'doc-ext.png'
+          }
+        ]
+      }
+    };
+    const pascalZipBuf = createZipBuffer([
+      { name: 'db/estra7ah.json', data: Buffer.from(JSON.stringify(pascalArchiveJson, null, 2), 'utf8') },
+      { name: 'SecsImag/doc-cover.png', data: tinyPng },
+      { name: 'ExtsImage/doc-ext.png', data: tinyPng }
+    ]);
+    const pascalRestoreRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('Pascal-Archive-2026.zip')
+      },
+      body: pascalZipBuf
+    });
+    assert.strictEqual(pascalRestoreRes.status, 200, `PascalCase wrapped ZIP restore failed: ${pascalRestoreRes.body}`);
+    assert.ok(pascalRestoreRes.json.sectionsCount >= 3, `Expected >= 3 verified sections in DB, got ${pascalRestoreRes.json.sectionsCount}`);
+    assert.ok(pascalRestoreRes.json.itemsCount >= 1, `Expected >= 1 verified item in DB, got ${pascalRestoreRes.json.itemsCount}`);
+    assert.ok(pascalRestoreRes.json.imagesRestored >= 2, `Expected >= 2 restored images, got ${pascalRestoreRes.json.imagesRestored}`);
+    assert.ok(
+      /^تمت الاستعادة:\s*\d+\s*قسم،\s*\d+\s*عنصر،\s*\d+\s*صورة/.test(String(pascalRestoreRes.json.message || '')),
+      `Restore message must match verified counts format, got: ${pascalRestoreRes.json.message}`
+    );
+
+    const adminSecsImmediate = await httpRequest({ port: port2, reqPath: '/api/admin/sections?all=1', headers: headers2 });
+    assert.strictEqual(adminSecsImmediate.status, 200);
+    assert.ok(String(adminSecsImmediate.headers['cache-control'] || '').includes('no-store'), '/api/admin/sections must send Cache-Control: no-store');
+    assert.ok(adminSecsImmediate.json.sections.some((s) => s.title === 'أفلام وثائقية مختارة'), 'Restored PascalCase parent section must appear immediately in /api/admin/sections');
+    assert.ok(adminSecsImmediate.json.sections.some((s) => s.title === 'وثائقيات الطبيعة'), 'Restored PascalCase subsection must appear immediately in /api/admin/sections');
+
+    const publicSecsImmediate = await httpRequest({ port: port2, reqPath: '/api/library/sections' });
+    assert.strictEqual(publicSecsImmediate.status, 200);
+    assert.ok(String(publicSecsImmediate.headers['cache-control'] || '').includes('no-store'), '/api/library/sections must send Cache-Control: no-store');
+    assert.ok(
+      (publicSecsImmediate.json.flatSections || []).some((s) => s.title === 'أفلام وثائقية مختارة'),
+      'Restored sections must appear immediately on public /api/library/sections without server restart'
+    );
+
+    // 11e5. Restore LokiJS-style collections array schema ({ collections: [{ name: 'Secs', data: [...] }] })
+    const lokiArchiveJson = {
+      collections: [
+        {
+          name: 'Secs',
+          data: [
+            { id: 701, title: 'ألعاب الشبكة المحلية', type: 'apps', image: 'loki-game.png' }
+          ]
+        },
+        {
+          name: 'Items',
+          data: [
+            { id: 801, section_id: 701, title: 'حزمة الألعاب الكلاسيكية', item_type: 'article', body: 'وصف' }
+          ]
+        }
+      ]
+    };
+    const lokiZipBuf = createZipBuffer([
+      { name: 'db/estra7ah.json', data: Buffer.from(JSON.stringify(lokiArchiveJson), 'utf8') },
+      { name: 'SecsImag/loki-game.png', data: tinyPng }
+    ]);
+    const lokiRestoreRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('Loki-Archive.zip')
+      },
+      body: lokiZipBuf
+    });
+    assert.strictEqual(lokiRestoreRes.status, 200, `LokiJS collections ZIP restore failed: ${lokiRestoreRes.body}`);
+    assert.ok(lokiRestoreRes.json.sectionsCount >= 1 && lokiRestoreRes.json.itemsCount >= 1, 'LokiJS restore must import both sections and items');
+
     // 11f. Restore ZIP containing an embedded SQLite .db file (restoring back our earlier DB snapshot)
     const embeddedDbZip = createZipBuffer([
       { name: 'db/magazine.db', data: dlSnap.raw }
@@ -970,16 +1096,22 @@ async function runPhase4Tests() {
     });
     assert.strictEqual(embeddedRestoreRes.status, 200, `Embedded SQLite ZIP restore failed: ${embeddedRestoreRes.body}`);
 
-    // Verify our saved ZIP snapshot appears in GET /api/admin/database/backups with format: 'zip'
+    // Verify backup table classification (ZIP vs Safety DB vs SQLite) and pre-restore cap (<= 2)
     // (Using adminAuthHeaders from Boot #1 since dlSnap was taken during Boot #1)
     const finalBackupsList = await httpRequest({ port: port2, reqPath: '/api/admin/database/backups', headers: adminAuthHeaders });
     assert.strictEqual(finalBackupsList.status, 200);
-    assert.ok(
-      finalBackupsList.json.snapshots.some((s) => s.name === zipSnapName && s.format === 'zip'),
-      'Backups list must include saved ZIP snapshot with format=zip'
-    );
+    assert.ok(String(finalBackupsList.headers['cache-control'] || '').includes('no-store'), '/api/admin/database/backups must send Cache-Control: no-store');
+    const savedZipEntry = finalBackupsList.json.snapshots.find((s) => s.name === zipSnapName);
+    assert.ok(savedZipEntry, 'Backups list must include saved ZIP snapshot');
+    assert.strictEqual(savedZipEntry.format, 'zip', 'Saved ZIP snapshot must have format=zip');
+    assert.strictEqual(savedZipEntry.formatLabel, 'ZIP', 'Saved ZIP snapshot must have formatLabel=ZIP');
+    assert.strictEqual(savedZipEntry.isPreRestore, false);
 
-    console.log('✅ Phase 4 DB & Admin tests passed (Auth/scrypt/HttpOnly, RBAC, CRUD, Reorder, Library Paths, Watch History, SQLite + ZIP Backup/Restore, Zip Slip Protection, Speed Throttling, Restart Persistence)');
+    const preRestoreEntries = finalBackupsList.json.snapshots.filter((s) => s.isPreRestore);
+    assert.ok(preRestoreEntries.length >= 1 && preRestoreEntries.length <= 2, `Pre-restore safety backups must be capped to <= 2, got ${preRestoreEntries.length}`);
+    assert.ok(preRestoreEntries.every((s) => s.formatLabel === 'نسخة أمان (DB)'), 'Pre-restore entries must carry formatLabel "نسخة أمان (DB)"');
+
+    console.log('✅ Phase 4 DB & Admin tests passed (Auth/scrypt/HttpOnly, RBAC, CRUD, Reorder, Library Paths, Watch History, SQLite + ZIP Backup/Restore, PascalCase/LokiJS Mapping, Pre-Restore Cap, Zip Slip Protection, Speed Throttling, Restart Persistence)');
   } finally {
     if (instance) {
       await instance.close();

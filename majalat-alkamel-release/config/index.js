@@ -4,11 +4,15 @@ const fs = require('fs');
 const path = require('path');
 
 const IS_PKG = Boolean(process.pkg);
+const IS_SINGLE_EXE = IS_PKG || process.env.ALKAMEL_SINGLE_EXE === '1';
 const APP_DIR = path.resolve(__dirname, '..');
-const RUNTIME_DIR = IS_PKG ? path.dirname(process.execPath) : APP_DIR;
+const ENV_DATA_DIR = String(process.env.ALKAMEL_DATA_DIR || '').trim();
+const RUNTIME_DIR = ENV_DATA_DIR
+  ? path.resolve(ENV_DATA_DIR)
+  : (IS_PKG ? path.dirname(process.execPath) : APP_DIR);
 
 const BUNDLED_CONFIG_PATH = path.join(__dirname, 'server.config.json');
-const RUNTIME_CONFIG_PATH = IS_PKG
+const RUNTIME_CONFIG_PATH = (IS_PKG || Boolean(ENV_DATA_DIR))
   ? path.join(RUNTIME_DIR, 'server.config.json')
   : BUNDLED_CONFIG_PATH;
 
@@ -221,7 +225,7 @@ function loadConfig() {
     : (fs.existsSync(sidecarWasmPath) ? sidecarWasmPath : bundledWasmPath);
 
   return {
-    isPkg: IS_PKG,
+    isPkg: IS_SINGLE_EXE,
     appDir: APP_DIR,
     runtimeDir: RUNTIME_DIR,
     configPath: RUNTIME_CONFIG_PATH,

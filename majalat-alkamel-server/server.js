@@ -122,7 +122,8 @@ const {
   evaluateIfRange,
   parseSingleByteRange,
   readTextPreviewStreamSafe,
-  getImageCacheStats
+  getImageCacheStats,
+  clearImageMetaCache
 } = require('./lib/media-files');
 
 const {
@@ -2442,6 +2443,7 @@ app.get('/api/public/config', (_req, res) => {
 });
 
 app.get('/api/library/sections', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const authUser = getOptionalAuthUser(req);
   const allVisible = db.prepare(`
     SELECT * FROM sections
@@ -5574,6 +5576,7 @@ app.get('/api/admin/database/backup-zip', requireAdminAuth, requirePermission('d
 });
 
 app.get('/api/admin/database/backups', requireAdminAuth, requirePermission('database'), (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const snapshots = listBackupSnapshots(activeBackupsDir).map((s) => ({
     ...s,
     sizeFormatted: formatFileSize(s.sizeBytes) || `${s.sizeBytes} B`
@@ -5710,25 +5713,35 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       }
     }
 
-    try {
-      rebuildAllSearchIndexes(db);
-    } catch (_idxErr) {
-      // Non-fatal
-    }
+    // Invalidate all in-memory & search caches immediately so restored sections/posters appear without server restart
+    try { clearImageMetaCache(); } catch (_imgCacheErr) { /* non-fatal */ }
+    try { clearAllScanErrors(db); } catch (_scanCacheErr) { /* non-fatal */ }
+    try { rebuildAllSearchIndexes(db); } catch (_idxErr) { /* non-fatal */ }
+    serverRuntime.lastSyncSummary = null;
 
-    const extraInfo = result.format === 'zip'
-      ? ` — ZIP (الأقسام: ${result.sectionsImported || 0}، العناصر: ${(result.itemsImported || 0) + (result.extensionsImported || 0)}، الصور: ${result.imagesRestored || 0})`
+    const verifiedSections = Number(result.sectionsCount || result.sectionsImported || 0);
+    const verifiedItems = Number(result.itemsCount || ((result.itemsImported || 0) + (result.extensionsImported || 0)));
+    const verifiedImages = Number(result.imagesRestored || 0);
+    const summaryText = result.message || `تمت الاستعادة: ${verifiedSections} قسم، ${verifiedItems} عنصر، ${verifiedImages} صورة`;
+    const safetyTag = result.safetyBackupName
+      ? ` (نسخة أمان${result.safetyBackupReused ? ' محفوظة مسبقاً' : ' تلقائية'}: ${result.safetyBackupName})`
       : '';
+
     logActivity(
       db,
       req.adminUser.username,
       'استعادة النسخة الاحتياطية',
-      `تمت الاستعادة من ${result.restoredFrom}${extraInfo} (نسخة أمان تلقائية: ${result.safetyBackupName})`,
+      `${summaryText} — المصدر: ${result.restoredFrom}${safetyTag}`,
       'warn'
     );
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       ...result,
+      sectionsCount: verifiedSections,
+      itemsCount: verifiedItems,
+      imagesRestored: verifiedImages,
+      message: summaryText,
       sizeFormatted: formatFileSize(result.sizeBytes) || `${result.sizeBytes} B`
     });
   } catch (err) {
@@ -5848,6 +5861,7 @@ app.get('/api/admin/sections/permissions-options', requireAdminAuth, (_req, res)
 });
 
 app.get('/api/admin/sections', requireAdminAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   if (req.query.all === '1') {
     const allRows = db.prepare('SELECT * FROM sections ORDER BY parent_id IS NOT NULL ASC, sort_order ASC, id ASC').all();
     return res.json({

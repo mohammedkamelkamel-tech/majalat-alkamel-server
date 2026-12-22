@@ -1,11 +1,11 @@
-name: Build Alkamel Straha Windows EXE
+name: Build Alkamel Straha Single EXE
 
 on:
   push:
   workflow_dispatch:
     inputs:
       skip_tests:
-        description: 'Skip npm test if needed to build EXE & upload artifact directly'
+        description: 'Skip npm test if needed to build Single-EXE & upload artifact directly'
         required: false
         default: false
         type: boolean
@@ -18,7 +18,7 @@ env:
 
 jobs:
   build-windows-exe:
-    name: Build Unified Alkamel-Straha.exe (Windows x64)
+    name: Build Single-File Alkamel-Straha.exe (Windows x64)
     runs-on: windows-latest
 
     steps:
@@ -34,7 +34,7 @@ jobs:
         working-directory: majalat-alkamel-server
         run: npm ci
 
-      - name: Verify syntax and build offline release package
+      - name: Verify syntax and build offline release payload
         working-directory: majalat-alkamel-server
         shell: pwsh
         run: |
@@ -47,11 +47,12 @@ jobs:
         shell: pwsh
         run: npm test
 
-      - name: Verify required bundled server and sql.js WASM assets
+      - name: Verify required embedded assets before Single-EXE build
         working-directory: majalat-alkamel-server
         shell: pwsh
         run: |
           $requiredFiles = @(
+            "server.js",
             "config\server.config.json",
             "config\index.js",
             "database\index.js",
@@ -67,8 +68,8 @@ jobs:
             "lib\notifications.js",
             "lib\reports.js",
             "public\index.html",
+            "public\admin.html",
             "public\maintenance.html",
-            "maintenance.html",
             "public\status.html",
             "assets\straha.ico",
             "assets\straha-logo.png",
@@ -80,7 +81,6 @@ jobs:
             "public\assets\js\notifications.js",
             "public\assets\js\admin-reports.js",
             "public\assets\js\status.js",
-            "public\admin.html",
             "windows-gui\AlkamelManager.cs",
             "scripts\build-windows-exe.js",
             "node_modules\sql.js\dist\sql-wasm.wasm"
@@ -88,23 +88,18 @@ jobs:
 
           foreach ($file in $requiredFiles) {
             if (-not (Test-Path $file)) {
-              Write-Error "Required asset missing before Windows EXE build: $file"
+              Write-Error "Required asset missing before Single-EXE build: $file"
               exit 1
             }
-            Get-Item $file | Select-Object Name, Length
           }
 
           $cfg = Get-Content -Path "config\server.config.json" -Raw | ConvertFrom-Json
           $defaultPort = [int]$cfg.server.port
-          if ($defaultPort -lt 1024 -or $defaultPort -gt 65535) {
-            Write-Error "Default port in config\server.config.json must be a non-privileged port (1024-65535), not $defaultPort."
+          if ($defaultPort -ne 3000) {
+            Write-Error "Default port in config\server.config.json must be 3000, found $defaultPort."
             exit 1
           }
-          if (-not ($cfg.server.suggestedPorts -contains 3000)) {
-            Write-Error "config\server.config.json must define suggestedPorts including 3000."
-            exit 1
-          }
-          Write-Host "Verified flexible non-80 default port: $defaultPort | Suggested ports: $($cfg.server.suggestedPorts -join ', ')"
+          Write-Host "Verified all required assets + default port 3000."
 
       - name: Verify available prebuilt pkg win-x64 binaries (never build from source)
         working-directory: majalat-alkamel-server
@@ -113,230 +108,135 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/build-windows-exe.js --verify-only --allow-portable-fallback
 
-      - name: Build Alkamel-Straha.exe (verified prebuilt pkg or portable Windows x64)
+      - name: Build All-in-One Single-File Alkamel-Straha.exe
         working-directory: majalat-alkamel-server
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run build:exe:ci
 
-      - name: Assemble standalone Windows release bundle
+      - name: Stage Single-File Artifact (Alkamel-Straha.exe ONLY)
         working-directory: majalat-alkamel-server
         shell: pwsh
         run: |
-          $bundleDir = "release-bundle"
-          if (Test-Path $bundleDir) {
-            Remove-Item -Recurse -Force $bundleDir
+          $artifactDir = "release-artifact"
+          if (Test-Path $artifactDir) {
+            Remove-Item -Recurse -Force $artifactDir
           }
-          New-Item -ItemType Directory -Path $bundleDir | Out-Null
+          New-Item -ItemType Directory -Path $artifactDir | Out-Null
 
-          $exePath = if (Test-Path "dist\Alkamel-Straha.exe") { "dist\Alkamel-Straha.exe" } else { "dist\Alkamel-Magazine.exe" }
-          $manifestPath = "dist\build-manifest.json"
+          $exePath = "dist\Alkamel-Straha.exe"
           if (-not (Test-Path $exePath)) {
-            Write-Error "Expected executable not found at dist\Alkamel-Straha.exe"
-            exit 1
-          }
-          if (-not (Test-Path $manifestPath)) {
-            Write-Error "Expected build manifest not found at $manifestPath"
+            Write-Error "FATAL: dist\Alkamel-Straha.exe was not generated."
             exit 1
           }
 
-          $manifest = Get-Content -Path $manifestPath -Raw | ConvertFrom-Json
-          Write-Host "Build mode: $($manifest.mode) | Target: $($manifest.target) | BuiltFromSource: $($manifest.builtFromSource)"
-
-          # 1. Always copy the complete offline server runtime (server.js, config, database, server, lib, public, prod node_modules)
-          #    into the EXACT same output folder as Alkamel-Magazine.exe so server files are NEVER missing in any mode.
-          $offlineReleaseDir = "..\majalat-alkamel-release"
-          if (-not (Test-Path "$offlineReleaseDir\server.js")) {
-            Write-Error "Offline release server payload missing at $offlineReleaseDir\server.js. Did npm run release:build succeed?"
-            exit 1
-          }
-          $serverCoreItems = @(
-            "server.js",
-            "package.json",
-            "assets",
-            "config",
-            "database",
-            "server",
-            "lib",
-            "public",
-            "node_modules"
-          )
-          foreach ($item in $serverCoreItems) {
-            $srcItem = Join-Path $offlineReleaseDir $item
-            if (-not (Test-Path $srcItem)) {
-              Write-Error "Required offline server item missing: $srcItem"
-              exit 1
-            }
-            Copy-Item -Path $srcItem -Destination (Join-Path $bundleDir $item) -Recurse -Force
-          }
-
-          # 2. If portable-launcher mode, also copy the bundled portable runtime\node.exe right next to server.js
-          if ($manifest.mode -eq "portable-launcher") {
-            $payloadDir = "dist\portable-payload"
-            if (-not (Test-Path "$payloadDir\runtime\node.exe")) {
-              Write-Error "Portable runtime\node.exe missing at $payloadDir\runtime\node.exe"
-              exit 1
-            }
-            New-Item -ItemType Directory -Path "$bundleDir\runtime" -Force | Out-Null
-            Copy-Item -Path "$payloadDir\runtime\node.exe" -Destination "$bundleDir\runtime\node.exe" -Force
-          }
-
-          New-Item -ItemType Directory -Path "$bundleDir\config" -Force | Out-Null
-          New-Item -ItemType Directory -Path "$bundleDir\scripts" -Force | Out-Null
-          New-Item -ItemType Directory -Path "$bundleDir\docs" -Force | Out-Null
-
-          # 3. Place Unified Alkamel-Straha.exe (+ compatibility Alkamel-Magazine.exe) and compiled Server Engine (Alkamel-Server.exe) in the same folder
-          Copy-Item $exePath -Destination "$bundleDir\Alkamel-Straha.exe" -Force
-          if (Test-Path "dist\Alkamel-Magazine.exe") {
-            Copy-Item "dist\Alkamel-Magazine.exe" -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
-          } else {
-            Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
-          }
-          if (Test-Path "dist\Alkamel-Server.exe") {
-            Copy-Item "dist\Alkamel-Server.exe" -Destination "$bundleDir\Alkamel-Server.exe" -Force
-          }
-          Copy-Item $manifestPath -Destination "$bundleDir\build-manifest.json" -Force
-          Copy-Item "config\server.config.json" -Destination "$bundleDir\config\server.config.json" -Force
-          Copy-Item "config\server.config.json" -Destination "$bundleDir\server.config.json" -Force
-          Copy-Item "node_modules\sql.js\dist\sql-wasm.wasm" -Destination "$bundleDir\sql-wasm.wasm" -Force
-
-          $rootFiles = @(
-            "install-windows.bat",
-            "start-server.bat",
-            "stop-server.bat",
-            "configure-firewall.bat",
-            "enable-autostart.bat",
-            "disable-autostart.bat",
-            "create-shortcuts.bat",
-            "backup-now.bat",
-            "setup-and-run.bat",
-            "start-magazine.bat",
-            "firewall-setup.bat",
-            "maintenance.html",
-            ".env.example",
-            "README-AR.md",
-            "README.md"
-          )
-          foreach ($rf in $rootFiles) {
-            if (Test-Path $rf) {
-              Copy-Item $rf -Destination "$bundleDir\$rf" -Force
-            }
-          }
-
-          $scriptFiles = @(
-            "scripts\init-release-db.js",
-            "scripts\setup-windows-network.bat",
-            "scripts\install-autostart.bat",
-            "scripts\uninstall-autostart.bat",
-            "scripts\server-control.bat"
-          )
-          foreach ($sf in $scriptFiles) {
-            if (Test-Path $sf) {
-              Copy-Item $sf -Destination "$bundleDir\$sf" -Force
-            }
-          }
-
-          Get-ChildItem -Path "docs" -Filter "0*.md" | ForEach-Object {
-            Copy-Item $_.FullName -Destination "$bundleDir\docs\$($_.Name)" -Force
-          }
-
-          $nativeAddons = Get-ChildItem -Path $bundleDir -Filter "*.node" -Recurse
-          if ($nativeAddons.Count -gt 0) {
-            Write-Error "Unexpected .node native addon found in release bundle."
+          $exeItem = Get-Item $exePath
+          if ($exeItem.Length -lt 10MB) {
+            Write-Error "FATAL: dist\Alkamel-Straha.exe is too small ($($exeItem.Length) bytes) — embedded server engine is missing!"
             exit 1
           }
 
-          Write-Host "Release bundle assembled (Alkamel Manager + Server Engine + full offline server files):"
-          Get-ChildItem $bundleDir | Format-Table Name, Length -AutoSize
+          Copy-Item -Path $exePath -Destination "$artifactDir\Alkamel-Straha.exe" -Force
 
-      - name: Verify server engine & live Manager startup in isolated bundle copy (fail if missing)
+          $allArtifactFiles = Get-ChildItem -Path $artifactDir -Recurse -File
+          if ($allArtifactFiles.Count -ne 1 -or $allArtifactFiles[0].Name -ne "Alkamel-Straha.exe") {
+            Write-Error "FATAL: Artifact directory must contain ONLY ONE file: Alkamel-Straha.exe!"
+            exit 1
+          }
+
+          Write-Host "Single-File Artifact ready:"
+          $allArtifactFiles | Format-Table Name, @{Label="SizeMB";Expression={[math]::Round($_.Length / 1MB, 2)}} -AutoSize
+
+      - name: Zero-Sidecar Live Smoke Test (Run Alkamel-Straha.exe alone in empty folder)
         working-directory: majalat-alkamel-server
         shell: pwsh
         run: |
-          $bundleDir = Resolve-Path "release-bundle"
-          $manifest = Get-Content -Path "$bundleDir\build-manifest.json" -Raw | ConvertFrom-Json
-
-          $mustExistInBundle = @(
-            "Alkamel-Straha.exe",
-            "Alkamel-Magazine.exe",
-            "server.js",
-            "package.json",
-            "assets\straha.ico",
-            "assets\straha-logo.png",
-            "public\assets\straha-logo.png",
-            "public\assets\favicon.ico",
-            "config\server.config.json",
-            "database\index.js",
-            "database\backup.js",
-            "lib\db.js",
-            "lib\zip-archive.js",
-            "server\network.js",
-            "public\index.html",
-            "public\admin.html",
-            "public\maintenance.html",
-            "maintenance.html",
-            "node_modules\sql.js\dist\sql-wasm.wasm",
-            "sql-wasm.wasm",
-            "setup-and-run.bat",
-            "start-magazine.bat",
-            "firewall-setup.bat"
-          )
-          foreach ($req in $mustExistInBundle) {
-            $full = Join-Path $bundleDir $req
-            if (-not (Test-Path $full)) {
-              Write-Error "FATAL: Required file missing in release-bundle before upload: $req"
-              exit 1
-            }
+          $smokeDir = Join-Path $env:RUNNER_TEMP "alkamel-single-exe-smoke"
+          if (Test-Path $smokeDir) {
+            Remove-Item -Recurse -Force $smokeDir
           }
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
 
-          $hasServerExe = (Test-Path "$bundleDir\Alkamel-Server.exe") -and ((Get-Item "$bundleDir\Alkamel-Server.exe").Length -ge 15MB)
-          $hasPortableRuntime = (Test-Path "$bundleDir\runtime\node.exe") -and ((Get-Item "$bundleDir\runtime\node.exe").Length -ge 15MB)
-          $isStandaloneSelf = (Get-Item "$bundleDir\Alkamel-Straha.exe").Length -ge 15MB
-
-          if ($manifest.mode -eq "pkg" -and $manifest.desktopGuiIncluded -eq $true -and -not $hasServerExe) {
-            Write-Error "FATAL: pkg GUI build requires Alkamel-Server.exe (>= 15 MB) right next to Alkamel-Straha.exe!"
-            exit 1
-          }
-          if ($manifest.mode -eq "portable-launcher" -and -not $hasPortableRuntime) {
-            Write-Error "FATAL: portable-launcher build requires runtime\node.exe (>= 15 MB) right next to Alkamel-Straha.exe and server.js!"
-            exit 1
-          }
-          if (-not ($hasServerExe -or $hasPortableRuntime -or $isStandaloneSelf)) {
-            Write-Error "FATAL: No standalone server executable or portable Node runtime found beside Alkamel-Straha.exe!"
-            exit 1
-          }
-
-          # Live isolated smoke test: copy release-bundle outside the repo and boot unified Alkamel-Straha.exe --headless --port 19876
-          $smokeDir = Join-Path $env:RUNNER_TEMP "alkamel-bundle-smoke"
-          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
-          Copy-Item -Path $bundleDir -Destination $smokeDir -Recurse -Force
+          # Copy ONLY Alkamel-Straha.exe into a completely empty directory (zero sidecar files!)
+          $isolatedExe = Join-Path $smokeDir "Alkamel-Straha.exe"
+          Copy-Item -Path "release-artifact\Alkamel-Straha.exe" -Destination $isolatedExe -Force
 
           $testPort = 19876
-          Write-Host "[VERIFY] Launching isolated Alkamel-Straha.exe --headless --port $testPort from $smokeDir ..."
-          $proc = Start-Process -FilePath (Join-Path $smokeDir "Alkamel-Straha.exe") -ArgumentList "--headless --port $testPort" -WorkingDirectory $smokeDir -PassThru -WindowStyle Hidden
+          Write-Host "[VERIFY] Launching standalone Alkamel-Straha.exe --headless --port $testPort from empty folder $smokeDir ..."
+          $proc = Start-Process -FilePath $isolatedExe -ArgumentList "--headless --port $testPort" -WorkingDirectory $smokeDir -PassThru -WindowStyle Hidden
 
           $healthy = $false
           try {
-            for ($i = 0; $i -lt 30; $i++) {
+            for ($i = 0; $i -lt 40; $i++) {
               Start-Sleep -Milliseconds 500
               if ($proc.HasExited) {
-                Write-Error "FATAL: Alkamel-Straha.exe exited prematurely with code $($proc.ExitCode) (server file missing or failed to boot)."
+                Write-Error "FATAL: Single-EXE Alkamel-Straha.exe exited prematurely with code $($proc.ExitCode)."
                 exit 1
               }
               try {
                 $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/api/health" -UseBasicParsing -TimeoutSec 2
                 if ($resp.StatusCode -eq 200) {
-                  Write-Host "[OK] Isolated bundle health check passed on port ${testPort}: $($resp.Content)"
+                  $health = $resp.Content | ConvertFrom-Json
+                  if ($health.app -ne "استراحة الكامل") {
+                    Write-Error "FATAL: Unexpected app name in /api/health: $($health.app)"
+                    exit 1
+                  }
+                  if (-not $health.databaseReady) {
+                    Write-Error "FATAL: databaseReady is false in /api/health"
+                    exit 1
+                  }
+                  Write-Host "[OK] /api/health verified on port ${testPort}: $($health.app) (DB Ready: $($health.databaseReady))"
                   $healthy = $true
                   break
                 }
               } catch { }
             }
+
             if (-not $healthy) {
-              Write-Error "FATAL: Bundled Alkamel-Straha.exe did not respond on http://127.0.0.1:$testPort/api/health within 15 seconds."
+              Write-Error "FATAL: Single-EXE Alkamel-Straha.exe did not respond on http://127.0.0.1:$testPort/api/health within 20 seconds."
               exit 1
             }
+
+            # Verify public UI has unified branding and NO VLC / MX Player
+            $homeHtml = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/" -UseBasicParsing -TimeoutSec 5).Content
+            if ($homeHtml -notmatch "استراحة الكامل") {
+              Write-Error "FATAL: Home page missing استراحة الكامل title."
+              exit 1
+            }
+            if ($homeHtml -match "vlc://|intent://|MX Player") {
+              Write-Error "FATAL: Home page contains forbidden VLC / MX Player references."
+              exit 1
+            }
+
+            # Verify magazine.js has NO VLC / MX Player
+            $magJs = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/assets/js/magazine.js" -UseBasicParsing -TimeoutSec 5).Content
+            if ($magJs -match "vlc://|intent://|MX Player") {
+              Write-Error "FATAL: magazine.js contains forbidden VLC / MX Player references."
+              exit 1
+            }
+
+            # Verify Admin panel has window.hasPerm + ZIP backup support
+            $adminHtml = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/admin" -UseBasicParsing -TimeoutSec 5).Content
+            if ($adminHtml -notmatch "window\.hasPerm" -or $adminHtml -notmatch "Alkamel-Straha-Backup-") {
+              Write-Error "FATAL: Admin panel missing window.hasPerm or ZIP backup UI."
+              exit 1
+            }
+
+            # Verify Maintenance page content
+            $maintHtml = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/maintenance.html" -UseBasicParsing -TimeoutSec 5).Content
+            if ($maintHtml -notmatch "الاستراحة في وضع الصيانة وسيتم فتحها قريباً") {
+              Write-Error "FATAL: Maintenance page missing required Arabic message."
+              exit 1
+            }
+
+            # Verify user database is persisted right beside Alkamel-Straha.exe
+            if (-not (Test-Path (Join-Path $smokeDir "magazine.db"))) {
+              Write-Error "FATAL: magazine.db was not created next to Alkamel-Straha.exe in $smokeDir"
+              exit 1
+            }
+
+            Write-Host "[OK] Zero-Sidecar Single-EXE verification PASSED 100%!"
           } finally {
             try {
               if ($proc -and -not $proc.HasExited) {
@@ -344,7 +244,10 @@ jobs:
               }
             } catch { }
             Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-              Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($smokeDir, [System.StringComparison]::OrdinalIgnoreCase) } |
+              Where-Object {
+                ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($smokeDir, [System.StringComparison]::OrdinalIgnoreCase)) -or
+                ($_.ExecutablePath -and $_.ExecutablePath -like "*\AlkamelStraha\runtime\*")
+              } |
               ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             if (Test-Path $smokeDir) {
               Start-Sleep -Milliseconds 400
@@ -352,10 +255,10 @@ jobs:
             }
           }
 
-      - name: Upload Alkamel Straha Windows Artifact
+      - name: Upload Single-File Alkamel-Straha.exe Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Alkamel-Straha-Windows-x64
-          path: majalat-alkamel-server/release-bundle/
+          path: majalat-alkamel-server/release-artifact/Alkamel-Straha.exe
           if-no-files-found: error
           retention-days: 90
