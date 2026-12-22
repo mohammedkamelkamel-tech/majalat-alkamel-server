@@ -110,7 +110,7 @@ async function run() {
     );
     const health = JSON.parse(healthRes.body);
     assert.strictEqual(health.ok, true);
-    assert.strictEqual(health.app, 'مجلة الكامل');
+    assert.strictEqual(health.app, 'استراحة الكامل');
     assert.strictEqual(health.serverHost, '10.10.10.10');
     assert.strictEqual(health.databaseReady, true);
     console.log(`[OK] /api/health -> ${health.app} (${health.serverHost}, UTF-8 JSON, DB ready)`);

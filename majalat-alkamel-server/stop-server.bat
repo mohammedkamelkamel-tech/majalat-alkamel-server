@@ -4,7 +4,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ====================================================================
-echo   إيقاف سيرفر مجلة الكامل بأمان
+echo   إيقاف سيرفر استراحة الكامل بأمان
 echo ====================================================================
 echo.
 
@@ -17,8 +17,10 @@ if exist "%PID_FILE%" (
 )
 
 taskkill /IM Alkamel-Server.exe /T /F >nul 2>&1
+taskkill /IM Majalat-Alkamel-Server-Build10.exe /T /F >nul 2>&1
+taskkill /IM Alkamel-Straha.exe /T /F >nul 2>&1
 taskkill /IM Alkamel-Magazine.exe /T /F >nul 2>&1
-echo [OK] تم إيقاف سيرفر مجلة الكامل وحفظ قاعدة البيانات.
+echo [OK] تم إيقاف سيرفر استراحة الكامل وحفظ قاعدة البيانات.
 
 if /i not "%~1"=="--no-pause" (
     echo.

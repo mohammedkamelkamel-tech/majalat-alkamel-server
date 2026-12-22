@@ -1,0 +1,359 @@
+'use strict';
+
+/**
+ * Pure-JS, Zero-Dependency ZIP Reader & Writer (UTF-8 + Zip-Slip Hardened)
+ *
+ * Uses only Node.js built-in `zlib` so it runs 100% offline on Windows 10 LAN
+ * and inside @yao-pkg/pkg standalone executables with zero native `.node` addons.
+ *
+ * Security guarantees:
+ * - Rejects Zip Slip / Path Traversal entries (`..`, leading `/`, Windows drive roots, NUL bytes)
+ * - Caps entry count, per-entry uncompressed size, and total uncompressed size (anti zip-bomb)
+ * - Always parses Central Directory (handles streaming/data-descriptor ZIPs cleanly)
+ */
+
+const zlib = require('zlib');
+
+const SIG_LOCAL_FILE = 0x04034b50;
+const SIG_CENTRAL_DIR = 0x02014b50;
+const SIG_EOCD = 0x06054b50;
+const FLAG_UTF8 = 0x0800;
+
+const DEFAULT_MAX_ENTRIES = 5000;
+const DEFAULT_MAX_ENTRY_BYTES = 80 * 1024 * 1024;
+const DEFAULT_MAX_TOTAL_BYTES = 250 * 1024 * 1024;
+
+const ALREADY_COMPRESSED_EXT_RE = /\.(jpg|jpeg|png|webp|gif|avif|mp4|mkv|webm|mp3|zip|gz|7z|rar)$/i;
+
+// Precompute IEEE 802.3 CRC-32 table
+const CRC32_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) {
+    c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  }
+  CRC32_TABLE[i] = c >>> 0;
+}
+
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function toDosTimeDate(date = new Date()) {
+  const year = Math.max(1980, Math.min(2107, date.getFullYear()));
+  const dosDate = ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1);
+  return { dosTime, dosDate };
+}
+
+function isZipBuffer(rawBuffer) {
+  if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length < 22) return false;
+  const sig = rawBuffer.readUInt32LE(0);
+  return sig === SIG_LOCAL_FILE || sig === SIG_EOCD || sig === 0x08074b50;
+}
+
+function sanitizeZipEntryPath(rawName) {
+  const str = String(rawName || '');
+  if (!str || str.includes('\0')) {
+    throw new Error('تم رفض الأرشيف: يحتوي على اسم ملف فارغ أو غير صالح (NUL).');
+  }
+
+  const normalizedSlashes = str.replace(/\\/g, '/');
+  if (normalizedSlashes.startsWith('/') || /^[a-zA-Z]:/.test(normalizedSlashes)) {
+    throw new Error(`تم رفض الأرشيف: مسار مطلق غير مسموح داخل ZIP (${str}).`);
+  }
+
+  const isDir = normalizedSlashes.endsWith('/');
+  const segments = normalizedSlashes.split('/').filter((seg) => seg !== '' && seg !== '.');
+  for (const seg of segments) {
+    if (seg === '..') {
+      throw new Error(`تم رفض الأرشيف: تم اكتشاف محاولة اختراق مسار (Zip Slip) في (${str}).`);
+    }
+  }
+
+  if (segments.length === 0) {
+    return { normalized: '', isDir: true };
+  }
+
+  const normalized = segments.join('/') + (isDir ? '/' : '');
+  return { normalized, isDir };
+}
+
+function findEocdOffset(buf) {
+  const minOffset = Math.max(0, buf.length - 22 - 65535);
+  for (let pos = buf.length - 22; pos >= minOffset; pos--) {
+    if (buf.readUInt32LE(pos) === SIG_EOCD) {
+      const commentLen = buf.readUInt16LE(pos + 20);
+      if (pos + 22 + commentLen === buf.length) {
+        return pos;
+      }
+    }
+  }
+  // Secondary scan if trailing bytes exist
+  for (let pos = buf.length - 22; pos >= minOffset; pos--) {
+    if (buf.readUInt32LE(pos) === SIG_EOCD) {
+      return pos;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Creates a standard ZIP archive buffer with UTF-8 filenames.
+ * @param {Array<{name: string, data?: Buffer|string, isDir?: boolean, mtime?: Date}>} entries
+ * @returns {Buffer}
+ */
+function createZipBuffer(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  let count = 0;
+
+  for (const entry of entries || []) {
+    const { normalized, isDir } = sanitizeZipEntryPath(entry.name);
+    if (!normalized) continue;
+
+    const entryIsDir = Boolean(entry.isDir) || isDir;
+    const finalName = entryIsDir ? (normalized.endsWith('/') ? normalized : `${normalized}/`) : normalized;
+    const nameBuf = Buffer.from(finalName, 'utf8');
+    const rawData = entryIsDir
+      ? Buffer.alloc(0)
+      : (Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data ?? ''), 'utf8'));
+
+    const checksum = crc32(rawData);
+    const { dosTime, dosDate } = toDosTimeDate(entry.mtime instanceof Date ? entry.mtime : new Date());
+
+    let method = 0;
+    let payload = rawData;
+    if (!entryIsDir && rawData.length > 64 && !ALREADY_COMPRESSED_EXT_RE.test(finalName)) {
+      const deflated = zlib.deflateRawSync(rawData, { level: 6 });
+      if (deflated.length < rawData.length) {
+        method = 8;
+        payload = deflated;
+      }
+    }
+
+    // Local File Header (30 bytes + name)
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(SIG_LOCAL_FILE, 0);
+    localHeader.writeUInt16LE(20, 4); // version needed 2.0
+    localHeader.writeUInt16LE(FLAG_UTF8, 6);
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(rawData.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28); // extra len
+
+    localParts.push(localHeader, nameBuf, payload);
+
+    // Central Directory Header (46 bytes + name)
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(SIG_CENTRAL_DIR, 0);
+    cdHeader.writeUInt16LE(20, 4); // version made by
+    cdHeader.writeUInt16LE(20, 6); // version needed
+    cdHeader.writeUInt16LE(FLAG_UTF8, 8);
+    cdHeader.writeUInt16LE(method, 10);
+    cdHeader.writeUInt16LE(dosTime, 12);
+    cdHeader.writeUInt16LE(dosDate, 14);
+    cdHeader.writeUInt32LE(checksum, 16);
+    cdHeader.writeUInt32LE(payload.length, 20);
+    cdHeader.writeUInt32LE(rawData.length, 24);
+    cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt16LE(0, 30); // extra len
+    cdHeader.writeUInt16LE(0, 32); // comment len
+    cdHeader.writeUInt16LE(0, 34); // disk number start
+    cdHeader.writeUInt16LE(0, 36); // internal attrs
+    cdHeader.writeUInt32LE(entryIsDir ? 0x10 : 0x20, 38); // external attrs
+    cdHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(cdHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + payload.length;
+    count++;
+  }
+
+  const centralDirBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(SIG_EOCD, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(count, 8);
+  eocd.writeUInt16LE(count, 10);
+  eocd.writeUInt32LE(centralDirBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDirBuf, eocd]);
+}
+
+/**
+ * Safely reads & validates all entries from a ZIP buffer.
+ * Throws on Zip Slip, corrupted ZIP structure, or bomb limits.
+ * Individual corrupted/unreadable file payloads can be reported via `corrupt: true` when `tolerant: true`.
+ */
+function readZipEntries(rawBuffer, options = {}) {
+  const buf = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || []);
+  if (!isZipBuffer(buf)) {
+    throw new Error('الملف المرفوع ليس أرشيف ZIP صالحاً.');
+  }
+
+  const maxEntries = options.maxEntries || DEFAULT_MAX_ENTRIES;
+  const maxEntryBytes = options.maxEntryBytes || DEFAULT_MAX_ENTRY_BYTES;
+  const maxTotalBytes = options.maxTotalBytes || DEFAULT_MAX_TOTAL_BYTES;
+  const tolerant = options.tolerant !== false;
+
+  const eocdPos = findEocdOffset(buf);
+  if (eocdPos < 0) {
+    throw new Error('ملف ZIP تالف أو غير مكتمل (تعذر العثور على الفهرس المركزي EOCD).');
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdPos + 10);
+  const cdSize = buf.readUInt32LE(eocdPos + 12);
+  const cdOffset = buf.readUInt32LE(eocdPos + 16);
+
+  if (totalEntries > maxEntries) {
+    throw new Error(`أرشيف ZIP يحتوي على عدد كبير جداً من الملفات (${totalEntries} > ${maxEntries}).`);
+  }
+  if (cdOffset + cdSize > buf.length) {
+    throw new Error('فهرس ملف ZIP خارج حدود الملف (أرشيف تالف أو مبتور).');
+  }
+
+  const entries = [];
+  let cursor = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== SIG_CENTRAL_DIR) {
+      throw new Error('بنية الفهرس المركزي في ملف ZIP غير صالحة.');
+    }
+
+    const flags = buf.readUInt16LE(cursor + 8);
+    const method = buf.readUInt16LE(cursor + 10);
+    const expectedCrc = buf.readUInt32LE(cursor + 16);
+    const compressedSize = buf.readUInt32LE(cursor + 20);
+    const uncompressedSize = buf.readUInt32LE(cursor + 24);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+
+    const nameStart = cursor + 46;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > buf.length) {
+      throw new Error('اسم ملف مبتور داخل أرشيف ZIP.');
+    }
+
+    const rawName = buf.subarray(nameStart, nameEnd).toString('utf8');
+    cursor = nameEnd + extraLen + commentLen;
+
+    // Security: Zip Slip check runs on EVERY entry before extraction
+    const { normalized, isDir } = sanitizeZipEntryPath(rawName);
+    if (!normalized || isDir) {
+      entries.push({
+        name: normalized,
+        isDir: true,
+        data: Buffer.alloc(0),
+        size: 0,
+        corrupt: false
+      });
+      continue;
+    }
+
+    if (uncompressedSize > maxEntryBytes) {
+      throw new Error(`حجم الملف «${normalized}» داخل ZIP يتجاوز الحد المسموح.`);
+    }
+    totalUncompressed += uncompressedSize;
+    if (totalUncompressed > maxTotalBytes) {
+      throw new Error('إجمالي الحجم بعد فك ضغط أرشيف ZIP يتجاوز الحد الأمني المسموح.');
+    }
+
+    if ((flags & 0x01) !== 0) {
+      if (!tolerant) {
+        throw new Error(`الملف «${normalized}» مشفر بكلمة مرور داخل الأرشيف.`);
+      }
+      entries.push({
+        name: normalized,
+        isDir: false,
+        data: Buffer.alloc(0),
+        size: 0,
+        corrupt: true,
+        error: 'encrypted'
+      });
+      continue;
+    }
+
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== SIG_LOCAL_FILE) {
+      if (!tolerant) throw new Error(`ترويسة الملف «${normalized}» داخل ZIP غير صالحة.`);
+      entries.push({ name: normalized, isDir: false, data: Buffer.alloc(0), size: 0, corrupt: true, error: 'bad_local_header' });
+      continue;
+    }
+
+    const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+
+    if (dataEnd > buf.length) {
+      if (!tolerant) throw new Error(`بيانات الملف «${normalized}» مبتورة داخل ZIP.`);
+      entries.push({ name: normalized, isDir: false, data: Buffer.alloc(0), size: 0, corrupt: true, error: 'truncated' });
+      continue;
+    }
+
+    const compressedSlice = buf.subarray(dataStart, dataEnd);
+    let data = Buffer.alloc(0);
+    let corrupt = false;
+    let error = null;
+
+    try {
+      if (method === 0) {
+        data = Buffer.from(compressedSlice);
+      } else if (method === 8) {
+        data = zlib.inflateRawSync(compressedSlice, { maxOutputLength: maxEntryBytes });
+      } else {
+        throw new Error(`طريقة ضغط غير مدعومة (${method})`);
+      }
+
+      if (data.length > maxEntryBytes) {
+        throw new Error('تجاوز حجم الملف الحد الأقصى بعد فك الضغط');
+      }
+
+      // Check CRC32 when non-zero data is present
+      if (data.length > 0 && expectedCrc !== 0 && crc32(data) !== expectedCrc) {
+        corrupt = true;
+        error = 'crc_mismatch';
+      }
+    } catch (err) {
+      if (!tolerant) {
+        throw new Error(`تعذر فك ضغط الملف «${normalized}»: ${err.message}`);
+      }
+      corrupt = true;
+      error = err.message;
+      data = Buffer.alloc(0);
+    }
+
+    entries.push({
+      name: normalized,
+      isDir: false,
+      data,
+      size: data.length,
+      corrupt,
+      error
+    });
+  }
+
+  return entries;
+}
+
+module.exports = {
+  crc32,
+  isZipBuffer,
+  sanitizeZipEntryPath,
+  createZipBuffer,
+  readZipEntries
+};

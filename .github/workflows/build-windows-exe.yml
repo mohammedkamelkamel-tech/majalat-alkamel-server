@@ -1,4 +1,4 @@
-name: Build Alkamel Magazine Windows EXE
+name: Build Alkamel Straha Windows EXE
 
 on:
   push:
@@ -18,7 +18,7 @@ env:
 
 jobs:
   build-windows-exe:
-    name: Build Standalone Alkamel-Magazine.exe (Windows x64)
+    name: Build Unified Alkamel-Straha.exe (Windows x64)
     runs-on: windows-latest
 
     steps:
@@ -60,6 +60,7 @@ jobs:
             "server\logger.js",
             "server\security.js",
             "lib\db.js",
+            "lib\zip-archive.js",
             "lib\scanner.js",
             "lib\media-files.js",
             "lib\chat-ws.js",
@@ -112,7 +113,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/build-windows-exe.js --verify-only --allow-portable-fallback
 
-      - name: Build Alkamel-Magazine.exe (verified prebuilt pkg or portable Windows x64)
+      - name: Build Alkamel-Straha.exe (verified prebuilt pkg or portable Windows x64)
         working-directory: majalat-alkamel-server
         shell: pwsh
         env:
@@ -129,10 +130,10 @@ jobs:
           }
           New-Item -ItemType Directory -Path $bundleDir | Out-Null
 
-          $exePath = "dist\Alkamel-Magazine.exe"
+          $exePath = if (Test-Path "dist\Alkamel-Straha.exe") { "dist\Alkamel-Straha.exe" } else { "dist\Alkamel-Magazine.exe" }
           $manifestPath = "dist\build-manifest.json"
           if (-not (Test-Path $exePath)) {
-            Write-Error "Expected executable not found at $exePath"
+            Write-Error "Expected executable not found at dist\Alkamel-Straha.exe"
             exit 1
           }
           if (-not (Test-Path $manifestPath)) {
@@ -185,12 +186,12 @@ jobs:
           New-Item -ItemType Directory -Path "$bundleDir\scripts" -Force | Out-Null
           New-Item -ItemType Directory -Path "$bundleDir\docs" -Force | Out-Null
 
-          # 3. Place Alkamel Manager (Alkamel-Straha.exe + Alkamel-Magazine.exe) and compiled Server Engine (Alkamel-Server.exe) in the same folder
-          Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
-          if (Test-Path "dist\Alkamel-Straha.exe") {
-            Copy-Item "dist\Alkamel-Straha.exe" -Destination "$bundleDir\Alkamel-Straha.exe" -Force
+          # 3. Place Unified Alkamel-Straha.exe (+ compatibility Alkamel-Magazine.exe) and compiled Server Engine (Alkamel-Server.exe) in the same folder
+          Copy-Item $exePath -Destination "$bundleDir\Alkamel-Straha.exe" -Force
+          if (Test-Path "dist\Alkamel-Magazine.exe") {
+            Copy-Item "dist\Alkamel-Magazine.exe" -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
           } else {
-            Copy-Item $exePath -Destination "$bundleDir\Alkamel-Straha.exe" -Force
+            Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
           }
           if (Test-Path "dist\Alkamel-Server.exe") {
             Copy-Item "dist\Alkamel-Server.exe" -Destination "$bundleDir\Alkamel-Server.exe" -Force
@@ -267,7 +268,9 @@ jobs:
             "public\assets\favicon.ico",
             "config\server.config.json",
             "database\index.js",
+            "database\backup.js",
             "lib\db.js",
+            "lib\zip-archive.js",
             "server\network.js",
             "public\index.html",
             "public\admin.html",
@@ -289,36 +292,36 @@ jobs:
 
           $hasServerExe = (Test-Path "$bundleDir\Alkamel-Server.exe") -and ((Get-Item "$bundleDir\Alkamel-Server.exe").Length -ge 15MB)
           $hasPortableRuntime = (Test-Path "$bundleDir\runtime\node.exe") -and ((Get-Item "$bundleDir\runtime\node.exe").Length -ge 15MB)
-          $isStandaloneSelf = (Get-Item "$bundleDir\Alkamel-Magazine.exe").Length -ge 15MB
+          $isStandaloneSelf = (Get-Item "$bundleDir\Alkamel-Straha.exe").Length -ge 15MB
 
           if ($manifest.mode -eq "pkg" -and $manifest.desktopGuiIncluded -eq $true -and -not $hasServerExe) {
-            Write-Error "FATAL: pkg GUI build requires Alkamel-Server.exe (>= 15 MB) right next to Alkamel-Magazine.exe!"
+            Write-Error "FATAL: pkg GUI build requires Alkamel-Server.exe (>= 15 MB) right next to Alkamel-Straha.exe!"
             exit 1
           }
           if ($manifest.mode -eq "portable-launcher" -and -not $hasPortableRuntime) {
-            Write-Error "FATAL: portable-launcher build requires runtime\node.exe (>= 15 MB) right next to Alkamel-Magazine.exe and server.js!"
+            Write-Error "FATAL: portable-launcher build requires runtime\node.exe (>= 15 MB) right next to Alkamel-Straha.exe and server.js!"
             exit 1
           }
           if (-not ($hasServerExe -or $hasPortableRuntime -or $isStandaloneSelf)) {
-            Write-Error "FATAL: No standalone server executable or portable Node runtime found beside Alkamel-Magazine.exe!"
+            Write-Error "FATAL: No standalone server executable or portable Node runtime found beside Alkamel-Straha.exe!"
             exit 1
           }
 
-          # Live isolated smoke test: copy release-bundle outside the repo and boot Alkamel-Magazine.exe --headless --port 19876
+          # Live isolated smoke test: copy release-bundle outside the repo and boot unified Alkamel-Straha.exe --headless --port 19876
           $smokeDir = Join-Path $env:RUNNER_TEMP "alkamel-bundle-smoke"
           if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
           Copy-Item -Path $bundleDir -Destination $smokeDir -Recurse -Force
 
           $testPort = 19876
-          Write-Host "[VERIFY] Launching isolated Alkamel-Magazine.exe --headless --port $testPort from $smokeDir ..."
-          $proc = Start-Process -FilePath (Join-Path $smokeDir "Alkamel-Magazine.exe") -ArgumentList "--headless --port $testPort" -WorkingDirectory $smokeDir -PassThru -WindowStyle Hidden
+          Write-Host "[VERIFY] Launching isolated Alkamel-Straha.exe --headless --port $testPort from $smokeDir ..."
+          $proc = Start-Process -FilePath (Join-Path $smokeDir "Alkamel-Straha.exe") -ArgumentList "--headless --port $testPort" -WorkingDirectory $smokeDir -PassThru -WindowStyle Hidden
 
           $healthy = $false
           try {
             for ($i = 0; $i -lt 30; $i++) {
               Start-Sleep -Milliseconds 500
               if ($proc.HasExited) {
-                Write-Error "FATAL: Alkamel-Magazine.exe exited prematurely with code $($proc.ExitCode) (server file missing or failed to boot)."
+                Write-Error "FATAL: Alkamel-Straha.exe exited prematurely with code $($proc.ExitCode) (server file missing or failed to boot)."
                 exit 1
               }
               try {
@@ -331,7 +334,7 @@ jobs:
               } catch { }
             }
             if (-not $healthy) {
-              Write-Error "FATAL: Bundled Alkamel-Magazine.exe did not respond on http://127.0.0.1:$testPort/api/health within 15 seconds."
+              Write-Error "FATAL: Bundled Alkamel-Straha.exe did not respond on http://127.0.0.1:$testPort/api/health within 15 seconds."
               exit 1
             }
           } finally {
@@ -349,10 +352,10 @@ jobs:
             }
           }
 
-      - name: Upload Alkamel Magazine Windows Artifact
+      - name: Upload Alkamel Straha Windows Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Alkamel-Magazine-Windows-x64
+          name: Alkamel-Straha-Windows-x64
           path: majalat-alkamel-server/release-bundle/
           if-no-files-found: error
           retention-days: 90

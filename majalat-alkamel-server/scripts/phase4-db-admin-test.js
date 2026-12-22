@@ -9,6 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const { startServer } = require('../server');
+const { createZipBuffer, readZipEntries } = require('../lib/zip-archive');
 
 function httpRequest({ port, method = 'GET', reqPath, headers = {}, body = null }) {
   return new Promise((resolve, reject) => {
@@ -65,7 +66,10 @@ async function runPhase4Tests() {
   const tmpDbPath = path.join(tmpDir, 'magazine.db');
   const tmpBackupsDir = path.join(tmpDir, 'backups');
   const tmpMediaDir = path.join(tmpDir, 'media-root');
+  const tmpUploadsDir = path.join(tmpDir, 'uploads');
+  const tmpPostersDir = path.join(tmpUploadsDir, 'posters');
   fs.mkdirSync(tmpMediaDir, { recursive: true });
+  fs.mkdirSync(tmpPostersDir, { recursive: true });
 
   // Runtime-generated secrets for test accounts (zero hardcoded passwords)
   const adminPassword = `Adm-${crypto.randomBytes(6).toString('hex')}`;
@@ -86,6 +90,8 @@ async function runPhase4Tests() {
       disableSignalHandlers: true,
       dbPath: tmpDbPath,
       backupsDir: tmpBackupsDir,
+      uploadsDir: tmpUploadsDir,
+      postersDir: tmpPostersDir,
       skipConfigFileSave: true,
       preserveDbNetworkSettings: true
     });
@@ -520,6 +526,8 @@ async function runPhase4Tests() {
       disableSignalHandlers: true,
       dbPath: tmpDbPath,
       backupsDir: tmpBackupsDir,
+      uploadsDir: tmpUploadsDir,
+      postersDir: tmpPostersDir,
       skipConfigFileSave: true,
       preserveDbNetworkSettings: true
     });
@@ -570,6 +578,13 @@ async function runPhase4Tests() {
     assert.ok(magCssSrc.includes('max-height: 70vh'), 'Video player CSS must cap height at 70vh');
     assert.ok(magCssSrc.includes('object-fit: contain'), 'Video player CSS must preserve object-fit: contain');
     assert.ok(magCssSrc.includes('.live-player-shell'), 'Live stream player must share unified video sizing & fullscreen shell');
+    assert.ok(/magazine\.js\?v=/.test(indexHtmlSrc) && /magazine\.css\?v=/.test(indexHtmlSrc), 'index.html must include cache-busting query versions for magazine.js and magazine.css');
+    const jsAssetRes = await httpRequest({ port: port2, reqPath: '/assets/js/magazine.js' });
+    assert.strictEqual(jsAssetRes.status, 200);
+    assert.ok(String(jsAssetRes.headers['cache-control'] || '').includes('no-cache'), 'magazine.js must send Cache-Control: no-cache to prevent stale VLC/MX buttons');
+    const adminHtmlRes = await httpRequest({ port: port2, reqPath: '/admin' });
+    assert.strictEqual(adminHtmlRes.status, 200);
+    assert.ok(String(adminHtmlRes.headers['cache-control'] || '').includes('no-store'), '/admin must send Cache-Control: no-store');
 
     // 10. Real Server-Side Speed Throttling Verification (Stream Range 206 + Direct Download + Item Override + Unlimited + Speed Test)
     const throttledFilePath = path.join(tmpMediaDir, 'throttle-sample.mp4');
@@ -699,7 +714,272 @@ async function runPhase4Tests() {
     assert.strictEqual(unlimitedRes.headers['x-speed-limit-source'], 'unlimited');
     assert.ok(unlimitedRes.elapsedMs < 400, `Expected unlimited transfer < 400ms, got ${unlimitedRes.elapsedMs.toFixed(1)}ms`);
 
-    console.log('✅ Phase 4 DB & Admin tests passed (Auth/scrypt/HttpOnly, RBAC, CRUD, Reorder, Library Paths, Watch History, Backup & Restore, Speed Throttling, Restart Persistence)');
+    // =========================================================================
+    // 11. Full ZIP Backup Export & Restore (Alkamel-Straha-Backup-*.zip + Legacy ZIP Archive + Zip Slip Security)
+    // =========================================================================
+    // Seed a valid 1x1 PNG poster into tmpPostersDir so ZIP export captures SecsImag/
+    const tinyPng = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489' +
+      '0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex'
+    );
+    fs.writeFileSync(path.join(tmpPostersDir, 'sec-cover.png'), tinyPng);
+
+    // 11a. Export & Save ZIP Backup via POST /api/admin/database/backups/zip
+    const createZipSnap = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/backups/zip',
+      headers: headers2,
+      body: { label: 'nightly' }
+    });
+    assert.strictEqual(createZipSnap.status, 201, `ZIP backup creation failed: ${createZipSnap.body}`);
+    const zipSnapName = createZipSnap.json.snapshot.name;
+    assert.ok(
+      /^Alkamel-Straha-Backup-\d{4}-\d{2}-\d{2}(?:-[a-z0-9_-]+)?-\d+\.zip$/.test(zipSnapName),
+      `ZIP backup filename must match Alkamel-Straha-Backup-YYYY-MM-DD-[label-]<id>.zip, got: ${zipSnapName}`
+    );
+    assert.strictEqual(createZipSnap.json.snapshot.format, 'zip');
+    assert.ok(fs.existsSync(path.join(tmpBackupsDir, zipSnapName)), 'ZIP backup must be saved in backupsDir');
+
+    // Download saved ZIP backup and inspect its internal archive structure
+    const dlZipSnap = await httpRequest({
+      port: port2,
+      reqPath: `/api/admin/database/backups/${encodeURIComponent(zipSnapName)}/download`,
+      headers: headers2
+    });
+    assert.strictEqual(dlZipSnap.status, 200);
+    assert.strictEqual(dlZipSnap.raw.readUInt32LE(0), 0x04034b50, 'Downloaded ZIP must start with PK\\x03\\x04');
+    const exportedEntries = readZipEntries(dlZipSnap.raw);
+    const exportedNames = exportedEntries.map((e) => e.name);
+    assert.ok(exportedNames.includes('db/estra7ah.json'), 'Exported ZIP must contain db/estra7ah.json');
+    assert.ok(exportedNames.some((n) => n === 'SecsImag/' || n.startsWith('SecsImag/')), 'Exported ZIP must contain SecsImag/');
+    assert.ok(exportedNames.some((n) => n === 'ExtsImage/' || n.startsWith('ExtsImage/')), 'Exported ZIP must contain ExtsImage/');
+    const exportedJsonEntry = exportedEntries.find((e) => e.name === 'db/estra7ah.json');
+    const exportedPayload = JSON.parse(exportedJsonEntry.data.toString('utf8'));
+    assert.ok(Array.isArray(exportedPayload.sections) && exportedPayload.sections.length >= 2, 'Exported estra7ah.json must include sections');
+    assert.ok(Array.isArray(exportedPayload.items) && exportedPayload.items.length >= 1, 'Exported estra7ah.json must include items');
+
+    // 11b. Direct GET /api/admin/database/backup-zip download endpoint (no label -> Alkamel-Straha-Backup-YYYY-MM-DD-<id>.zip)
+    const directZipDl = await httpRequest({
+      port: port2,
+      reqPath: '/api/admin/database/backup-zip',
+      headers: headers2
+    });
+    assert.strictEqual(directZipDl.status, 200);
+    assert.strictEqual(directZipDl.raw.readUInt32LE(0), 0x04034b50, 'GET /api/admin/database/backup-zip must return valid ZIP');
+    assert.ok(
+      /Alkamel-Straha-Backup-\d{4}-\d{2}-\d{2}-\d+\.zip/.test(String(directZipDl.headers['content-disposition'] || '')),
+      `Direct ZIP download must use Alkamel-Straha-Backup-YYYY-MM-DD-<id>.zip, got: ${directZipDl.headers['content-disposition']}`
+    );
+
+    // 11c. Reject Zip Slip / Path Traversal archive cleanly with 400
+    // Build raw malicious ZIP manually (bypassing createZipBuffer validation) with "../../evil-escape.txt"
+    const evilName = Buffer.from('../../evil-escape.txt', 'utf8');
+    const evilData = Buffer.from('pwned', 'utf8');
+    const evilLfh = Buffer.alloc(30);
+    evilLfh.writeUInt32LE(0x04034b50, 0);
+    evilLfh.writeUInt16LE(20, 4);
+    evilLfh.writeUInt16LE(0x0800, 6);
+    evilLfh.writeUInt16LE(0, 8);
+    evilLfh.writeUInt32LE(0x1327c3d9, 14);
+    evilLfh.writeUInt32LE(evilData.length, 18);
+    evilLfh.writeUInt32LE(evilData.length, 22);
+    evilLfh.writeUInt16LE(evilName.length, 26);
+    const evilCdOffset = evilLfh.length + evilName.length + evilData.length;
+    const evilCdh = Buffer.alloc(46);
+    evilCdh.writeUInt32LE(0x02014b50, 0);
+    evilCdh.writeUInt16LE(20, 4);
+    evilCdh.writeUInt16LE(20, 6);
+    evilCdh.writeUInt16LE(0x0800, 8);
+    evilCdh.writeUInt16LE(0, 10);
+    evilCdh.writeUInt32LE(0x1327c3d9, 16);
+    evilCdh.writeUInt32LE(evilData.length, 20);
+    evilCdh.writeUInt32LE(evilData.length, 24);
+    evilCdh.writeUInt16LE(evilName.length, 28);
+    evilCdh.writeUInt32LE(0, 42);
+    const evilEocd = Buffer.alloc(22);
+    evilEocd.writeUInt32LE(0x06054b50, 0);
+    evilEocd.writeUInt16LE(1, 8);
+    evilEocd.writeUInt16LE(1, 10);
+    evilEocd.writeUInt32LE(evilCdh.length + evilName.length, 12);
+    evilEocd.writeUInt32LE(evilCdOffset, 16);
+    const zipSlipBuf = Buffer.concat([evilLfh, evilName, evilData, evilCdh, evilName, evilEocd]);
+
+    const zipSlipRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('malicious-slip.zip')
+      },
+      body: zipSlipBuf
+    });
+    assert.strictEqual(zipSlipRes.status, 400, `Zip Slip archive MUST be rejected with 400, got ${zipSlipRes.status}: ${zipSlipRes.body}`);
+    assert.strictEqual(fs.existsSync(path.resolve(tmpPostersDir, '../../evil-escape.txt')), false, 'Zip Slip must never write outside postersDir');
+
+    // 11d. Reject invalid ZIP lacking db/estra7ah.json or SQLite .db
+    const emptyInvalidZip = createZipBuffer([
+      { name: 'random/readme.txt', data: Buffer.from('nothing useful here', 'utf8') }
+    ]);
+    const invalidZipRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('invalid-archive.zip')
+      },
+      body: emptyInvalidZip
+    });
+    assert.strictEqual(invalidZipRes.status, 400, 'ZIP without db/estra7ah.json or .db must be rejected with 400');
+
+    // 11e. Restore legacy-format ZIP via raw binary upload (UTF-8 Arabic images + 0-byte note.text skipped safely + admin preserved)
+    const legacyArchiveJson = {
+      secs: [
+        {
+          id: 101,
+          name: 'مسلسلات عربية قديمة',
+          subtitle: 'أرشيف مستورد من نسخة سابقة',
+          type: 'series',
+          icon: '📺',
+          image: 'بوستر-عربي.png',
+          views: 42,
+          children: [
+            {
+              id: 102,
+              name: 'الموسم الأول',
+              type: 'series',
+              image: 'بوستر-عربي.png'
+            }
+          ]
+        }
+      ],
+      exts: [
+        {
+          title: 'دليل الشبكة السريع',
+          subtitle: 'إضافة مستوردة',
+          url: 'http://10.10.10.10:3000/status',
+          image: 'ext-icon.png',
+          views: 15
+        }
+      ],
+      liveChannels: [
+        {
+          name: 'قناة الاستراحة الإخبارية',
+          stream_url: 'http://10.10.10.10:3000/live/news.m3u8',
+          category: 'أخبار',
+          is_active: 1
+        }
+      ],
+      news: [
+        {
+          title: 'تم استيراد النسخة الاحتياطية بنجاح',
+          body: 'خبر مستورد من db/estra7ah.json',
+          is_active: 1
+        }
+      ],
+      settings: {
+        site_name: 'استراحة الكامل — نسخة مستعادة'
+      }
+    };
+
+    const legacyZipBuf = createZipBuffer([
+      { name: 'db/estra7ah.json', data: Buffer.from(JSON.stringify(legacyArchiveJson, null, 2), 'utf8') },
+      { name: 'SecsImag/بوستر-عربي.png', data: tinyPng },
+      { name: 'SecsImag/note.text', data: Buffer.alloc(0) },
+      { name: 'ExtsImage/ext-icon.png', data: tinyPng },
+      { name: 'ExtsImage/broken.png', data: Buffer.from('not-really-an-image', 'utf8') }
+    ]);
+
+    const legacyRestoreRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('Legacy-Straha-Backup-2026-12-22-1797904084.zip')
+      },
+      body: legacyZipBuf
+    });
+    assert.strictEqual(legacyRestoreRes.status, 200, `Legacy ZIP restore failed: ${legacyRestoreRes.body}`);
+    assert.strictEqual(legacyRestoreRes.json.format, 'zip');
+    assert.ok(legacyRestoreRes.json.safetyBackupName.includes('pre-restore-'), 'ZIP restore must create automatic pre-restore safety backup');
+    assert.ok(legacyRestoreRes.json.sectionsImported >= 2, 'Legacy parent + nested sub-section must be imported');
+    assert.ok(legacyRestoreRes.json.extensionsImported >= 1, 'Legacy Exts entries must be imported');
+    assert.ok(legacyRestoreRes.json.imagesRestored >= 2, 'Valid SecsImag & ExtsImage PNGs must be copied');
+    assert.ok(legacyRestoreRes.json.skippedFiles >= 2, 'Empty note.text & corrupt broken.png must be gracefully skipped');
+
+    // Verify UTF-8 Arabic image & extension image were physically restored into postersDir
+    assert.ok(fs.existsSync(path.join(tmpPostersDir, 'بوستر-عربي.png')), 'UTF-8 Arabic poster from SecsImag/ must exist in postersDir');
+    assert.ok(fs.existsSync(path.join(tmpPostersDir, 'ext-icon.png')), 'Valid image from ExtsImage/ must exist in postersDir');
+    assert.strictEqual(fs.existsSync(path.join(tmpPostersDir, 'note.text')), false, 'note.text must NOT be copied into postersDir');
+
+    // Verify admin session & account survived ZIP restore without lockout!
+    const postZipSections = await httpRequest({ port: port2, reqPath: '/api/admin/sections?all=1', headers: headers2 });
+    assert.strictEqual(postZipSections.status, 200, 'Admin session must stay authenticated after ZIP restore');
+    const importedParent = postZipSections.json.sections.find((s) => s.title === 'مسلسلات عربية قديمة');
+    const importedChild = postZipSections.json.sections.find((s) => s.title === 'الموسم الأول');
+    assert.ok(importedParent, 'Imported Arabic section from legacy ZIP must exist in DB');
+    assert.ok(importedChild, 'Imported nested child section must exist in DB');
+    assert.strictEqual(importedChild.parentId, importedParent.id, 'Imported nested child section must preserve parentId linkage');
+
+    // 11e2. Restore nested-root-folder ZIP via application/x-zip-compressed without X-Backup-File-Name header
+    // (Must detect ZIP by magic bytes, extract nested SecsImag/ & ExtsImage/, skip note.text, and NEVER throw SQLite error)
+    const nestedZipBuf = createZipBuffer([
+      { name: 'ArchiveRoot/db/estra7ah.json', data: Buffer.from(JSON.stringify(legacyArchiveJson, null, 2), 'utf8') },
+      { name: 'ArchiveRoot/SecsImag/nested-sec-poster.png', data: tinyPng },
+      { name: 'ArchiveRoot/SecsImag/note.text', data: Buffer.alloc(0) },
+      { name: 'ArchiveRoot/ExtsImage/nested-ext-icon.png', data: tinyPng }
+    ]);
+    const nestedRestoreRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/x-zip-compressed'
+      },
+      body: nestedZipBuf
+    });
+    assert.strictEqual(nestedRestoreRes.status, 200, `Nested-folder ZIP restore failed: ${nestedRestoreRes.body}`);
+    assert.strictEqual(nestedRestoreRes.json.format, 'zip');
+    assert.ok(nestedRestoreRes.json.imagesRestored >= 2, 'Nested SecsImag/ and ExtsImage/ images must be extracted');
+    assert.ok(nestedRestoreRes.json.skippedFiles >= 1, 'Empty note.text inside nested folder must be skipped');
+    assert.ok(fs.existsSync(path.join(tmpPostersDir, 'nested-sec-poster.png')), 'Nested SecsImag PNG must exist in postersDir');
+    assert.ok(fs.existsSync(path.join(tmpPostersDir, 'nested-ext-icon.png')), 'Nested ExtsImage PNG must exist in postersDir');
+
+    // 11f. Restore ZIP containing an embedded SQLite .db file (restoring back our earlier DB snapshot)
+    const embeddedDbZip = createZipBuffer([
+      { name: 'db/magazine.db', data: dlSnap.raw }
+    ]);
+    const embeddedRestoreRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('Alkamel-Straha-Backup-2026-12-22-sqlite.zip')
+      },
+      body: embeddedDbZip
+    });
+    assert.strictEqual(embeddedRestoreRes.status, 200, `Embedded SQLite ZIP restore failed: ${embeddedRestoreRes.body}`);
+
+    // Verify our saved ZIP snapshot appears in GET /api/admin/database/backups with format: 'zip'
+    // (Using adminAuthHeaders from Boot #1 since dlSnap was taken during Boot #1)
+    const finalBackupsList = await httpRequest({ port: port2, reqPath: '/api/admin/database/backups', headers: adminAuthHeaders });
+    assert.strictEqual(finalBackupsList.status, 200);
+    assert.ok(
+      finalBackupsList.json.snapshots.some((s) => s.name === zipSnapName && s.format === 'zip'),
+      'Backups list must include saved ZIP snapshot with format=zip'
+    );
+
+    console.log('✅ Phase 4 DB & Admin tests passed (Auth/scrypt/HttpOnly, RBAC, CRUD, Reorder, Library Paths, Watch History, SQLite + ZIP Backup/Restore, Zip Slip Protection, Speed Throttling, Restart Persistence)');
   } finally {
     if (instance) {
       await instance.close();

@@ -12,19 +12,27 @@ if not errorlevel 1 (
 )
 
 echo ====================================================================
-echo   تشغيل سيرفر مجلة الكامل — الشبكة المحلية (Offline LAN)
+echo   تشغيل سيرفر استراحة الكامل — الشبكة المحلية (Offline LAN)
 echo   الرابط الرئيسي : http://%HOST_IP%:%PORT_NUM%
 echo   لوحة الإدارة   : http://%HOST_IP%:%PORT_NUM%/admin
 echo   حالة السيرفر   : http://%HOST_IP%:%PORT_NUM%/status
 echo ====================================================================
 echo.
 
-if exist "%~dp0Alkamel-Magazine.exe" (
+if exist "%~dp0Alkamel-Straha.exe" (
+    if /i "%~1"=="--background" (
+        "%~dp0Alkamel-Straha.exe" --headless
+    ) else (
+        start "" "%~dp0Alkamel-Straha.exe"
+    )
+) else if exist "%~dp0Alkamel-Magazine.exe" (
     if /i "%~1"=="--background" (
         "%~dp0Alkamel-Magazine.exe" --headless
     ) else (
         start "" "%~dp0Alkamel-Magazine.exe"
     )
+) else if exist "%~dp0runtime\node.exe" (
+    "%~dp0runtime\node.exe" "%~dp0server.js"
 ) else (
     where node >nul 2>&1
     if errorlevel 1 (

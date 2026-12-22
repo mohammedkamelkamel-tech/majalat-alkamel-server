@@ -64,7 +64,7 @@ function readConfigAt(targetDir) {
   return {
     cfgPath,
     data: {
-      app: { name: 'مجلة الكامل', subtitle: 'المكتبة المحلية المتكاملة', version: '2.1.0', language: 'ar', direction: 'rtl', mode: 'offline-local-lan' },
+      app: { name: 'استراحة الكامل', subtitle: 'المكتبة المحلية المتكاملة', version: '2.1.0', language: 'ar', direction: 'rtl', mode: 'offline-local-lan' },
       server: { host: '10.10.10.10', bindAddress: '10.10.10.10', port: 3000, autoFallbackBind: true, maxConnections: 200, keepAliveTimeoutMs: 65000 },
       storage: {
         databaseFile: 'magazine.db',
@@ -176,7 +176,7 @@ function ensureStarterSections(db, moviesRootPath, defaultArabic2025Path) {
   insertSec.run(
     null,
     'مقالات وتقارير',
-    'المقالات والأخبار المحلية لمجلة الكامل',
+    'المقالات والأخبار المحلية لاستراحة الكامل',
     'articles',
     'from-sky-600 via-cyan-900 to-slate-950',
     'book',
@@ -322,7 +322,7 @@ async function run() {
       } else {
         console.log('');
         console.log('============================================================');
-        console.log('   إنشاء حساب المدير العام الأول لمجلة الكامل (بشكل آمن)');
+        console.log('   إنشاء حساب المدير العام الأول لاستراحة الكامل (بشكل آمن)');
         console.log('============================================================');
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
         let username = '';
@@ -367,7 +367,7 @@ async function run() {
           userAgent: 'Windows-Installer-CLI',
           details: 'إنشاء حساب المدير العام الأول بأمان أثناء التثبيت'
         });
-        logActivity(db, username, 'تثبيت مجلة الكامل', 'تم إنشاء حساب المدير الأول وتهيئة قاعدة البيانات');
+        logActivity(db, username, 'تثبيت استراحة الكامل', 'تم إنشاء حساب المدير الأول وتهيئة قاعدة البيانات');
         console.log(`[OK] تم إنشاء حساب المدير العام (${username}) وتشفير كلمة المرور بنجاح.`);
       }
     }

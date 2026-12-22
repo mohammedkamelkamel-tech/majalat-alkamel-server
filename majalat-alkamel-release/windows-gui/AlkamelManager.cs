@@ -352,12 +352,13 @@ namespace AlkamelMagazineManager
             // 1. Current executable directory
             addDir(baseDir);
 
-            // 2. Subdirectories inside current directory: server/, dist/, resources/, portable-payload/
+            // 2. Subdirectories inside current directory: server/, dist/, resources/, portable-payload/, Majalat-Alkamel-Server-Build10/
             addDir(Path.Combine(baseDir, "server"));
             addDir(Path.Combine(baseDir, "dist"));
             addDir(Path.Combine(baseDir, "resources"));
             addDir(Path.Combine(baseDir, "portable-payload"));
             addDir(Path.Combine(baseDir, "app"));
+            addDir(Path.Combine(baseDir, "Majalat-Alkamel-Server-Build10"));
 
             // 3. Parent directory and its server/, dist/, resources/ subdirectories
             try
@@ -370,6 +371,7 @@ namespace AlkamelMagazineManager
                     addDir(Path.Combine(parent.FullName, "dist"));
                     addDir(Path.Combine(parent.FullName, "resources"));
                     addDir(Path.Combine(parent.FullName, "portable-payload"));
+                    addDir(Path.Combine(parent.FullName, "Majalat-Alkamel-Server-Build10"));
                     addDir(Path.Combine(parent.FullName, "majalat-alkamel-server"));
                     addDir(Path.Combine(parent.FullName, "majalat-alkamel-release"));
                 }
@@ -478,9 +480,11 @@ namespace AlkamelMagazineManager
             if (ext == ".exe")
             {
                 string name = Path.GetFileName(fullPath) ?? "";
-                if (name.Equals("Alkamel-Magazine.exe", StringComparison.OrdinalIgnoreCase) && !IsStandaloneServerExe(fullPath, selfExePath))
+                if ((name.Equals("Alkamel-Magazine.exe", StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("Alkamel-Straha.exe", StringComparison.OrdinalIgnoreCase)) &&
+                    !IsStandaloneServerExe(fullPath, selfExePath))
                 {
-                    errorMsg = "الملف Alkamel-Magazine.exe المختار هو واجهة المدير وليس محرك السيرفر. اختر Alkamel-Server.exe أو server.js.";
+                    errorMsg = "الملف المختار هو واجهة المدير وليس محرك السيرفر. اختر Alkamel-Server.exe أو Majalat-Alkamel-Server-Build10.exe أو server.js.";
                     return null;
                 }
                 return new ResolvedServerEngine
@@ -493,7 +497,7 @@ namespace AlkamelMagazineManager
                 };
             }
 
-            errorMsg = "يرجى اختيار ملف صالح: Alkamel-Server.exe أو Alkamel-Magazine.exe (النسخة المدمجة) أو server.js.";
+            errorMsg = "يرجى اختيار ملف صالح: Alkamel-Server.exe أو Majalat-Alkamel-Server-Build10.exe أو server.js.";
             return null;
         }
 
@@ -515,20 +519,24 @@ namespace AlkamelMagazineManager
 
             List<string> searchDirs = GetSearchDirectories(baseDir);
 
-            // 2. First pass: look for Alkamel-Server.exe across all candidate directories
+            // 2. First pass: look for Alkamel-Server.exe or Majalat-Alkamel-Server-Build10.exe across all candidate directories
+            string[] primaryServerExes = { "Alkamel-Server.exe", "Majalat-Alkamel-Server-Build10.exe" };
             foreach (string dir in searchDirs)
             {
-                string serverExe = Path.Combine(dir, "Alkamel-Server.exe");
-                if (IsStandaloneServerExe(serverExe, selfExePath))
+                foreach (string exeName in primaryServerExes)
                 {
-                    return new ResolvedServerEngine
+                    string serverExe = Path.Combine(dir, exeName);
+                    if (IsStandaloneServerExe(serverExe, selfExePath))
                     {
-                        EngineFileName = Path.GetFullPath(serverExe),
-                        ServerTargetPath = Path.GetFullPath(serverExe),
-                        WorkingDirectory = dir,
-                        IsJsScript = false,
-                        IsManualOverride = false
-                    };
+                        return new ResolvedServerEngine
+                        {
+                            EngineFileName = Path.GetFullPath(serverExe),
+                            ServerTargetPath = Path.GetFullPath(serverExe),
+                            WorkingDirectory = dir,
+                            IsJsScript = false,
+                            IsManualOverride = false
+                        };
+                    }
                 }
             }
 
@@ -550,20 +558,24 @@ namespace AlkamelMagazineManager
                 }
             }
 
-            // 4. Third pass: look for standalone bundled Alkamel-Magazine.exe in another folder (never self!)
+            // 4. Third pass: look for standalone bundled Alkamel-Straha.exe or Alkamel-Magazine.exe in another folder (never self!)
+            string[] fallbackStandaloneExes = { "Alkamel-Straha.exe", "Alkamel-Magazine.exe" };
             foreach (string dir in searchDirs)
             {
-                string standaloneExe = Path.Combine(dir, "Alkamel-Magazine.exe");
-                if (IsStandaloneServerExe(standaloneExe, selfExePath))
+                foreach (string exeName in fallbackStandaloneExes)
                 {
-                    return new ResolvedServerEngine
+                    string standaloneExe = Path.Combine(dir, exeName);
+                    if (IsStandaloneServerExe(standaloneExe, selfExePath))
                     {
-                        EngineFileName = Path.GetFullPath(standaloneExe),
-                        ServerTargetPath = Path.GetFullPath(standaloneExe),
-                        WorkingDirectory = dir,
-                        IsJsScript = false,
-                        IsManualOverride = false
-                    };
+                        return new ResolvedServerEngine
+                        {
+                            EngineFileName = Path.GetFullPath(standaloneExe),
+                            ServerTargetPath = Path.GetFullPath(standaloneExe),
+                            WorkingDirectory = dir,
+                            IsJsScript = false,
+                            IsManualOverride = false
+                        };
+                    }
                 }
             }
 
@@ -1464,8 +1476,8 @@ namespace AlkamelMagazineManager
         {
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
-                dlg.Title = "اختر ملف سيرفر استراحة الكامل (Alkamel-Server.exe أو server.js)";
-                dlg.Filter = "ملفات السيرفر (Alkamel-Server.exe;Alkamel-Magazine.exe;server.js)|Alkamel-Server.exe;Alkamel-Magazine.exe;server.js|ملفات تنفيذية (*.exe)|*.exe|ملفات JavaScript (*.js)|*.js|كل الملفات (*.*)|*.*";
+                dlg.Title = "اختر ملف سيرفر استراحة الكامل (Alkamel-Server.exe أو Majalat-Alkamel-Server-Build10.exe أو server.js)";
+                dlg.Filter = "ملفات السيرفر (Alkamel-Server.exe;Majalat-Alkamel-Server-Build10.exe;server.js)|Alkamel-Server.exe;Majalat-Alkamel-Server-Build10.exe;Alkamel-Magazine.exe;server.js|ملفات تنفيذية (*.exe)|*.exe|ملفات JavaScript (*.js)|*.js|كل الملفات (*.*)|*.*";
                 dlg.CheckFileExists = true;
                 dlg.Multiselect = false;
                 if (!string.IsNullOrEmpty(_baseDir) && Directory.Exists(_baseDir))
@@ -1726,8 +1738,8 @@ namespace AlkamelMagazineManager
                     ? "\nتنبيه: يبدو أنك فتحت البرنامج من داخل ملف ZIP مضغوط مباشرة. يرجى فك ضغط الحزمة بالكامل أولاً في مجلد واحد.\n"
                     : "";
                 DialogResult choice = MessageBox.Show(
-                    "لم يتم العثور على Alkamel-Server.exe أو server.js أو Alkamel-Magazine.exe (النسخة المدمجة).\n" +
-                    "تم البحث تلقائياً في: المجلد الحالي، المجلد الأب، والمجلدات server/ و dist/ و resources/." +
+                    "لم يتم العثور على Alkamel-Server.exe أو Majalat-Alkamel-Server-Build10.exe أو server.js.\n" +
+                    "تم البحث تلقائياً في: المجلد الحالي، المجلد الأب، والمجلدات server/ و dist/ و resources/ و Majalat-Alkamel-Server-Build10/." +
                     zipHint + "\n" +
                     "هل تريد اختيار ملف السيرفر يدوياً الآن؟ (سيتم حفظ المسار تلقائياً للتشغيلات القادمة)",
                     "ملف السيرفر مفقود",

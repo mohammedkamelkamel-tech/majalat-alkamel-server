@@ -14,8 +14,8 @@ if not "%~1"=="" (
 )
 
 echo ====================================================================
-echo   مجلة الكامل — إعداد جدار حماية Windows لأي بورت مختار
-echo   Alkamel Magazine — Windows Firewall Setup (Port Selection)
+echo   استراحة الكامل — إعداد جدار حماية Windows لأي بورت مختار
+echo   Alkamel Straha — Windows Firewall Setup (Port Selection)
 echo ====================================================================
 echo.
 echo   [Enter] فتح البورت المحفوظ حالياً (%CURRENT_PORT%)

@@ -1027,7 +1027,7 @@ function createReportsService({
       const lines = [];
       const pushRow = (arr) => lines.push(arr.map(sanitizeCsvCell).join(','));
 
-      pushRow(['تقرير مجلة الكامل التنفيذي', overview.report.periodLabel, overview.generatedAt]);
+      pushRow(['تقرير استراحة الكامل التنفيذي', overview.report.periodLabel, overview.generatedAt]);
       pushRow([]);
       pushRow(['المؤشر', 'القيمة']);
       pushRow(['عدد المستخدمين', overview.kpis.usersCount]);
@@ -1096,7 +1096,7 @@ function createReportsService({
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
-  <title>تقرير مجلة الكامل — ${escapeHtml(overview.report.periodLabel)}</title>
+  <title>تقرير استراحة الكامل — ${escapeHtml(overview.report.periodLabel)}</title>
   <style>
     body { font-family: Tahoma, Arial, sans-serif; background: #f8fafc; color: #0f172a; margin: 24px; line-height: 1.6; }
     h1, h2 { margin: 0 0 10px; color: #0c4a6e; }

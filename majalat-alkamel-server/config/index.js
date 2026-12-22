@@ -18,7 +18,7 @@ const MAX_CUSTOM_PORT = 65535;
 
 const DEFAULT_CONFIG = {
   app: {
-    name: 'مجلة الكامل',
+    name: 'استراحة الكامل',
     subtitle: 'المكتبة المحلية المتكاملة',
     version: '2.1.0',
     language: 'ar',

@@ -20,7 +20,7 @@ if not "%~1"=="" (
 :MENU
 cls
 echo ====================================================================
-echo   Alkamel Magazine - Windows 10 Local Server Control Panel
+echo   Alkamel Straha (استراحة الكامل) - Local Server Control Panel
 echo   Default Address: http://10.10.10.10:3000  ^|  Status: /status
 echo ====================================================================
 echo.
@@ -56,19 +56,25 @@ if %errorlevel%==0 (
     exit /b 0
 )
 
-if exist "%BASE_DIR%\Alkamel-Magazine.exe" (
-    start "Alkamel Magazine Server" /D "%BASE_DIR%" /MIN "%BASE_DIR%\Alkamel-Magazine.exe"
+if exist "%BASE_DIR%\Alkamel-Straha.exe" (
+    start "Alkamel Straha Server" /D "%BASE_DIR%" /MIN "%BASE_DIR%\Alkamel-Straha.exe"
+) else if exist "%BASE_DIR%\dist\Alkamel-Straha.exe" (
+    start "Alkamel Straha Server" /D "%BASE_DIR%" /MIN "%BASE_DIR%\dist\Alkamel-Straha.exe"
+) else if exist "%BASE_DIR%\Alkamel-Magazine.exe" (
+    start "Alkamel Straha Server" /D "%BASE_DIR%" /MIN "%BASE_DIR%\Alkamel-Magazine.exe"
 ) else if exist "%BASE_DIR%\dist\Alkamel-Magazine.exe" (
-    start "Alkamel Magazine Server" /D "%BASE_DIR%" /MIN "%BASE_DIR%\dist\Alkamel-Magazine.exe"
+    start "Alkamel Straha Server" /D "%BASE_DIR%" /MIN "%BASE_DIR%\dist\Alkamel-Magazine.exe"
+) else if exist "%BASE_DIR%\runtime\node.exe" (
+    start "Alkamel Straha Server" /D "%BASE_DIR%" /MIN "%BASE_DIR%\runtime\node.exe" "%BASE_DIR%\server.js"
 ) else (
-    start "Alkamel Magazine Server" /D "%BASE_DIR%" /MIN node "%BASE_DIR%\server.js"
+    start "Alkamel Straha Server" /D "%BASE_DIR%" /MIN node "%BASE_DIR%\server.js"
 )
 timeout /t 2 /nobreak >nul
 echo [OK] Start command issued. Check status at /status.
 exit /b 0
 
 :DO_STOP
-echo [INFO] Stopping Alkamel Magazine server...
+echo [INFO] Stopping Alkamel Straha server...
 schtasks /End /TN "%TASK_NAME%" >nul 2>&1
 if exist "%PID_FILE%" (
     for /f "usebackq delims=" %%P in (`powershell -NoProfile -Command "try { (Get-Content '%PID_FILE%' -Raw | ConvertFrom-Json).pid } catch { '' }"`) do (
@@ -79,7 +85,10 @@ if exist "%PID_FILE%" (
     )
     del /f /q "%PID_FILE%" >nul 2>&1
 ) else (
-    taskkill /IM "Alkamel-Magazine.exe" /F >nul 2>&1
+    taskkill /IM "Alkamel-Server.exe" /T /F >nul 2>&1
+    taskkill /IM "Majalat-Alkamel-Server-Build10.exe" /T /F >nul 2>&1
+    taskkill /IM "Alkamel-Straha.exe" /T /F >nul 2>&1
+    taskkill /IM "Alkamel-Magazine.exe" /T /F >nul 2>&1
     echo [INFO] Stop command completed.
 )
 exit /b 0

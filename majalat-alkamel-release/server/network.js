@@ -129,7 +129,7 @@ function checkPortAvailability(port, bindAddress = '0.0.0.0', activePort = null)
       port: targetPort,
       bindHost: resolvedBind,
       reason: 'ACTIVE_SELF',
-      message: `المنفذ ${targetPort} هو المنفذ النشط حالياً لسيرفر مجلة الكامل.`
+      message: `المنفذ ${targetPort} هو المنفذ النشط حالياً لسيرفر استراحة الكامل.`
     });
   }
 

@@ -14,8 +14,8 @@ for /f "usebackq tokens=1,2 delims==" %%a in (`powershell -NoProfile -ExecutionP
 )
 
 echo ====================================================================
-echo   مجلة الكامل — التشغيل السريع واختيار البورت وجدار الحماية
-echo   Alkamel Magazine — One-Click Port Selection, Firewall ^& Launcher
+echo   استراحة الكامل — التشغيل السريع واختيار البورت وجدار الحماية
+echo   Alkamel Straha — One-Click Port Selection, Firewall ^& Launcher
 echo ====================================================================
 echo.
 
@@ -111,12 +111,12 @@ echo ====================================================================
 echo.
 
 set "MANAGER_EXE="
-for %%M in ("%~dp0Alkamel-Magazine.exe" "%~dp0dist\Alkamel-Magazine.exe" "%~dp0server\Alkamel-Magazine.exe" "%~dp0resources\Alkamel-Magazine.exe") do (
+for %%M in ("%~dp0Alkamel-Straha.exe" "%~dp0dist\Alkamel-Straha.exe" "%~dp0Alkamel-Magazine.exe" "%~dp0dist\Alkamel-Magazine.exe" "%~dp0server\Alkamel-Straha.exe" "%~dp0resources\Alkamel-Straha.exe") do (
     if not defined MANAGER_EXE if exist "%%~fM" set "MANAGER_EXE=%%~fM"
 )
 
 set "SERVER_EXE="
-for %%S in ("%~dp0Alkamel-Server.exe" "%~dp0server\Alkamel-Server.exe" "%~dp0dist\Alkamel-Server.exe" "%~dp0resources\Alkamel-Server.exe" "%~dp0..\Alkamel-Server.exe") do (
+for %%S in ("%~dp0Alkamel-Server.exe" "%~dp0Majalat-Alkamel-Server-Build10.exe" "%~dp0Majalat-Alkamel-Server-Build10\Majalat-Alkamel-Server-Build10.exe" "%~dp0server\Alkamel-Server.exe" "%~dp0dist\Alkamel-Server.exe" "%~dp0resources\Alkamel-Server.exe" "%~dp0..\Alkamel-Server.exe") do (
     if not defined SERVER_EXE if exist "%%~fS" set "SERVER_EXE=%%~fS"
 )
 
@@ -132,7 +132,7 @@ for %%N in ("%~dp0runtime\node.exe" "%~dp0server\runtime\node.exe" "%~dp0resourc
 
 if defined MANAGER_EXE (
     if not defined SERVER_EXE if not defined SERVER_JS (
-        echo [WARN] لم يُعثر على Alkamel-Server.exe أو server.js بجانب المدير؛ يمكنك تحديده من زر التصفح داخل النافذة.
+        echo [WARN] لم يُعثر على Alkamel-Server.exe أو Majalat-Alkamel-Server-Build10.exe أو server.js بجانب المدير؛ يمكنك تحديده من زر التصفح داخل النافذة.
     )
     echo [START] فتح مدير استراحة الكامل ^(%MANAGER_EXE%^) على البورت %SELECTED_PORT% ...
     start "" "%MANAGER_EXE%" --port %SELECTED_PORT%
@@ -146,7 +146,7 @@ if defined MANAGER_EXE (
     echo [START] تشغيل %SERVER_JS% على البورت %SELECTED_PORT% ...
     "%NODE_BIN%" "%SERVER_JS%" --port %SELECTED_PORT%
 ) else (
-    echo [ERROR] لم يتم العثور على Alkamel-Magazine.exe أو Alkamel-Server.exe أو server.js في المجلد الحالي أو server\ أو dist\ أو resources\ أو المجلد الأب.
+    echo [ERROR] لم يتم العثور على Alkamel-Straha.exe أو Alkamel-Server.exe أو Majalat-Alkamel-Server-Build10.exe أو server.js.
 )
 
 echo.

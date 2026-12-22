@@ -26,8 +26,9 @@ const { pipeline } = require('stream/promises');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const WORKSPACE_DIR = path.resolve(ROOT_DIR, '..');
-const DEFAULT_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Magazine.exe');
+const DEFAULT_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Straha.exe');
 const STRAHA_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Straha.exe');
+const LEGACY_MANAGER_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Magazine.exe');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const SERVER_ENGINE_OUTPUT = path.join(DIST_DIR, 'Alkamel-Server.exe');
 const GUI_SOURCE_PATH = path.join(ROOT_DIR, 'windows-gui', 'AlkamelManager.cs');
@@ -556,13 +557,18 @@ function compileDesktopManagerExe(outputPath) {
     throw new Error(`Compiled desktop manager EXE is unexpectedly small (${exeStat.size} bytes).`);
   }
 
-  // Also emit branded Alkamel-Straha.exe right next to outputPath with the exact same embedded icon & resources
-  const brandedStrahaPath = path.join(path.dirname(outputPath), 'Alkamel-Straha.exe');
+  // Ensure both unified Alkamel-Straha.exe and compatibility Alkamel-Magazine.exe exist with the exact same embedded icon & logo
+  const outDir = path.dirname(outputPath);
+  const brandedStrahaPath = path.join(outDir, 'Alkamel-Straha.exe');
+  const legacyMagPath = path.join(outDir, 'Alkamel-Magazine.exe');
   if (path.resolve(outputPath) !== path.resolve(brandedStrahaPath)) {
     fs.copyFileSync(outputPath, brandedStrahaPath);
   }
+  if (path.resolve(outputPath) !== path.resolve(legacyMagPath)) {
+    fs.copyFileSync(outputPath, legacyMagPath);
+  }
 
-  console.log(`[GUI]   Compiled Alkamel-Straha.exe & Alkamel-Magazine.exe desktop manager (${(exeStat.size / 1024).toFixed(1)} KB)`);
+  console.log(`[GUI]   Compiled Alkamel-Straha.exe (+ Alkamel-Magazine.exe alias) desktop manager (${(exeStat.size / 1024).toFixed(1)} KB)`);
   return { compiled: true, bytes: exeStat.size, iconEmbedded: fs.existsSync(MANAGER_ICON_PATH), logoEmbedded: fs.existsSync(MANAGER_LOGO_PATH) };
 }
 
@@ -631,9 +637,8 @@ function buildPortableLauncherFallback(outputPath) {
   }
 
   // Keep Alkamel-Straha.exe & Alkamel-Magazine.exe paired right next to server.js and runtime\node.exe inside portable-payload too
-  const pairedGuiInPayload = path.join(PORTABLE_PAYLOAD_DIR, path.basename(outputPath));
-  fs.copyFileSync(outputPath, pairedGuiInPayload);
   fs.copyFileSync(outputPath, path.join(PORTABLE_PAYLOAD_DIR, 'Alkamel-Straha.exe'));
+  fs.copyFileSync(outputPath, path.join(PORTABLE_PAYLOAD_DIR, 'Alkamel-Magazine.exe'));
   if (!fs.existsSync(path.join(PORTABLE_PAYLOAD_DIR, 'server.js')) || !fs.existsSync(bundledNodeExe)) {
     throw new Error('Portable payload verification failed: missing server.js or runtime\\node.exe beside Alkamel-Straha.exe.');
   }
@@ -669,7 +674,7 @@ async function main() {
   const meta = getInstalledPkgFetchMeta();
 
   console.log('============================================================');
-  console.log('  Alkamel Magazine - Windows x64 Prebuilt EXE Builder');
+  console.log('  Alkamel Straha (استراحة الكامل) - Windows x64 EXE Builder');
   console.log('  Policy: NEVER build Node.js base binary from source');
   console.log('============================================================');
 
@@ -757,10 +762,10 @@ async function main() {
         timestamp: new Date().toISOString()
       };
       writeBuildManifest(manifest);
-      console.log(`\n[SUCCESS] Standalone Alkamel-Magazine.exe built with verified prebuilt ${candidate.target} (GUI: ${desktopGuiIncluded ? 'Yes' : 'No'}, Engine: ${(engineSize / (1024 * 1024)).toFixed(1)} MB)`);
+      console.log(`\n[SUCCESS] Unified Alkamel-Straha.exe built with verified prebuilt ${candidate.target} (GUI: ${desktopGuiIncluded ? 'Yes' : 'No'}, Engine: ${(engineSize / (1024 * 1024)).toFixed(1)} MB)`);
       appendStepSummary([
-        '### Windows EXE Build Result',
-        `- Mode: **Standalone \`@yao-pkg/pkg\` Engine + Native Dark Windows Manager GUI**`,
+        '### Windows EXE Build Result (استراحة الكامل)',
+        `- Mode: **Standalone \`@yao-pkg/pkg\` Engine + Native Dark Windows Manager GUI (\`Alkamel-Straha.exe\`)**`,
         `- Verified Prebuilt Target: **\`${candidate.target}\` (${candidate.nodeVersion}, release \`${candidate.releaseTag}\`)**`,
         `- Engine Size: **${(engineSize / (1024 * 1024)).toFixed(1)} MB** | Desktop Manager GUI: **${desktopGuiIncluded ? 'Included' : 'Headless'}**`,
         '- Built from source: **No**'

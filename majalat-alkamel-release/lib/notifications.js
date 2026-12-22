@@ -382,7 +382,7 @@ function createNotificationsService({ getDb, announcementsDir, broadcastEvent, l
       : `محتوى جديد: ${cleanTitle || 'عنصر جديد'}`;
     const notifBody = isAutoScan && count > 1
       ? `اكتشف الماسح التلقائي محتوى جديداً في قسم «${sectionName || 'المكتبة'}» وهو جاهز للتصفح الآن.`
-      : `تم نشر «${cleanTitle}» في قسم «${sectionName || 'مجلة الكامل'}». اضغط للمشاهدة الآن.`;
+      : `تم نشر «${cleanTitle}» في قسم «${sectionName || 'استراحة الكامل'}». اضغط للمشاهدة الآن.`;
     const link = itemId ? `#/item/${Number(itemId)}` : (sectionId ? `#/section/${Number(sectionId)}` : '#/');
 
     try {

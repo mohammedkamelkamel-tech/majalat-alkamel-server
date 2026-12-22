@@ -733,6 +733,7 @@
     .pill-blue { background: #3b82f6; color: #fff; }
     .pill-green { background: #16a34a; color: #fff; }
     .pill-amber { background: #d97706; color: #fff; }
+    .pill-purple { background: #7c3aed; color: #fff; }
     .pill-slate { background: rgba(15, 23, 42, 0.82); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.25); }
     .sec-path-line {
       font-size: 11px;
@@ -5250,20 +5251,25 @@
         <p style="margin-bottom:16px; color:var(--muted);">مجلد البوسترات: <code class="ltr">${esc(d.postersDir)}</code></p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
           <input id="bkLabelInput" class="input" style="max-width:240px;" placeholder="تسمية النسخة (اختياري، مثل before-update)" />
-          <button class="btn btn-primary" onclick="createServerBackup()">+ إنشاء نسخة احتياطية على السيرفر</button>
-          <button class="btn btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backup', 'alkamel-magazine-backup.db')">⬇ تنزيل magazine.db الحالي</button>
+          <button class="btn btn-primary" onclick="createServerBackup()">+ إنشاء نسخة احتياطية (.db)</button>
+          <button class="btn btn-primary" style="background:linear-gradient(135deg,#7c3aed,#4f46e5);" onclick="createZipServerBackup(true)">📦 تصدير وحفظ نسخة ZIP</button>
+          <button class="btn btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backup', 'alkamel-straha-backup.db')">⬇ تنزيل magazine.db الحالي</button>
           <button class="btn btn-green" onclick="vacuumDatabase()">⚡ ضغط وصيانة (VACUUM)</button>
         </div>
+        <p style="font-size:12px; color:var(--muted); margin-top:10px;">
+          حزمة ZIP تصدّر تلقائياً بنمط <code class="ltr">Alkamel-Straha-Backup-YYYY-MM-DD-&lt;id&gt;.zip</code> وتضم <code class="ltr">db/estra7ah.json</code> و <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code>.
+        </p>
       </div>
 
       <div class="panel">
         <div class="panel-title"><span>النسخ الاحتياطية المحفوظة على السيرفر (${snapshots.length})</span></div>
-        ${snapshots.length === 0 ? '<div class="empty-state">لا توجد نسخ احتياطية محفوظة بعد — اضغط «إنشاء نسخة احتياطية» أعلاه.</div>' : `
+        ${snapshots.length === 0 ? '<div class="empty-state">لا توجد نسخ احتياطية محفوظة بعد — اضغط «إنشاء نسخة احتياطية» أو «تصدير وحفظ نسخة ZIP» أعلاه.</div>' : `
           <div class="table-wrap"><table>
-            <thead><tr><th>اسم الملف</th><th>الحجم</th><th>تاريخ الإنشاء</th><th>إجراءات</th></tr></thead>
+            <thead><tr><th>اسم الملف</th><th>الصيغة</th><th>الحجم</th><th>تاريخ الإنشاء</th><th>إجراءات</th></tr></thead>
             <tbody>${snapshots.map((s) => `
               <tr>
                 <td class="ltr"><strong>${esc(s.name)}</strong></td>
+                <td><span class="pill ${s.format === 'zip' ? 'pill-purple' : 'pill-slate'}">${s.format === 'zip' ? 'ZIP' : 'SQLite'}</span></td>
                 <td><span class="pill pill-slate">${esc(s.sizeFormatted)}</span></td>
                 <td class="ltr" style="font-size:12px; color:var(--muted);">${esc(s.createdAt)}</td>
                 <td>
@@ -5280,12 +5286,12 @@
       </div>
 
       <div class="panel">
-        <div class="panel-title"><span>استعادة قاعدة البيانات من ملف خارجي (.db)</span></div>
+        <div class="panel-title"><span>استعادة النسخة الاحتياطية من ملف خارجي (.zip أو .db)</span></div>
         <p style="font-size:13px; color:var(--muted); margin-bottom:12px;">
-          قبل تنفيذ أي استعادة، يتحقق السيرفر من سلامة ملف SQLite وتوافق الجداول وينشئ تلقائياً نسخة أمان احتياطية (<code class="ltr">pre-restore-*.db</code>) للوضع الحالي.
+          يدعم السيرفر استعادة حزم النسخ الاحتياطي المضغوطة (<code class="ltr">.zip</code> المتضمنة <code class="ltr">db/estra7ah.json</code> وصور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> أو قاعدة SQLite) وكذلك ملفات <code class="ltr">.db</code> المباشرة. يتم فحص الأرشيف أمنياً وحفظ نسخة أمان تلقائية (<code class="ltr">pre-restore-*.db</code>) قبل التنفيذ.
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-          <input id="restoreFileInput" class="input" type="file" accept=".db,.sqlite,.sqlite3" style="max-width:340px;" />
+          <input id="restoreFileInput" class="input" type="file" accept=".zip,.db,.sqlite,.sqlite3" style="max-width:340px;" />
           <button class="btn btn-amber" onclick="uploadAndRestoreBackup()">↺ استعادة من الملف المحدد</button>
         </div>
       </div>
@@ -5295,17 +5301,44 @@
   async function createServerBackup() {
     try {
       const label = (document.getElementById('bkLabelInput')?.value || '').trim() || 'manual';
-      const res = await api('/api/admin/database/backups', { method: 'POST', body: { label } });
+      const res = await api('/api/admin/database/backups', { method: 'POST', body: { label, format: 'db' } });
       toast(`تم إنشاء النسخة الاحتياطية: ${res.snapshot?.name || ''}`);
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
   }
 
+  async function createZipServerBackup(autoDownload = true) {
+    try {
+      const label = (document.getElementById('bkLabelInput')?.value || '').trim();
+      const res = await api('/api/admin/database/backups/zip', { method: 'POST', body: { label } });
+      const snap = res.snapshot || {};
+      const st = snap.stats || {};
+      toast(`تم إنشاء حزمة ZIP بنجاح: ${snap.name || ''} (الأقسام: ${st.sectionsCount || 0}، الصور: ${(st.secsImagesCount || 0) + (st.extsImagesCount || 0)})`);
+      if (autoDownload && snap.downloadUrl && snap.name) {
+        downloadAuthenticatedFile(snap.downloadUrl, snap.name);
+      }
+      renderCurrentView();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  function formatRestoreSuccessMessage(res) {
+    if (res && res.format === 'zip') {
+      const parts = [];
+      if (res.sectionsImported) parts.push(`الأقسام: ${res.sectionsImported}`);
+      const totalItems = (res.itemsImported || 0) + (res.extensionsImported || 0);
+      if (totalItems) parts.push(`العناصر: ${totalItems}`);
+      if (res.imagesRestored) parts.push(`الصور: ${res.imagesRestored}`);
+      const summary = parts.length ? ` (${parts.join(' • ')})` : '';
+      return `تمت استعادة حزمة ZIP بنجاح${summary} — نسخة الأمان: ${res.safetyBackupName || ''}`;
+    }
+    return `تمت استعادة قاعدة البيانات بنجاح (نسخة الأمان: ${res?.safetyBackupName || ''})`;
+  }
+
   async function restoreServerBackup(name) {
-    if (!confirm(`استعادة قاعدة البيانات من النسخة «${name}»؟ سيتم حفظ نسخة أمان تلقائية للبيانات الحالية قبل الاستبدال.`)) return;
+    if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم حفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
     try {
       const res = await api('/api/admin/database/restore', { method: 'POST', body: { backupName: name } });
-      toast(`تمت الاستعادة بنجاح (نسخة الأمان: ${res.safetyBackupName})`);
+      toast(formatRestoreSuccessMessage(res));
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
   }
@@ -5322,20 +5355,27 @@
   async function uploadAndRestoreBackup() {
     const input = document.getElementById('restoreFileInput');
     const file = input?.files && input.files[0];
-    if (!file) return toast('اختر ملف قاعدة بيانات (.db) أولاً', 'err');
-    if (!confirm(`استعادة قاعدة البيانات من الملف «${file.name}»؟ سيتم إنشاء نسخة أمان تلقائية للوضع الحالي أولاً.`)) return;
+    if (!file) return toast('اختر ملف نسخة احتياطية (.zip أو .db) أولاً', 'err');
+    const lowerName = String(file.name || '').toLowerCase();
+    if (!/\.(zip|db|sqlite|sqlite3)$/i.test(lowerName)) {
+      return toast('الصيغة غير مدعومة — يرجى اختيار ملف .zip أو .db', 'err');
+    }
+    if (!confirm(`استعادة البيانات من الملف «${file.name}»؟ سيتم إنشاء نسخة أمان تلقائية للوضع الحالي أولاً.`)) return;
     try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error('تعذر قراءة الملف المختار.'));
-        reader.readAsDataURL(file);
-      });
-      const res = await api('/api/admin/database/restore', {
+      const binaryBody = await file.arrayBuffer();
+      const res = await fetch('/api/admin/database/restore', {
         method: 'POST',
-        body: { backupBase64: dataUrl, fileName: file.name }
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-Backup-File-Name': encodeURIComponent(file.name)
+        },
+        body: binaryBody
       });
-      toast(`تمت استعادة قاعدة البيانات بنجاح (نسخة الأمان: ${res.safetyBackupName})`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `فشلت الاستعادة (HTTP ${res.status})`);
+      toast(formatRestoreSuccessMessage(data));
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
   }
@@ -5349,7 +5389,7 @@
           <li><strong>ربط الأقسام بالأقراص:</strong> افتح «ترتيب الأقسام» واضغط تعديل على أي قسم لإضافة مسار واحد أو أكثر من قرص Windows (مثل <code class="ltr">H:\افلام\عربي</code>).</li>
           <li><strong>حماية العناصر اليدوية:</strong> عند ضبط القسم على «كلاهما معاً» أو «يدوي»، يحافظ الفحص التلقائي على جميع المواد والمقالات والروابط المضافة يدوياً ولا يحذفها أبداً.</li>
           <li><strong>البوسترات التلقائية:</strong> ضع صورة باسم <code class="ltr">poster.jpg</code> أو <code class="ltr">cover.png</code> داخل أي مجلد على القرص ليعتمدها السيرفر تلقائياً، أو ارفع بوستراً مخصصاً من لوحة الإدارة.</li>
-          <li><strong>النسخة المستقلة لـ Windows:</strong> ملف <code class="ltr">Alkamel-Magazine.exe</code> يحفظ <code class="ltr">magazine.db</code> و <code class="ltr">uploads/posters</code> بجانبه مباشرة دون الحاجة لتثبيت Node.js أو أي ملفات <code class="ltr">.node</code>.</li>
+          <li><strong>النسخة المستقلة لـ Windows:</strong> ملف <code class="ltr">Alkamel-Straha.exe</code> يحفظ <code class="ltr">magazine.db</code> و <code class="ltr">uploads/posters</code> بجانبه مباشرة دون الحاجة لتثبيت Node.js أو أي ملفات <code class="ltr">.node</code>.</li>
         </ul>
       </div>
     `;
@@ -5361,7 +5401,7 @@
       <div class="page-head"><div class="page-title">تحديث النظام</div></div>
       <div class="panel">
         <p style="margin-bottom:10px;">الإصدار المثبت حالياً: <span class="pill pill-green">v${esc(d.version)}</span></p>
-        <p style="color:var(--muted); margin-bottom:12px;">يتم بناء حزمة Windows التنفيذية (<code class="ltr">Alkamel-Magazine.exe</code>) تلقائياً عبر GitHub Actions عند تحديث الكود، ويمكن استبدال الملف التنفيذي بجانب <code class="ltr">magazine.db</code> و <code class="ltr">uploads/posters</code> دون فقدان أي بيانات.</p>
+        <p style="color:var(--muted); margin-bottom:12px;">يتم بناء حزمة Windows التنفيذية (<code class="ltr">Alkamel-Straha.exe</code>) تلقائياً عبر GitHub Actions عند تحديث الكود، ويمكن استبدال الملف التنفيذي بجانب <code class="ltr">magazine.db</code> و <code class="ltr">uploads/posters</code> دون فقدان أي بيانات.</p>
       </div>
     `;
   }

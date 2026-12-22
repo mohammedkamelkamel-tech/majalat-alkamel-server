@@ -266,7 +266,7 @@ class SqlJsAdapter {
 
       const missing = REQUIRED_CORE_TABLES.filter((t) => !tableSet.has(t));
       if (missing.length > 0) {
-        throw new Error(`النسخة الاحتياطية لا تحتوي على جداول مجلة الكامل الأساسية (${missing.join(', ')}).`);
+        throw new Error(`النسخة الاحتياطية لا تحتوي على جداول استراحة الكامل الأساسية (${missing.join(', ')}).`);
       }
 
       // Swap safely and ensure any newer schema migrations exist

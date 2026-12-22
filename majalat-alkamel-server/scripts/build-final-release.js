@@ -155,7 +155,7 @@ function verifyOfflinePublicAssets(publicDir) {
 
 function buildFinalRelease() {
   console.log('============================================================');
-  console.log('  بناء حزمة الإصدار النهائي — مجلة الكامل (Windows 10 LAN)');
+  console.log('  بناء حزمة الإصدار النهائي — استراحة الكامل (Windows 10 LAN)');
   console.log('============================================================');
 
   // Safely recreate ONLY the target release output folder (never touch SOURCE_DIR!)
@@ -225,14 +225,18 @@ function buildFinalRelease() {
     throw new Error('ملف server.js مفقود من حزمة الإنتاج!');
   }
 
-  // If Windows EXE artifacts were built in dist/, copy both Manager and Server together into RELEASE_DIR
-  const distManagerExe = path.join(SOURCE_DIR, 'dist', 'Alkamel-Magazine.exe');
-  const distServerExe = path.join(SOURCE_DIR, 'dist', 'Alkamel-Server.exe');
-  if (fs.existsSync(distManagerExe)) {
-    fs.copyFileSync(distManagerExe, path.join(RELEASE_DIR, 'Alkamel-Magazine.exe'));
-  }
-  if (fs.existsSync(distServerExe)) {
-    fs.copyFileSync(distServerExe, path.join(RELEASE_DIR, 'Alkamel-Server.exe'));
+  // If Windows EXE artifacts were built in dist/, copy Manager and Server together into RELEASE_DIR
+  const distExecutables = [
+    'Alkamel-Straha.exe',
+    'Alkamel-Magazine.exe',
+    'Alkamel-Server.exe',
+    'Majalat-Alkamel-Server-Build10.exe'
+  ];
+  for (const exeName of distExecutables) {
+    const srcExe = path.join(SOURCE_DIR, 'dist', exeName);
+    if (fs.existsSync(srcExe)) {
+      fs.copyFileSync(srcExe, path.join(RELEASE_DIR, exeName));
+    }
   }
 
   // 6. Initialize clean release SQLite database + initial verified backup inside RELEASE_DIR
@@ -269,7 +273,7 @@ function buildFinalRelease() {
   const totalBytes = allReleaseFiles.reduce((sum, f) => sum + f.size, 0);
 
   const manifest = {
-    product: 'مجلة الكامل (Majalat Alkamel)',
+    product: 'استراحة الكامل (Alkamel Straha)',
     edition: 'Windows 10 Offline LAN Final Release',
     version: pkgJson.version || '2.0.0',
     builtAt: new Date().toISOString(),

@@ -59,6 +59,7 @@ const {
   resolveSafeBackupPath,
   listBackupSnapshots,
   createBackupSnapshot,
+  createZipBackupSnapshot,
   deleteBackupSnapshot,
   restoreBackupBuffer,
   restoreBackupSnapshot
@@ -176,6 +177,8 @@ const logger = createLogger(LOGS_DIR);
 let db = null;
 let activeDbPath = DB_PATH;
 let activeBackupsDir = BACKUPS_DIR;
+let activeUploadsDir = UPLOADS_DIR;
+let activePostersDir = POSTERS_DIR;
 
 const chatEngine = createChatEngine({
   getDb: () => db,
@@ -704,20 +707,20 @@ function bootstrapInitialData() {
   ];
   for (const d of starterDirs) fs.mkdirSync(d, { recursive: true });
 
-  const guideFile = path.join(DEFAULT_LIBRARY_DIR, 'مقالات وتقارير', 'دليل تشغيل مجلة الكامل.txt');
+  const guideFile = path.join(DEFAULT_LIBRARY_DIR, 'مقالات وتقارير', 'دليل تشغيل استراحة الكامل.txt');
   if (!fs.existsSync(guideFile)) {
     fs.writeFileSync(
       guideFile,
       [
-        'مرحباً بكم في منصة مجلة الكامل المحلية!',
+        'مرحباً بكم في منصة استراحة الكامل المحلية!',
         '',
-        'تتيح لك مجلة الكامل تصفح المجلدات الهرمية ومشاهدة الأفلام والمسلسلات وتحميل البرامج بسرعة الشبكة المحلية الكاملة.',
+        'تتيح لك استراحة الكامل تصفح المجلدات الهرمية ومشاهدة الأفلام والمسلسلات وتحميل البرامج بسرعة الشبكة المحلية الكاملة.',
         '',
         'لإدارة الأقسام والمجلدات:',
         '1. ادخل إلى لوحة الإدارة عبر /admin وسجّل الدخول.',
         '2. افتح قسم «ترتيب الأقسام» (/admin/sections) لربط أقسامك بمسارات قرص Windows مثل H:\\افلام\\افلام عربي\\2025 عربي.',
         '3. قسم «أفلام» مربوط تلقائياً بمسار قرص ADATA (H:\\افلام\\افلام عربي\\2025 عربي) مع تفعيل الفحص التلقائي والإضافة اليدوية معاً.',
-        '4. للمشاهدة السلسة على أندرويد، تتوفر أزرار الفتح المباشر في VLC و MX Player بجانب المشغل المدمج.'
+        '4. للمشاهدة السلسة على الجوال والحاسوب، استخدم المشغل المدمج المزوّد بوضع ملء الشاشة وأزرار السابق/التالي والتحميل المباشر.'
       ].join('\n'),
       'utf8'
     );
@@ -794,7 +797,7 @@ function bootstrapInitialData() {
       INSERT INTO news_items (title, body, level, is_active)
       VALUES (?, ?, 'success', 1)
     `).run(
-      'أهلاً بكم في الإصدار الجديد من مجلة الكامل',
+      'أهلاً بكم في الإصدار الجديد من استراحة الكامل',
       'تم ربط قسم «أفلام» بمسار مكتبة الأفلام العربية 2025 مع الفحص التلقائي الهرمي للمجلدات والمشغل السريع.'
     );
   });
@@ -2273,14 +2276,23 @@ app.use('/uploads/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: tr
 app.use('/uploads/avatars', express.static(AVATARS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
 app.use('/uploads/announcements', express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
 app.use('/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
-app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), { maxAge: '1h', etag: true, dotfiles: 'deny' }));
+app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), {
+  maxAge: '1h',
+  etag: true,
+  dotfiles: 'deny',
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.js') || filePath.endsWith('.css')) {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    }
+  }
+}));
 app.use(express.static(PUBLIC_DIR, {
   index: 'index.html',
   dotfiles: 'deny',
   etag: true,
   setHeaders: (res, filePath) => {
     if (filePath.endsWith('.html')) {
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     }
   }
 }));
@@ -4279,9 +4291,9 @@ app.post('/api/auth/login', (req, res) => {
     eventType: 'login_success',
     ipAddress: meta.ipAddress,
     userAgent: meta.userAgent,
-    details: 'تسجيل دخول ناجح إلى مجلة الكامل'
+    details: 'تسجيل دخول ناجح إلى استراحة الكامل'
   });
-  logActivity(db, row.username, 'تسجيل دخول', 'دخول ناجح إلى واجهة مجلة الكامل');
+  logActivity(db, row.username, 'تسجيل دخول', 'دخول ناجح إلى واجهة استراحة الكامل');
 
   return res.json({
     ok: true,
@@ -4308,7 +4320,7 @@ app.post('/api/auth/logout', (req, res) => {
         eventType: 'logout',
         ipAddress: meta.ipAddress,
         userAgent: meta.userAgent,
-        details: 'تسجيل خروج من مجلة الكامل'
+        details: 'تسجيل خروج من استراحة الكامل'
       });
     }
   }
@@ -4593,9 +4605,9 @@ app.post('/api/admin/auth/login', (req, res) => {
     eventType: 'login_success',
     ipAddress: meta.ipAddress,
     userAgent: meta.userAgent,
-    details: 'دخول ناجح إلى لوحة إدارة مجلة الكامل'
+    details: 'دخول ناجح إلى لوحة إدارة استراحة الكامل'
   });
-  logActivity(db, user.username, 'تسجيل دخول', 'دخول ناجح إلى لوحة إدارة مجلة الكامل');
+  logActivity(db, user.username, 'تسجيل دخول', 'دخول ناجح إلى لوحة إدارة استراحة الكامل');
   res.json({
     ok: true,
     token,
@@ -5532,12 +5544,33 @@ app.post('/api/admin/server/vacuum-db', requireAdminAuth, requirePermission('dat
   res.json({ ok: true, dbSizeFormatted: formatFileSize(fs.existsSync(activeDbPath) ? fs.statSync(activeDbPath).size : 0) });
 });
 
-// Database Backup, Snapshots & Validated Restore APIs
+// Database Backup, Snapshots (DB + ZIP) & Validated Restore APIs
 app.get('/api/admin/database/backup', requireAdminAuth, requirePermission('database'), (req, res) => {
   db.persist(true);
   if (!fs.existsSync(activeDbPath)) return res.status(404).json({ error: 'ملف قاعدة البيانات غير موجود.' });
   logActivity(db, req.adminUser.username, 'نسخة احتياطية لقاعدة البيانات', 'تم تحميل نسخة من magazine.db');
-  res.download(activeDbPath, `alkamel-magazine-backup-${new Date().toISOString().slice(0, 10)}.db`);
+  res.download(activeDbPath, `alkamel-straha-backup-${new Date().toISOString().slice(0, 10)}.db`);
+});
+
+app.get('/api/admin/database/backup-zip', requireAdminAuth, requirePermission('database'), (req, res) => {
+  try {
+    const label = String(req.query?.label || '').trim();
+    const snap = createZipBackupSnapshot(db, activeBackupsDir, {
+      postersDir: activePostersDir,
+      uploadsDir: activeUploadsDir,
+      label
+    });
+    logActivity(
+      db,
+      req.adminUser.username,
+      'تصدير نسخة احتياطية ZIP',
+      `${snap.name} (الأقسام: ${snap.stats.sectionsCount}، العناصر: ${snap.stats.itemsCount}، الصور: ${snap.stats.secsImagesCount + snap.stats.extsImagesCount})`
+    );
+    return res.download(snap.path, snap.name);
+  } catch (err) {
+    logger.error('فشل تصدير النسخة الاحتياطية ZIP', err, { actor: req.adminUser.username });
+    return res.status(500).json({ error: err.message || 'تعذر إنشاء حزمة النسخ الاحتياطي ZIP.' });
+  }
 });
 
 app.get('/api/admin/database/backups', requireAdminAuth, requirePermission('database'), (_req, res) => {
@@ -5557,16 +5590,58 @@ app.get('/api/admin/database/backups', requireAdminAuth, requirePermission('data
 });
 
 app.post('/api/admin/database/backups', requireAdminAuth, requirePermission('database'), (req, res) => {
-  const label = String(req.body?.label || 'manual').trim();
-  const snap = createBackupSnapshot(db, activeBackupsDir, label);
-  logActivity(db, req.adminUser.username, 'إنشاء نسخة احتياطية', snap.name);
-  res.status(201).json({
-    ok: true,
-    snapshot: {
-      ...snap,
-      sizeFormatted: formatFileSize(snap.sizeBytes) || `${snap.sizeBytes} B`
-    }
-  });
+  try {
+    const label = String(req.body?.label || 'manual').trim();
+    const format = String(req.body?.format || 'db').trim().toLowerCase();
+    const snap = format === 'zip'
+      ? createZipBackupSnapshot(db, activeBackupsDir, {
+          postersDir: activePostersDir,
+          uploadsDir: activeUploadsDir,
+          label
+        })
+      : createBackupSnapshot(db, activeBackupsDir, label);
+
+    logActivity(db, req.adminUser.username, format === 'zip' ? 'إنشاء نسخة احتياطية ZIP' : 'إنشاء نسخة احتياطية', snap.name);
+    res.status(201).json({
+      ok: true,
+      snapshot: {
+        ...snap,
+        sizeFormatted: formatFileSize(snap.sizeBytes) || `${snap.sizeBytes} B`,
+        downloadUrl: `/api/admin/database/backups/${encodeURIComponent(snap.name)}/download`
+      }
+    });
+  } catch (err) {
+    logger.error('فشل إنشاء النسخة الاحتياطية', err, { actor: req.adminUser.username });
+    res.status(500).json({ error: err.message || 'تعذر إنشاء النسخة الاحتياطية.' });
+  }
+});
+
+app.post('/api/admin/database/backups/zip', requireAdminAuth, requirePermission('database'), (req, res) => {
+  try {
+    const label = String(req.body?.label || '').trim();
+    const snap = createZipBackupSnapshot(db, activeBackupsDir, {
+      postersDir: activePostersDir,
+      uploadsDir: activeUploadsDir,
+      label
+    });
+    logActivity(
+      db,
+      req.adminUser.username,
+      'إنشاء نسخة احتياطية ZIP',
+      `${snap.name} (الأقسام: ${snap.stats.sectionsCount}، العناصر: ${snap.stats.itemsCount}، الصور: ${snap.stats.secsImagesCount + snap.stats.extsImagesCount})`
+    );
+    res.status(201).json({
+      ok: true,
+      snapshot: {
+        ...snap,
+        sizeFormatted: formatFileSize(snap.sizeBytes) || `${snap.sizeBytes} B`,
+        downloadUrl: `/api/admin/database/backups/${encodeURIComponent(snap.name)}/download`
+      }
+    });
+  } catch (err) {
+    logger.error('فشل إنشاء نسخة ZIP', err, { actor: req.adminUser.username });
+    res.status(500).json({ error: err.message || 'تعذر إنشاء النسخة الاحتياطية ZIP.' });
+  }
 });
 
 app.get('/api/admin/database/backups/:name/download', requireAdminAuth, requirePermission('database'), (req, res) => {
@@ -5588,31 +5663,67 @@ app.delete('/api/admin/database/backups/:name', requireAdminAuth, requirePermiss
   }
 });
 
-app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), (req, res) => {
-  try {
-    const backupName = String(req.body?.backupName || '').trim();
-    const backupBase64 = String(req.body?.backupBase64 || '').trim();
-    const fileName = String(req.body?.fileName || 'uploaded-backup.db').trim();
+const rawBackupUploadMiddleware = express.raw({
+  type: [
+    'application/octet-stream',
+    'application/zip',
+    'application/x-zip-compressed',
+    'application/x-zip',
+    'application/vnd.sqlite3',
+    'application/x-sqlite3',
+    'binary/octet-stream'
+  ],
+  limit: '100mb'
+});
 
+app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), rawBackupUploadMiddleware, (req, res) => {
+  try {
+    const restoreOpts = { postersDir: activePostersDir, uploadsDir: activeUploadsDir };
     let result;
-    if (backupName) {
-      result = restoreBackupSnapshot(db, activeBackupsDir, backupName);
-    } else if (backupBase64) {
-      const cleaned = backupBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-      const buf = Buffer.from(cleaned, 'base64');
-      if (buf.length > 50 * 1024 * 1024) {
-        return res.status(400).json({ error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (50MB).' });
+
+    if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+      let fileName = 'uploaded-backup.zip';
+      const rawHdr = String(req.headers['x-backup-file-name'] || '').trim();
+      if (rawHdr) {
+        try { fileName = decodeURIComponent(rawHdr); } catch (_e) { fileName = rawHdr; }
       }
-      result = restoreBackupBuffer(db, activeBackupsDir, buf, fileName);
+      if (req.body.length > 100 * 1024 * 1024) {
+        return res.status(400).json({ error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (100MB).' });
+      }
+      result = restoreBackupBuffer(db, activeBackupsDir, req.body, fileName, restoreOpts);
     } else {
-      return res.status(400).json({ error: 'يرجى تحديد نسخة محفوظة أو رفع ملف قاعدة بيانات (.db) للاستعادة.' });
+      const backupName = String(req.body?.backupName || '').trim();
+      const backupBase64 = String(req.body?.backupBase64 || '').trim();
+      const fileName = String(req.body?.fileName || 'uploaded-backup.db').trim();
+
+      if (backupName) {
+        result = restoreBackupSnapshot(db, activeBackupsDir, backupName, restoreOpts);
+      } else if (backupBase64) {
+        const cleaned = backupBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+        const buf = Buffer.from(cleaned, 'base64');
+        if (buf.length > 100 * 1024 * 1024) {
+          return res.status(400).json({ error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (100MB).' });
+        }
+        result = restoreBackupBuffer(db, activeBackupsDir, buf, fileName, restoreOpts);
+      } else {
+        return res.status(400).json({ error: 'يرجى تحديد نسخة محفوظة أو رفع ملف نسخة احتياطية (.zip أو .db) للاستعادة.' });
+      }
     }
 
+    try {
+      rebuildAllSearchIndexes(db);
+    } catch (_idxErr) {
+      // Non-fatal
+    }
+
+    const extraInfo = result.format === 'zip'
+      ? ` — ZIP (الأقسام: ${result.sectionsImported || 0}، العناصر: ${(result.itemsImported || 0) + (result.extensionsImported || 0)}، الصور: ${result.imagesRestored || 0})`
+      : '';
     logActivity(
       db,
       req.adminUser.username,
-      'استعادة قاعدة البيانات',
-      `تمت الاستعادة من ${result.restoredFrom} (نسخة أمان تلقائية: ${result.safetyBackupName})`,
+      'استعادة النسخة الاحتياطية',
+      `تمت الاستعادة من ${result.restoredFrom}${extraInfo} (نسخة أمان تلقائية: ${result.safetyBackupName})`,
       'warn'
     );
     res.json({
@@ -5621,8 +5732,8 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       sizeFormatted: formatFileSize(result.sizeBytes) || `${result.sizeBytes} B`
     });
   } catch (err) {
-    logger.error('فشل استعادة قاعدة البيانات', err, { actor: req.adminUser.username });
-    res.status(400).json({ error: err.message || 'فشل استعادة قاعدة البيانات.' });
+    logger.error('فشل استعادة النسخة الاحتياطية', err, { actor: req.adminUser.username });
+    res.status(400).json({ error: err.message || 'فشل استعادة النسخة الاحتياطية.' });
   }
 });
 
@@ -7006,6 +7117,7 @@ app.delete('/api/admin/messages/:id', requireAdminAuth, requirePermission('reque
 // 15. Admin SPA Routes (/admin, /admin/sections, etc.)
 // ============================================================================
 app.get(['/admin', '/admin/*'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.sendFile(path.join(PUBLIC_DIR, 'admin.html'));
 });
 app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: 'نقطة الـ API المطلوبة غير موجودة.' }));
@@ -7085,9 +7197,13 @@ async function startServer(options = {}) {
 
   activeDbPath = options.dbPath ? path.resolve(options.dbPath) : DB_PATH;
   activeBackupsDir = options.backupsDir ? path.resolve(options.backupsDir) : BACKUPS_DIR;
+  activeUploadsDir = options.uploadsDir ? path.resolve(options.uploadsDir) : UPLOADS_DIR;
+  activePostersDir = options.postersDir ? path.resolve(options.postersDir) : (options.uploadsDir ? path.join(activeUploadsDir, 'posters') : POSTERS_DIR);
   serverRuntime.skipConfigFileSave = Boolean(options.skipConfigFileSave);
   fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
   fs.mkdirSync(activeBackupsDir, { recursive: true });
+  fs.mkdirSync(activeUploadsDir, { recursive: true });
+  fs.mkdirSync(activePostersDir, { recursive: true });
 
   db = await createDatabase(activeDbPath, SQL_WASM_PATH);
   ensureDefaultSettings(db);
@@ -7172,7 +7288,7 @@ async function startServer(options = {}) {
     writePidFile(actualPort);
   }
 
-  logger.info('تم تشغيل سيرفر مجلة الكامل بنجاح', {
+  logger.info('تم تشغيل سيرفر استراحة الكامل بنجاح', {
     configuredHost: getConfiguredHost(),
     bindHost: effectiveBind,
     port: actualPort,
@@ -7186,7 +7302,7 @@ async function startServer(options = {}) {
     const lanList = getLanAddresses();
     console.log('');
     console.log('====================================================================');
-    console.log(`   مجلة الكامل (Alkamel Magazine) — الإصدار ${freshConfig.app.version}`);
+    console.log(`   استراحة الكامل (Alkamel Straha) — الإصدار ${freshConfig.app.version}`);
     console.log('   سيرفر محلي متكامل لنظام Windows 10 (LAN + RTL + Range Streaming)');
     console.log('====================================================================');
     console.log(`  وضع التشغيل       : ${IS_PKG ? 'Standalone Windows EXE (pkg + sql.js)' : 'Node.js Runtime (sql.js)'}`);
@@ -7229,7 +7345,7 @@ async function startServer(options = {}) {
         db.close();
         db = null;
       }
-      logger.info('تم إيقاف سيرفر مجلة الكامل بنظافة');
+      logger.info('تم إيقاف سيرفر استراحة الكامل بنظافة');
       resolve();
     });
   });
@@ -7287,7 +7403,7 @@ if (require.main === module) {
   }
 
   startServer(cliPort !== undefined ? { port: cliPort } : {}).catch((err) => {
-    logger.error('فشل تشغيل سيرفر مجلة الكامل', err);
+    logger.error('فشل تشغيل سيرفر استراحة الكامل', err);
     if (err && err.code === 'EADDRINUSE') {
       console.error(`[FATAL] المنفذ المحدد مشغول حالياً (${err.port || process.env.PORT || PORT}). اختر منفذاً آخر مثل 3000 أو 8080 أو 8090 أو 9090 عبر setup-and-run.bat أو start-magazine.bat أو المعامل --port 8080.`);
     } else if (err && err.code === 'EACCES') {

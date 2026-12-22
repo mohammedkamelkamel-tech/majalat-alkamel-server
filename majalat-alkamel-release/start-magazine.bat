@@ -18,7 +18,7 @@ if not "%~1"=="" (
 )
 
 echo ====================================================================
-echo   تشغيل مجلة الكامل — اختيار البورت (Port Selection)
+echo   تشغيل استراحة الكامل — اختيار البورت (Port Selection)
 echo ====================================================================
 echo   [Enter] التشغيل على البورت المحفوظ (%CURRENT_PORT%)
 echo   [1] 3000  (افتراضي)   [2] 8080   [3] 8090   [4] 9090
@@ -85,12 +85,12 @@ echo   إدارة الأقسام  : http://%SERVER_HOST%%PORT_SUFFIX%/admin/sect
 echo.
 
 set "MANAGER_EXE="
-for %%M in ("%~dp0Alkamel-Magazine.exe" "%~dp0dist\Alkamel-Magazine.exe" "%~dp0server\Alkamel-Magazine.exe" "%~dp0resources\Alkamel-Magazine.exe") do (
+for %%M in ("%~dp0Alkamel-Straha.exe" "%~dp0dist\Alkamel-Straha.exe" "%~dp0Alkamel-Magazine.exe" "%~dp0dist\Alkamel-Magazine.exe" "%~dp0server\Alkamel-Straha.exe" "%~dp0resources\Alkamel-Straha.exe") do (
     if not defined MANAGER_EXE if exist "%%~fM" set "MANAGER_EXE=%%~fM"
 )
 
 set "SERVER_EXE="
-for %%S in ("%~dp0Alkamel-Server.exe" "%~dp0server\Alkamel-Server.exe" "%~dp0dist\Alkamel-Server.exe" "%~dp0resources\Alkamel-Server.exe" "%~dp0..\Alkamel-Server.exe") do (
+for %%S in ("%~dp0Alkamel-Server.exe" "%~dp0Majalat-Alkamel-Server-Build10.exe" "%~dp0Majalat-Alkamel-Server-Build10\Majalat-Alkamel-Server-Build10.exe" "%~dp0server\Alkamel-Server.exe" "%~dp0dist\Alkamel-Server.exe" "%~dp0resources\Alkamel-Server.exe" "%~dp0..\Alkamel-Server.exe") do (
     if not defined SERVER_EXE if exist "%%~fS" set "SERVER_EXE=%%~fS"
 )
 
@@ -115,7 +115,7 @@ if defined MANAGER_EXE (
     "%NODE_BIN%" "%SERVER_JS%" --port %SELECTED_PORT%
     pause
 ) else (
-    echo [ERROR] لم يتم العثور على Alkamel-Magazine.exe أو Alkamel-Server.exe أو server.js.
+    echo [ERROR] لم يتم العثور على Alkamel-Straha.exe أو Alkamel-Server.exe أو Majalat-Alkamel-Server-Build10.exe أو server.js.
     pause
 )
 endlocal

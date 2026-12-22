@@ -4,14 +4,17 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ====================================================================
-echo    تثبيت وإعداد مجلة الكامل — الإصدار النهائي لنظام Windows 10
-echo    Alkamel Magazine Final Release Installer (Offline LAN Edition)
+echo    تثبيت وإعداد استراحة الكامل — الإصدار النهائي لنظام Windows 10
+echo    Alkamel Straha Final Release Installer (Offline LAN Edition)
 echo ====================================================================
 echo.
 
 REM 1. التحقق من وجود بيئة التشغيل (Node.js أو النسخة التنفيذية المستقلة)
 set "USE_EXE=0"
-if exist "%~dp0Alkamel-Magazine.exe" (
+if exist "%~dp0Alkamel-Straha.exe" (
+    set "USE_EXE=1"
+    echo [OK] تم العثور على الملف التنفيذي الموحد Alkamel-Straha.exe
+) else if exist "%~dp0Alkamel-Magazine.exe" (
     set "USE_EXE=1"
     echo [OK] تم العثور على الملف التنفيذي المستقل Alkamel-Magazine.exe
 ) else (
@@ -76,15 +79,15 @@ if /i "%DO_SHORT%"=="Y" (
 
 echo.
 echo ====================================================================
-echo   [نجاح] اكتمل تثبيت وإعداد مجلة الكامل بنجاح!
+echo   [نجاح] اكتمل تثبيت وإعداد استراحة الكامل بنجاح!
 echo --------------------------------------------------------------------
-echo   رابط المجلة      : http://%CFG_HOST%:%CFG_PORT%
+echo   رابط الاستراحة   : http://%CFG_HOST%:%CFG_PORT%
 echo   لوحة الإدارة     : http://%CFG_HOST%:%CFG_PORT%/admin
 echo   حالة السيرفر     : http://%CFG_HOST%:%CFG_PORT%/status
 echo   مسار الأفلام     : %CFG_MOVIES%
 echo ====================================================================
 echo.
-set /p "START_NOW=هل تريد تشغيل سيرفر مجلة الكامل الآن؟ (Y/N) [Y]: "
+set /p "START_NOW=هل تريد تشغيل سيرفر استراحة الكامل الآن؟ (Y/N) [Y]: "
 if /i "%START_NOW%"=="" set "START_NOW=Y"
 if /i "%START_NOW%"=="Y" (
     call "%~dp0start-server.bat"
