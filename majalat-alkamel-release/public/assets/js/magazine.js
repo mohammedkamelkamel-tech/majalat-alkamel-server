@@ -15,7 +15,7 @@
     config: {
       siteName: 'استراحة الكامل',
       siteSubtitle: 'المكتبة المحلية',
-      configuredUrl: 'http://10.10.10.10:8080',
+      configuredUrl: 'http://10.10.10.10:3000',
       defaultTheme: 'dark',
       showLiveButton: true,
       showNewBadge: true,
@@ -389,18 +389,6 @@
       const sep = String(url).includes('?') ? '&' : '?';
       return `${url}${sep}_r=${Date.now()}`;
     }
-  }
-
-  function buildVlcUrl(streamUrl) {
-    const abs = toAbsoluteUrl(streamUrl);
-    return `vlc://${abs.replace(/^https?:\/\//i, '')}`;
-  }
-
-  function buildMxPlayerUrl(streamUrl, title) {
-    const abs = toAbsoluteUrl(streamUrl);
-    const scheme = abs.startsWith('https://') ? 'https' : 'http';
-    const stripped = abs.replace(/^https?:\/\//i, '');
-    return `intent://${stripped}#Intent;type=video/*;package=com.mxtech.videoplayer.ad;scheme=${scheme};S.title=${encodeURIComponent(title || 'استراحة الكامل')};end`;
   }
 
   function resolveGradientClass(gradientStr) {
@@ -1941,6 +1929,24 @@
       if (el.playerPrevTopBtn) el.playerPrevTopBtn.classList.add('hidden');
       if (el.playerNextTopBtn) el.playerNextTopBtn.classList.add('hidden');
     } else if (modalId === 'liveModal') {
+      if (typeof state.activeLiveCleanup === 'function') {
+        const liveCleanup = state.activeLiveCleanup;
+        state.activeLiveCleanup = null;
+        liveCleanup();
+      }
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        document.exitFullscreen().catch(() => {});
+      } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === 'function') {
+        try { document.webkitExitFullscreen(); } catch (_e) {}
+      } else if (document.msFullscreenElement && typeof document.msExitFullscreen === 'function') {
+        try { document.msExitFullscreen(); } catch (_e) {}
+      }
+      document.documentElement.classList.remove('has-pseudo-fullscreen');
+      try {
+        if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+          screen.orientation.unlock();
+        }
+      } catch (_e) {}
       el.livePlayerWrap.replaceChildren();
       el.livePlayerWrap.classList.add('hidden');
     } else if (modalId === 'imageModal') {
@@ -2272,35 +2278,6 @@
           el.playerActions.appendChild(nextBtn);
         }
 
-        const onExternalPlayerHandoff = () => {
-          flushCurrentProgress(true, false, false);
-          if (mediaElement && !mediaElement.paused) {
-            try { mediaElement.pause(); } catch (_e) {}
-          }
-          if (playerShell && playerShell.classList.contains('is-pseudo-fullscreen')) {
-            playerShell.classList.remove('is-pseudo-fullscreen');
-            document.documentElement.classList.remove('has-pseudo-fullscreen');
-          }
-        };
-
-        if (streamUrl) {
-          const vlcLink = document.createElement('a');
-          vlcLink.href = buildVlcUrl(streamUrl);
-          vlcLink.className = 'btn btn-vlc';
-          vlcLink.rel = 'noopener';
-          vlcLink.textContent = 'تشغيل في VLC';
-          vlcLink.addEventListener('click', onExternalPlayerHandoff);
-          el.playerActions.appendChild(vlcLink);
-
-          const mxLink = document.createElement('a');
-          mxLink.href = buildMxPlayerUrl(streamUrl, item.title);
-          mxLink.className = 'btn btn-mx';
-          mxLink.rel = 'noopener';
-          mxLink.textContent = 'تشغيل في MX Player';
-          mxLink.addEventListener('click', onExternalPlayerHandoff);
-          el.playerActions.appendChild(mxLink);
-        }
-
         if (downloadUrl) {
           const activeSizeBytes = Number((activeVideo && activeVideo.size) || item.fileSize || 0);
           const activeSizeLabel = (activeVideo && activeVideo.sizeFormatted) || item.fileSizeFormatted || (activeSizeBytes > 0 ? formatBytesClient(activeSizeBytes) : '');
@@ -2368,13 +2345,13 @@
         if (err.code === 3) {
           return {
             title: 'تعذر فك ترميز ملف الفيديو',
-            message: `ملف الفيديو (${extLabel || 'الوسائط'}) يستخدم ترميزاً غير مدعوم بالكامل في هذا المتصفح أو أن الملف تالف. يمكنك فتحه مباشرة في VLC أو MX Player.`
+            message: `ملف الفيديو (${extLabel || 'الوسائط'}) يستخدم ترميزاً غير مدعوم بالكامل في هذا المتصفح أو أن الملف تالف. يمكنك إعادة المحاولة أو تنزيل الملف مباشرة.`
           };
         }
         return {
           title: 'صيغة الفيديو غير مدعومة في هذا المتصفح',
           message: extLabel
-            ? `متصفحك لا يدعم تشغيل الصيغة ${extLabel} مباشرة. يُفضّل استخدام نسخ MP4 أو WebM داخل المتصفح، أو التشغيل الفوري عبر VLC أو MX Player.`
+            ? `متصفحك لا يدعم تشغيل الصيغة ${extLabel} مباشرة. يُفضّل استخدام نسخ MP4 أو WebM داخل المتصفح، أو تنزيل الملف مباشرة.`
             : 'تعذر العثور على مصدر الفيديو أو أن صيغته غير مدعومة في هذا المتصفح.'
         };
       }
@@ -2534,7 +2511,7 @@
             if (video.readyState < 2 && !video.ended) {
               showPlayerError(
                 'استغرق تحميل الفيديو وقتاً أطول من المعتاد',
-                'قد يكون الاتصال بالشبكة المحلية بطيئاً أو انقطع طلب البث (HTTP Range). اضغط «إعادة المحاولة» أو افتح الفيديو في VLC / MX Player.'
+                'قد يكون الاتصال بالشبكة المحلية بطيئاً أو انقطع طلب البث (HTTP Range). اضغط «إعادة المحاولة» لاستئناف التشغيل.'
               );
             }
           }, 15000);
@@ -2584,26 +2561,24 @@
             acts.appendChild(switchBtn);
           }
 
-          const onErrExtClick = () => {
-            flushCurrentProgress(true, false, false);
-            try { video.pause(); } catch (_e) {}
-          };
-
-          const vlcErr = document.createElement('a');
-          vlcErr.href = buildVlcUrl(activeVideo.streamUrl);
-          vlcErr.className = 'btn btn-vlc';
-          vlcErr.rel = 'noopener';
-          vlcErr.textContent = 'فتح في VLC';
-          vlcErr.addEventListener('click', onErrExtClick);
-          acts.appendChild(vlcErr);
-
-          const mxErr = document.createElement('a');
-          mxErr.href = buildMxPlayerUrl(activeVideo.streamUrl, item.title);
-          mxErr.className = 'btn btn-mx';
-          mxErr.rel = 'noopener';
-          mxErr.textContent = 'فتح في MX Player';
-          mxErr.addEventListener('click', onErrExtClick);
-          acts.appendChild(mxErr);
+          if (activeVideo && activeVideo.downloadUrl) {
+            const dlErrBtn = document.createElement('button');
+            dlErrBtn.type = 'button';
+            dlErrBtn.className = 'btn btn-secondary';
+            dlErrBtn.textContent = 'تحميل مباشر';
+            dlErrBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              flushCurrentProgress(true, false, false);
+              startManagedDownload({
+                itemId: item.id,
+                url: toAbsoluteUrl(activeVideo.downloadUrl),
+                fileName: activeVideo.name || `${item.title || 'video'}${item.extension || '.mp4'}`,
+                totalBytes: Number(activeVideo.size || item.fileSize || 0),
+                videoIndex: activeVideo.index
+              });
+            });
+            acts.appendChild(dlErrBtn);
+          }
 
           errorOverlay.append(ico, t, m, acts);
           errorOverlay.classList.remove('hidden');
@@ -2916,8 +2891,11 @@
         function isAnyFullscreenActive() {
           return (
             document.fullscreenElement === shell ||
+            document.fullscreenElement === video ||
             document.webkitFullscreenElement === shell ||
+            document.webkitFullscreenElement === video ||
             document.msFullscreenElement === shell ||
+            document.msFullscreenElement === video ||
             Boolean(video.webkitDisplayingFullscreen) ||
             shell.classList.contains('is-pseudo-fullscreen')
           );
@@ -3219,7 +3197,7 @@
               } else {
                 showPlayerError(
                   'توقف تدفق الفيديو بسبب الشبكة',
-                  'لم تصل بيانات جديدة من السيرفر المحلي (HTTP Range). اضغط «إعادة المحاولة» للاستئناف من نفس الثانية أو افتح الفيديو عبر VLC / MX Player.'
+                  'لم تصل بيانات جديدة من السيرفر المحلي (HTTP Range). اضغط «إعادة المحاولة» للاستئناف من نفس الثانية.'
                 );
               }
             }, 12000);
@@ -3497,30 +3475,228 @@
         const playBtn = document.createElement('button');
         playBtn.type = 'button';
         playBtn.className = 'btn btn-primary';
-        playBtn.textContent = 'تشغيل';
+        playBtn.textContent = 'تشغيل القناة';
         playBtn.addEventListener('click', () => {
           fetch(`/api/live/${ch.id}/view`, {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
           }).catch(() => {});
+
+          if (typeof state.activeLiveCleanup === 'function') {
+            const prevCleanup = state.activeLiveCleanup;
+            state.activeLiveCleanup = null;
+            prevCleanup();
+          }
+
           el.livePlayerWrap.replaceChildren();
+          const liveShell = document.createElement('div');
+          liveShell.className = 'alkamel-player live-player-shell';
+
           const video = document.createElement('video');
           video.controls = true;
           video.autoplay = true;
+          video.preload = 'auto';
           video.setAttribute('playsinline', '');
+          video.setAttribute('webkit-playsinline', '');
+          video.setAttribute('x5-playsinline', '');
+          video.setAttribute('controlsList', 'nodownload');
+          if (ch.posterUrl) video.poster = toAbsoluteUrl(ch.posterUrl);
           video.src = ch.streamUrl;
-          el.livePlayerWrap.appendChild(video);
+
+          const liveErr = document.createElement('div');
+          liveErr.className = 'vp-error-overlay hidden';
+
+          const bar = document.createElement('div');
+          bar.className = 'live-player-bar';
+
+          const barTitle = document.createElement('div');
+          barTitle.className = 'live-player-bar-title';
+          const liveDot = document.createElement('span');
+          liveDot.className = 'live-dot';
+          const titleSpan = document.createElement('span');
+          titleSpan.textContent = ch.name || 'البث المباشر';
+          barTitle.append(liveDot, titleSpan);
+
+          const barActions = document.createElement('div');
+          barActions.className = 'live-player-bar-actions';
+
+          const fsLiveBtn = document.createElement('button');
+          fsLiveBtn.type = 'button';
+          fsLiveBtn.className = 'vp-btn';
+          fsLiveBtn.title = 'ملء الشاشة';
+          fsLiveBtn.setAttribute('aria-label', 'ملء الشاشة');
+          fsLiveBtn.append(createPlayerSvg('fullscreen'), document.createTextNode('تكبير'));
+
+          const isLiveFsActive = () => (
+            document.fullscreenElement === liveShell ||
+            document.fullscreenElement === video ||
+            document.webkitFullscreenElement === liveShell ||
+            document.webkitFullscreenElement === video ||
+            document.msFullscreenElement === liveShell ||
+            document.msFullscreenElement === video ||
+            Boolean(video.webkitDisplayingFullscreen) ||
+            liveShell.classList.contains('is-pseudo-fullscreen')
+          );
+
+          const tryLiveLockLandscape = () => {
+            try {
+              if (window.innerWidth <= 960 && screen.orientation && typeof screen.orientation.lock === 'function') {
+                screen.orientation.lock('landscape').catch(() => {});
+              }
+            } catch (_e) {}
+          };
+
+          const tryLiveUnlockOrientation = () => {
+            try {
+              if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+                screen.orientation.unlock();
+              }
+            } catch (_e) {}
+          };
+
+          const syncLiveFsUi = () => {
+            const active = isLiveFsActive();
+            fsLiveBtn.replaceChildren(
+              createPlayerSvg(active ? 'fullscreen-exit' : 'fullscreen'),
+              document.createTextNode(active ? 'تصغير' : 'تكبير')
+            );
+            fsLiveBtn.title = active ? 'الخروج من ملء الشاشة' : 'ملء الشاشة';
+            if (!active) {
+              document.documentElement.classList.remove('has-pseudo-fullscreen');
+              tryLiveUnlockOrientation();
+            }
+          };
+
+          const enterLivePseudoFs = () => {
+            liveShell.classList.add('is-pseudo-fullscreen');
+            document.documentElement.classList.add('has-pseudo-fullscreen');
+            tryLiveLockLandscape();
+            syncLiveFsUi();
+          };
+
+          const exitLivePseudoFs = () => {
+            if (!liveShell.classList.contains('is-pseudo-fullscreen')) return;
+            liveShell.classList.remove('is-pseudo-fullscreen');
+            document.documentElement.classList.remove('has-pseudo-fullscreen');
+            tryLiveUnlockOrientation();
+            syncLiveFsUi();
+          };
+
+          const tryLiveWebkitVideoFs = () => {
+            if (typeof video.webkitEnterFullscreen === 'function') {
+              try { video.webkitEnterFullscreen(); return true; } catch (_e) { return false; }
+            }
+            if (typeof video.webkitEnterFullScreen === 'function') {
+              try { video.webkitEnterFullScreen(); return true; } catch (_e) { return false; }
+            }
+            return false;
+          };
+
+          const toggleLiveFullscreen = () => {
+            if (isLiveFsActive()) {
+              if (liveShell.classList.contains('is-pseudo-fullscreen')) {
+                exitLivePseudoFs();
+                return;
+              }
+              if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+                document.exitFullscreen().catch(() => exitLivePseudoFs());
+              } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === 'function') {
+                try { document.webkitExitFullscreen(); } catch (_e) { exitLivePseudoFs(); }
+              } else if (document.msFullscreenElement && typeof document.msExitFullscreen === 'function') {
+                try { document.msExitFullscreen(); } catch (_e) { exitLivePseudoFs(); }
+              } else if (video.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === 'function') {
+                try { video.webkitExitFullscreen(); } catch (_e) {}
+              } else {
+                exitLivePseudoFs();
+              }
+              tryLiveUnlockOrientation();
+              return;
+            }
+
+            if (typeof liveShell.requestFullscreen === 'function') {
+              try {
+                const p = liveShell.requestFullscreen();
+                if (p && typeof p.then === 'function') {
+                  p.then(() => { tryLiveLockLandscape(); syncLiveFsUi(); })
+                    .catch(() => { if (!tryLiveWebkitVideoFs()) enterLivePseudoFs(); });
+                } else {
+                  tryLiveLockLandscape();
+                  syncLiveFsUi();
+                }
+                return;
+              } catch (_e) {
+                if (!tryLiveWebkitVideoFs()) enterLivePseudoFs();
+                return;
+              }
+            }
+            if (typeof liveShell.webkitRequestFullscreen === 'function') {
+              try {
+                liveShell.webkitRequestFullscreen();
+                tryLiveLockLandscape();
+                setTimeout(() => {
+                  if (!isLiveFsActive() && !tryLiveWebkitVideoFs()) enterLivePseudoFs();
+                  else syncLiveFsUi();
+                }, 180);
+                return;
+              } catch (_e) {}
+            }
+            if (!tryLiveWebkitVideoFs()) {
+              enterLivePseudoFs();
+            }
+          };
+
+          fsLiveBtn.addEventListener('click', toggleLiveFullscreen);
+
+          video.addEventListener('error', () => {
+            liveErr.replaceChildren();
+            const t = document.createElement('div');
+            t.className = 'vp-error-title';
+            t.textContent = 'تعذر تشغيل قناة البث المباشر';
+            const m = document.createElement('div');
+            m.className = 'vp-error-msg';
+            m.textContent = 'تحقق من جاهزية مصدر البث المباشر أو أعد المحاولة.';
+            const retryLiveBtn = document.createElement('button');
+            retryLiveBtn.type = 'button';
+            retryLiveBtn.className = 'btn btn-primary';
+            retryLiveBtn.textContent = 'إعادة المحاولة';
+            retryLiveBtn.addEventListener('click', () => {
+              liveErr.classList.add('hidden');
+              video.src = appendRetryParam(ch.streamUrl);
+              video.load();
+              video.play().catch(() => {});
+            });
+            liveErr.append(t, m, retryLiveBtn);
+            liveErr.classList.remove('hidden');
+          });
+          video.addEventListener('playing', () => liveErr.classList.add('hidden'));
+          video.addEventListener('webkitbeginfullscreen', syncLiveFsUi);
+          video.addEventListener('webkitendfullscreen', syncLiveFsUi);
+          document.addEventListener('fullscreenchange', syncLiveFsUi);
+          document.addEventListener('webkitfullscreenchange', syncLiveFsUi);
+          document.addEventListener('msfullscreenchange', syncLiveFsUi);
+
+          state.activeLiveCleanup = () => {
+            document.removeEventListener('fullscreenchange', syncLiveFsUi);
+            document.removeEventListener('webkitfullscreenchange', syncLiveFsUi);
+            document.removeEventListener('msfullscreenchange', syncLiveFsUi);
+            exitLivePseudoFs();
+            try {
+              video.pause();
+              video.removeAttribute('src');
+              video.load();
+            } catch (_e) {}
+          };
+
+          barActions.appendChild(fsLiveBtn);
+          bar.append(barTitle, barActions);
+          liveShell.append(video, liveErr, bar);
+          el.livePlayerWrap.appendChild(liveShell);
           el.livePlayerWrap.classList.remove('hidden');
           video.play().catch(() => {});
         });
 
-        const vlcBtn = document.createElement('a');
-        vlcBtn.href = buildVlcUrl(ch.streamUrl);
-        vlcBtn.className = 'btn btn-vlc';
-        vlcBtn.textContent = 'VLC';
-
-        actions.append(playBtn, vlcBtn);
+        actions.append(playBtn);
         card.append(head, cat, actions);
         el.liveChannelsGrid.appendChild(card);
       });
@@ -5725,7 +5901,7 @@
 
       const siteName = cfg.siteName || 'استراحة الكامل';
       const subtitle = cfg.siteSubtitle || 'المكتبة المحلية';
-      const serverUrl = cfg.configuredUrl || cfg.primaryLanUrl || 'http://10.10.10.10:8080';
+      const serverUrl = cfg.configuredUrl || cfg.primaryLanUrl || 'http://10.10.10.10:3000';
 
       document.title = siteName;
       el.brandTitle.textContent = siteName;

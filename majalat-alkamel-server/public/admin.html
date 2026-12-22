@@ -1662,6 +1662,14 @@
             </div>
           </div>
         </div>
+        <div id="secSpeedTestPanel" style="display:none; margin:-4px 0 12px; padding:10px 12px; border-radius:10px; background:rgba(14,165,233,0.08); border:1px solid var(--border); font-size:12px;">
+          <div id="secSpeedAppliedSummary" style="color:var(--text); font-weight:700; margin-bottom:8px;"></div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <button type="button" class="btn btn-sm btn-sky" onclick="testSectionSpeedFromModal('stream')">⚡ اختبار سرعة المشاهدة</button>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="testSectionSpeedFromModal('download')">⚡ اختبار سرعة التنزيل</button>
+            <span id="secSpeedTestResult" style="color:var(--muted);"></span>
+          </div>
+        </div>
 
         <div class="switch-row">
           <div>
@@ -1861,6 +1869,17 @@
         <label for="itemPosterInput">صورة الغلاف المخصصة (البوستر)</label>
         <input id="itemPosterInput" class="input" type="file" accept="image/*" onchange="handleFilePreview(this, 'itemPosterPreview', 'item')" />
         <div id="itemPosterPreview" class="poster-preview-box"></div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:8px;">
+        <div class="field" style="margin:0;">
+          <label for="itemStreamSpeed">سرعة المشاهدة للعنصر KB/s</label>
+          <input id="itemStreamSpeed" class="input ltr" type="number" min="0" placeholder="0 = يرث سرعة القسم" />
+        </div>
+        <div class="field" style="margin:0;">
+          <label for="itemDlSpeed">سرعة التنزيل للعنصر KB/s</label>
+          <input id="itemDlSpeed" class="input ltr" type="number" min="0" placeholder="0 = يرث سرعة القسم" />
+        </div>
       </div>
 
       <div class="grid-3">
@@ -2728,10 +2747,10 @@
     const netRuntime = settingsPayload?.runtime || {};
     const secHost = netSettings.server_host || netRuntime.activeHost || '10.10.10.10';
     const secBind = netSettings.server_bind_host || netRuntime.activeBindHost || '0.0.0.0';
-    const secPort = netSettings.server_port || String(netRuntime.activePort || 8080);
+    const secPort = netSettings.server_port || String(netRuntime.activePort || 3000);
     const secSuggested = Array.isArray(netRuntime.suggestedPorts) && netRuntime.suggestedPorts.length
       ? netRuntime.suggestedPorts
-      : [8080, 8090, 9090, 3000];
+      : [3000, 8080, 8090, 9090];
     const canManagePort = hasPerm('settings');
 
     const currentSec = data.currentSection;
@@ -2761,11 +2780,11 @@
             ${canManagePort ? `
               <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
                 <select id="secPortSelect" class="select ltr" style="width:auto; min-width:145px;" onchange="onPortDropdownChange('sec', this.value)">
-                  ${secSuggested.map((p) => `<option value="${p}" ${String(secPort) === String(p) ? 'selected' : ''}>${p}${p === 8080 ? ' (افتراضي)' : ''}</option>`).join('')}
+                  ${secSuggested.map((p) => `<option value="${p}" ${String(secPort) === String(p) ? 'selected' : ''}>${p}${p === 3000 ? ' (افتراضي)' : ''}</option>`).join('')}
                   <option value="80" ${String(secPort) === '80' ? 'selected' : ''}>80 (عند الطلب فقط)</option>
                   <option value="custom" ${!secSuggested.map(String).includes(String(secPort)) && String(secPort) !== '80' ? 'selected' : ''}>منفذ مخصص (1024-65535)</option>
                 </select>
-                <input id="secServerPort" class="input ltr" style="width:115px;" type="number" min="80" max="65535" value="${esc(secPort)}" placeholder="8080" oninput="onPortManualInput('sec')" />
+                <input id="secServerPort" class="input ltr" style="width:115px;" type="number" min="80" max="65535" value="${esc(secPort)}" placeholder="3000" oninput="onPortManualInput('sec')" />
                 <button type="button" class="btn btn-sm btn-sky" onclick="checkPortAvailabilityUi('sec')">فحص البورت</button>
                 <button type="button" class="btn btn-sm btn-green" onclick="saveQuickPortFromSections()">حفظ البورت</button>
               </div>
@@ -2887,8 +2906,17 @@
                     <div class="sec-badges">
                       <span class="pill ${isMainBadge ? 'pill-red' : 'pill-blue'}">${esc(sec.sectionTypeLabel)}</span>
                       <span class="pill pill-slate">${contentModeLabel(sec.contentMode)}</span>
-                      ${Number(sec.viewSpeedKbps) > 0 ? `<span class="pill pill-slate">عرض ${Number(sec.viewSpeedKbps)} KB/s</span>` : ''}
-                      ${Number(sec.downloadSpeedKbps) > 0 ? `<span class="pill pill-slate">تحميل ${Number(sec.downloadSpeedKbps)} KB/s</span>` : ''}
+                      ${(() => {
+                        const effS = Number(sec.effectiveStreamSpeedKbps ?? sec.streamSpeedKbps ?? sec.viewSpeedKbps ?? 0);
+                        const effD = Number(sec.effectiveDownloadSpeedKbps ?? sec.downloadSpeedKbps ?? 0);
+                        const sSrc = sec.effectiveStreamSpeedSource === 'parent_section' ? ' (موروث)' : (sec.effectiveStreamSpeedSource === 'global' ? ' (عام)' : '');
+                        const dSrc = sec.effectiveDownloadSpeedSource === 'parent_section' ? ' (موروث)' : (sec.effectiveDownloadSpeedSource === 'global' ? ' (عام)' : '');
+                        const pills = [];
+                        if (effS > 0) pills.push(`<span class="pill pill-slate">مشاهدة ${effS} KB/s${sSrc}</span>`);
+                        if (effD > 0) pills.push(`<span class="pill pill-slate">تحميل ${effD} KB/s${dSrc}</span>`);
+                        if (!pills.length) pills.push('<span class="pill pill-slate">سرعة مفتوحة</span>');
+                        return pills.join('');
+                      })()}
                       ${sec.allowDownloads === false ? '<span class="pill pill-amber">التنزيل معطّل</span>' : ''}
                       ${sec.contentMode !== 'auto' ? `<button type="button" class="pill pill-green" style="cursor:pointer;" onclick="event.stopPropagation(); openItemModal(null, ${sec.id})">+ محتوى</button>` : ''}
                     </div>
@@ -3070,8 +3098,23 @@
     document.getElementById('secContentMode').value = sec ? sec.contentMode : 'both';
     document.getElementById('secGradient').value = sec && sec.gradient ? sec.gradient : 'from-sky-700 via-slate-900 to-slate-950';
     document.getElementById('secAutoScan').checked = sec ? Boolean(sec.autoScanEnabled) : true;
-    document.getElementById('secViewSpeed').value = sec && sec.viewSpeedKbps ? sec.viewSpeedKbps : '';
+    document.getElementById('secViewSpeed').value = sec && (sec.streamSpeedKbps || sec.viewSpeedKbps) ? (sec.streamSpeedKbps || sec.viewSpeedKbps) : '';
     document.getElementById('secDlSpeed').value = sec && sec.downloadSpeedKbps ? sec.downloadSpeedKbps : '';
+    const speedTestPanel = document.getElementById('secSpeedTestPanel');
+    const speedSummaryEl = document.getElementById('secSpeedAppliedSummary');
+    const speedResultEl = document.getElementById('secSpeedTestResult');
+    if (speedTestPanel) {
+      if (sec && sec.id) {
+        const effS = Number(sec.effectiveStreamSpeedKbps ?? sec.streamSpeedKbps ?? sec.viewSpeedKbps ?? 0);
+        const effD = Number(sec.effectiveDownloadSpeedKbps ?? sec.downloadSpeedKbps ?? 0);
+        const srcName = (src) => src === 'section' ? 'مخصص للقسم' : (src === 'parent_section' ? 'موروث من القسم الأب' : (src === 'global' ? 'الإعداد العام' : 'أقصى سرعة'));
+        speedSummaryEl.textContent = `السرعة المطبّقة فعلياً: المشاهدة ${effS > 0 ? effS + ' KB/s' : 'غير محدود'} (${srcName(sec.effectiveStreamSpeedSource)}) • التنزيل ${effD > 0 ? effD + ' KB/s' : 'غير محدود'} (${srcName(sec.effectiveDownloadSpeedSource)})`;
+        speedResultEl.textContent = 'احفظ أي تعديل جديد أولاً ثم اضغط للاختبار الفعلي.';
+        speedTestPanel.style.display = 'block';
+      } else {
+        speedTestPanel.style.display = 'none';
+      }
+    }
     document.getElementById('secAllowDl').checked = sec ? Boolean(sec.allowDownloads) : true;
     document.getElementById('secIsHidden').checked = sec ? Boolean(sec.isHidden) : false;
 
@@ -3151,6 +3194,7 @@
       scanPaths,
       autoScanEnabled: document.getElementById('secAutoScan').checked,
       viewSpeedKbps: Number(document.getElementById('secViewSpeed').value || 0),
+      streamSpeedKbps: Number(document.getElementById('secViewSpeed').value || 0),
       downloadSpeedKbps: Number(document.getElementById('secDlSpeed').value || 0),
       allowDownloads: document.getElementById('secAllowDl').checked,
       isHidden: document.getElementById('secIsHidden').checked
@@ -3176,6 +3220,54 @@
     } catch (err) {
       toast(err.message, 'err');
     }
+  }
+
+  async function runRealSectionSpeedTest(secId, mode = 'stream', resultEl = null) {
+    const label = mode === 'download' ? 'التنزيل' : 'المشاهدة';
+    if (resultEl) {
+      resultEl.style.color = '#38bdf8';
+      resultEl.textContent = `جارٍ قياس سرعة ${label} الفعلية من الخادم...`;
+    }
+    try {
+      const startedAt = performance.now();
+      const resp = await fetch(`/api/admin/sections/${secId}/speed-test?mode=${encodeURIComponent(mode)}&_t=${Date.now()}`, {
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' }
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(errText || `HTTP ${resp.status}`);
+      }
+      const appliedKbps = Number(resp.headers.get('X-Speed-Limit-Kbps') || 0);
+      const source = resp.headers.get('X-Speed-Limit-Source') || 'unlimited';
+      const buf = await resp.arrayBuffer();
+      const elapsedSec = Math.max(0.005, (performance.now() - startedAt) / 1000);
+      const measuredKbps = Math.round((buf.byteLength / 1024) / elapsedSec);
+      const srcAr = source === 'section' ? 'القسم' : (source === 'parent_section' ? 'القسم الأب' : (source === 'global' ? 'عام' : 'غير محدود'));
+      const msg = appliedKbps > 0
+        ? `✓ ${label}: الحد المطبّق ${appliedKbps} KB/s (${srcAr}) — المقاس فعلياً: ${measuredKbps} KB/s (${Math.round(buf.byteLength / 1024)} KB خلال ${elapsedSec.toFixed(2)}ث)`
+        : `✓ ${label}: غير محدود (أقصى سرعة) — المقاس فعلياً: ${measuredKbps} KB/s`;
+      if (resultEl) {
+        resultEl.style.color = '#86efac';
+        resultEl.textContent = msg;
+      } else {
+        toast(msg);
+      }
+    } catch (err) {
+      const errMsg = `تعذر اختبار سرعة ${label}: ${err.message}`;
+      if (resultEl) {
+        resultEl.style.color = '#fca5a5';
+        resultEl.textContent = errMsg;
+      } else {
+        toast(errMsg, 'err');
+      }
+    }
+  }
+
+  function testSectionSpeedFromModal(mode) {
+    const id = Number(document.getElementById('secId').value || 0);
+    if (!id) return toast('احفظ القسم أولاً قبل اختبار السرعة.', 'err');
+    runRealSectionSpeedTest(id, mode, document.getElementById('secSpeedTestResult'));
   }
 
   async function syncEditedSectionNow() {
@@ -3482,6 +3574,10 @@
     document.getElementById('itemFeaturedOrder').value = isEdit ? Number(item.featuredOrder || 0) : 0;
     document.getElementById('itemExclusive').checked = isEdit ? Boolean(item.isExclusive) : (state.view === 'exclusives');
     document.getElementById('itemHidden').checked = isEdit ? Boolean(item.isHidden) : false;
+    const itemStreamEl = document.getElementById('itemStreamSpeed');
+    const itemDlEl = document.getElementById('itemDlSpeed');
+    if (itemStreamEl) itemStreamEl.value = isEdit && Number(item.streamSpeedKbps) > 0 ? Number(item.streamSpeedKbps) : '';
+    if (itemDlEl) itemDlEl.value = isEdit && Number(item.downloadSpeedKbps) > 0 ? Number(item.downloadSpeedKbps) : '';
 
     if (isEdit && item.type === 'article') {
       try {
@@ -3586,7 +3682,9 @@
           isFeatured: document.getElementById('itemFeatured').checked,
           featuredOrder: Number(document.getElementById('itemFeaturedOrder').value || 0),
           isExclusive: document.getElementById('itemExclusive').checked,
-          isHidden: document.getElementById('itemHidden').checked
+          isHidden: document.getElementById('itemHidden').checked,
+          streamSpeedKbps: Number(document.getElementById('itemStreamSpeed')?.value || 0),
+          downloadSpeedKbps: Number(document.getElementById('itemDlSpeed')?.value || 0)
         };
         if (document.getElementById('itemMovieAssetsWrap').style.display !== 'none') {
           body.selectedVideoPath = document.getElementById('itemSelectedVideo').value || '';
@@ -3613,7 +3711,9 @@
           articleBody: document.getElementById('itemArticleBody').value.trim(),
           isFeatured: document.getElementById('itemFeatured').checked,
           featuredOrder: Number(document.getElementById('itemFeaturedOrder').value || 0),
-          isExclusive: document.getElementById('itemExclusive').checked
+          isExclusive: document.getElementById('itemExclusive').checked,
+          streamSpeedKbps: Number(document.getElementById('itemStreamSpeed')?.value || 0),
+          downloadSpeedKbps: Number(document.getElementById('itemDlSpeed')?.value || 0)
         };
         if (state.pendingPoster.item) body.posterDataUrl = state.pendingPoster.item;
         if (state.pendingFile.dataUrl) {
@@ -3697,21 +3797,30 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>القسم</th><th>سرعة المشاهدة KB/s</th><th>سرعة التنزيل KB/s</th><th>التنزيلات</th><th>حفظ</th></tr>
+              <tr><th>القسم</th><th>سرعة المشاهدة KB/s</th><th>سرعة التنزيل KB/s</th><th>المطبّق فعلياً</th><th>التنزيلات</th><th>إجراءات</th></tr>
             </thead>
             <tbody>
               ${sections.map((s) => `
                 <tr>
                   <td><strong>${esc(s.title)}</strong></td>
-                  <td><input id="sv_${s.id}" class="input ltr" style="width:120px; padding:7px 10px;" type="number" min="0" value="${s.viewSpeedKbps}" /></td>
-                  <td><input id="sd_${s.id}" class="input ltr" style="width:120px; padding:7px 10px;" type="number" min="0" value="${s.downloadSpeedKbps}" /></td>
+                  <td><input id="sv_${s.id}" class="input ltr" style="width:110px; padding:7px 10px;" type="number" min="0" value="${s.streamSpeedKbps ?? s.viewSpeedKbps ?? 0}" /></td>
+                  <td><input id="sd_${s.id}" class="input ltr" style="width:110px; padding:7px 10px;" type="number" min="0" value="${s.downloadSpeedKbps ?? 0}" /></td>
+                  <td style="font-size:12px; color:var(--muted);">
+                    مشاهدة: <strong>${Number(s.effectiveStreamSpeedKbps || 0) > 0 ? s.effectiveStreamSpeedKbps + ' KB/s' : 'مفتوحة'}</strong><br/>
+                    تنزيل: <strong>${Number(s.effectiveDownloadSpeedKbps || 0) > 0 ? s.effectiveDownloadSpeedKbps + ' KB/s' : 'مفتوحة'}</strong>
+                  </td>
                   <td><input id="sa_${s.id}" type="checkbox" style="width:18px; height:18px; accent-color:var(--green);" ${s.allowDownloads ? 'checked' : ''} /></td>
-                  <td><button class="btn btn-sm btn-sky" onclick="saveSectionSpeed(${s.id})">تحديث</button></td>
+                  <td style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button class="btn btn-sm btn-sky" onclick="saveSectionSpeed(${s.id})">حفظ</button>
+                    <button class="btn btn-sm btn-ghost" onclick="runRealSectionSpeedTest(${s.id}, 'stream', document.getElementById('spTestOut'))">اختبار بث</button>
+                    <button class="btn btn-sm btn-ghost" onclick="runRealSectionSpeedTest(${s.id}, 'download', document.getElementById('spTestOut'))">اختبار تحميل</button>
+                  </td>
                 </tr>
               `).join('')}
             </tbody>
           </table>
         </div>
+        <div id="spTestOut" style="margin-top:10px; font-size:12.5px; font-weight:700; color:var(--muted);"></div>
       </div>
     `;
   }
@@ -3728,21 +3837,28 @@
           allowed_download_extensions: String(document.getElementById('spAllowedExts')?.value || '').trim()
         }
       });
+      state.allSectionsCache = [];
       toast('تم حفظ إعدادات السرعة وأنواع الملفات المسموح بتنزيلها بنجاح');
+      renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
   }
 
   async function saveSectionSpeed(id) {
     try {
+      const streamVal = Number(document.getElementById(`sv_${id}`).value || 0);
+      const dlVal = Number(document.getElementById(`sd_${id}`).value || 0);
       await api(`/api/admin/sections/${id}`, {
         method: 'PUT',
         body: {
-          viewSpeedKbps: Number(document.getElementById(`sv_${id}`).value || 0),
-          downloadSpeedKbps: Number(document.getElementById(`sd_${id}`).value || 0),
+          viewSpeedKbps: streamVal,
+          streamSpeedKbps: streamVal,
+          downloadSpeedKbps: dlVal,
           allowDownloads: document.getElementById(`sa_${id}`).checked
         }
       });
-      toast('تم تحديث سرعة القسم بنجاح');
+      state.allSectionsCache = [];
+      toast('تم تحديث سرعة القسم وتطبيقها فعلياً بنجاح');
+      renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
   }
 
@@ -3751,7 +3867,7 @@
   // ==========================================================================
   function formatClientPortUrl(host, port, suffix = '') {
     const cleanHost = String(host || '10.10.10.10').trim() || '10.10.10.10';
-    const p = Number.parseInt(String(port || '8080'), 10) || 8080;
+    const p = Number.parseInt(String(port || '3000'), 10) || 3000;
     const portPart = p === 80 ? '' : `:${p}`;
     return `http://${cleanHost}${portPart}${suffix}`;
   }
@@ -3836,7 +3952,7 @@
     const hostVal = refs.host ? (refs.host.value.trim() || '10.10.10.10') : '10.10.10.10';
     const rawPort = refs.input.value.trim();
     const check = validateClientPort(rawPort);
-    const displayPort = check.valid ? check.port : (Number.parseInt(rawPort, 10) || 8080);
+    const displayPort = check.valid ? check.port : (Number.parseInt(rawPort, 10) || 3000);
 
     if (refs.pill) refs.pill.textContent = `${hostVal}:${displayPort}`;
     if (refs.presets) {
@@ -3959,11 +4075,11 @@
   async function renderSettingsView(el) {
     const { settings, runtime } = await api('/api/admin/settings');
     const hostVal = settings.server_host || runtime?.activeHost || '10.10.10.10';
-    const portVal = settings.server_port || String(runtime?.activePort || 8080);
+    const portVal = settings.server_port || String(runtime?.activePort || 3000);
     const bindVal = settings.server_bind_host || runtime?.activeBindHost || '0.0.0.0';
     const suggestedPorts = Array.isArray(runtime?.suggestedPorts) && runtime.suggestedPorts.length
       ? runtime.suggestedPorts
-      : [8080, 8090, 9090, 3000];
+      : [3000, 8080, 8090, 9090];
     const lanUrls = runtime?.configuredUrls?.lanUrls || runtime?.activeUrls?.lanUrls || [];
 
     el.innerHTML = `
@@ -4015,7 +4131,7 @@
           <div class="field">
             <label for="stPortSelect">اختيار سريع للبورت (Port Selection)</label>
             <select id="stPortSelect" class="select ltr" onchange="onPortDropdownChange('st', this.value)">
-              ${suggestedPorts.map((p) => `<option value="${p}" ${String(portVal) === String(p) ? 'selected' : ''}>${p}${p === 8080 ? ' (افتراضي موصى به)' : ''}</option>`).join('')}
+              ${suggestedPorts.map((p) => `<option value="${p}" ${String(portVal) === String(p) ? 'selected' : ''}>${p}${p === 3000 ? ' (افتراضي موصى به)' : ''}</option>`).join('')}
               <option value="80" ${String(portVal) === '80' ? 'selected' : ''}>80 (اختياري عند الطلب - يتطلب مسؤول)</option>
               <option value="custom" ${!suggestedPorts.map(String).includes(String(portVal)) && String(portVal) !== '80' ? 'selected' : ''}>بورت مخصص (1024 - 65535)</option>
             </select>
@@ -4023,7 +4139,7 @@
           <div class="field">
             <label for="stServerPort">رقم البورت الحر (1024 إلى 65535)</label>
             <div style="display:flex; gap:8px;">
-              <input id="stServerPort" class="input ltr" type="number" min="80" max="65535" value="${esc(portVal)}" placeholder="8080" oninput="onPortManualInput('st')" />
+              <input id="stServerPort" class="input ltr" type="number" min="80" max="65535" value="${esc(portVal)}" placeholder="3000" oninput="onPortManualInput('st')" />
               <button type="button" class="btn btn-sky" style="white-space:nowrap;" onclick="checkPortAvailabilityUi('st')">فحص التوفر</button>
             </div>
           </div>

@@ -528,6 +528,8 @@ function ensureSchemaTables(db) {
       featured_order INTEGER NOT NULL DEFAULT 0,
       is_exclusive INTEGER NOT NULL DEFAULT 0,
       is_hidden INTEGER NOT NULL DEFAULT 0,
+      stream_speed_kbps INTEGER NOT NULL DEFAULT 0,
+      download_speed_kbps INTEGER NOT NULL DEFAULT 0,
       created_by_user_id INTEGER DEFAULT NULL,
       disk_mtime_ms INTEGER NOT NULL DEFAULT 0,
       latest_activity_ms INTEGER NOT NULL DEFAULT 0,
@@ -901,6 +903,12 @@ function ensureSchemaTables(db) {
   }
   if (!itemColNames.has('search_text_norm')) {
     db.exec("ALTER TABLE library_items ADD COLUMN search_text_norm TEXT NOT NULL DEFAULT '';");
+  }
+  if (!itemColNames.has('stream_speed_kbps')) {
+    db.exec('ALTER TABLE library_items ADD COLUMN stream_speed_kbps INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!itemColNames.has('download_speed_kbps')) {
+    db.exec('ALTER TABLE library_items ADD COLUMN download_speed_kbps INTEGER NOT NULL DEFAULT 0;');
   }
 
   const whCols = db.prepare('PRAGMA table_info(watch_history)').all();
@@ -1482,7 +1490,7 @@ function ensureDefaultSettings(db) {
     site_subtitle: 'المكتبة',
     server_host: '10.10.10.10',
     server_bind_host: '10.10.10.10',
-    server_port: '8080',
+    server_port: '3000',
     default_theme: 'dark',
     accent_color: '#00d2ff',
     new_badge_days: '7',

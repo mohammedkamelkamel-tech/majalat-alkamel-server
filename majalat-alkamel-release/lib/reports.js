@@ -919,7 +919,7 @@ function createReportsService({
       primaryLanUrl: runtime.primaryLanUrl || '',
       configuredHost: runtime.configuredHost || '10.10.10.10',
       bindHost: runtime.bindHost || '0.0.0.0',
-      port: Number(runtime.port || 8080),
+      port: Number(runtime.port || 3000),
       uptimeSeconds: Math.floor((Date.now() - Number(runtime.startedAtMs || Date.now())) / 1000),
       activeStreams: Number(runtime.activeStreams || 0),
       hostname: os.hostname(),

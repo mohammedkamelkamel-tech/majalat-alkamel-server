@@ -4,11 +4,11 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 set "SERVER_HOST=10.10.10.10"
-set "CURRENT_PORT=8080"
+set "CURRENT_PORT=3000"
 set "SELECTED_PORT="
 
 REM Read saved host & port from .env or server.config.json (works without Node.js)
-for /f "usebackq tokens=1,2 delims==" %%a in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$h='10.10.10.10'; $p=8080; foreach($cf in @('server.config.json','config\server.config.json')){ if(Test-Path $cf){ try{ $j=Get-Content $cf -Raw | ConvertFrom-Json; if($j.server.host){$h=$j.server.host}; if($j.server.port){$p=[int]$j.server.port}; break }catch{} } }; if(Test-Path '.env'){ foreach($l in Get-Content '.env'){ if($l -match '^\s*SERVER_HOST\s*=\s*(.+)$'){$h=$Matches[1].Trim().Trim('\"''')} if($l -match '^\s*PORT\s*=\s*(\d+)$'){$p=[int]$Matches[1]} } }; Write-Output ('HOST='+$h); Write-Output ('PORT='+$p)" 2^>nul`) do (
+for /f "usebackq tokens=1,2 delims==" %%a in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$h='10.10.10.10'; $p=3000; foreach($cf in @('server.config.json','config\server.config.json')){ if(Test-Path $cf){ try{ $j=Get-Content $cf -Raw | ConvertFrom-Json; if($j.server.host){$h=$j.server.host}; if($j.server.port){$p=[int]$j.server.port}; break }catch{} } }; if(Test-Path '.env'){ foreach($l in Get-Content '.env'){ if($l -match '^\s*SERVER_HOST\s*=\s*(.+)$'){$h=$Matches[1].Trim().Trim('\"''')} if($l -match '^\s*PORT\s*=\s*(\d+)$'){$p=[int]$Matches[1]} } }; Write-Output ('HOST='+$h); Write-Output ('PORT='+$p)" 2^>nul`) do (
     if /i "%%a"=="HOST" set "SERVER_HOST=%%b"
     if /i "%%a"=="PORT" set "CURRENT_PORT=%%b"
 )
@@ -27,10 +27,10 @@ if not "%~1"=="" (
 :SELECT_PORT
 echo اختر بورت التشغيل (البورت المحفوظ حالياً: %CURRENT_PORT%):
 echo   [Enter] الإبقاء على البورت الحالي (%CURRENT_PORT%)
-echo   [1] 8080  (افتراضي موصى به)
-echo   [2] 8090
-echo   [3] 9090
-echo   [4] 3000
+echo   [1] 3000  (افتراضي موصى به)
+echo   [2] 8080
+echo   [3] 8090
+echo   [4] 9090
 echo   [5] 80    (اختياري عند الطلب فقط - يتطلب صلاحيات المسؤول)
 echo   أو اكتب أي رقم بورت حر بين 1024 و 65535 مباشرة:
 echo.
@@ -40,13 +40,13 @@ set /p "PORT_CHOICE=رقم الخيار أو البورت [%CURRENT_PORT%]: "
 if "%PORT_CHOICE%"=="" (
     set "SELECTED_PORT=%CURRENT_PORT%"
 ) else if "%PORT_CHOICE%"=="1" (
-    set "SELECTED_PORT=8080"
-) else if "%PORT_CHOICE%"=="2" (
-    set "SELECTED_PORT=8090"
-) else if "%PORT_CHOICE%"=="3" (
-    set "SELECTED_PORT=9090"
-) else if "%PORT_CHOICE%"=="4" (
     set "SELECTED_PORT=3000"
+) else if "%PORT_CHOICE%"=="2" (
+    set "SELECTED_PORT=8080"
+) else if "%PORT_CHOICE%"=="3" (
+    set "SELECTED_PORT=8090"
+) else if "%PORT_CHOICE%"=="4" (
+    set "SELECTED_PORT=9090"
 ) else if "%PORT_CHOICE%"=="5" (
     set "SELECTED_PORT=80"
 ) else (
@@ -67,7 +67,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=%SELECTED_PORT%; try{
 if errorlevel 2 (
     echo [تنبيه] البورت %SELECTED_PORT% مشغول حالياً ببرنامج آخر أو يتطلب صلاحيات المسؤول!
     if not "%~1"=="" exit /b 1
-    echo اختر بورتاً آخر متاحاً مثل 8080 أو 8090 أو 9090 أو 3000.
+    echo اختر بورتاً آخر متاحاً مثل 3000 أو 8080 أو 8090 أو 9090.
     echo.
     goto :SELECT_PORT
 )

@@ -4,7 +4,7 @@
  * Majalat Alkamel — Phase 15 Database Initializer, Secure First-Admin Installer & Backup CLI
  *
  * Modes:
- *   node scripts/init-release-db.js --init [--target-dir <dir>] [--host 10.10.10.10] [--port 8080] [--movies-root "H:\افلام"]
+ *   node scripts/init-release-db.js --init [--target-dir <dir>] [--host 10.10.10.10] [--port 3000] [--movies-root "H:\افلام"]
  *   node scripts/init-release-db.js --interactive-admin [--target-dir <dir>]
  *   node scripts/init-release-db.js --backup-only [--target-dir <dir>] [--label manual]
  *   node scripts/init-release-db.js --print-port [--target-dir <dir>]
@@ -65,7 +65,7 @@ function readConfigAt(targetDir) {
     cfgPath,
     data: {
       app: { name: 'مجلة الكامل', subtitle: 'المكتبة المحلية المتكاملة', version: '2.1.0', language: 'ar', direction: 'rtl', mode: 'offline-local-lan' },
-      server: { host: '10.10.10.10', bindAddress: '10.10.10.10', port: 8080, autoFallbackBind: true, maxConnections: 200, keepAliveTimeoutMs: 65000 },
+      server: { host: '10.10.10.10', bindAddress: '10.10.10.10', port: 3000, autoFallbackBind: true, maxConnections: 200, keepAliveTimeoutMs: 65000 },
       storage: {
         databaseFile: 'magazine.db',
         backupsDir: 'backups',
@@ -239,7 +239,7 @@ async function run() {
   const { cfgPath, data: cfg } = readConfigAt(targetDir);
 
   if (flags['print-port']) {
-    process.stdout.write(String(sanitizePort(cfg?.server?.port, 8080)));
+    process.stdout.write(String(sanitizePort(cfg?.server?.port, 3000)));
     return;
   }
   if (flags['print-host']) {
@@ -249,7 +249,7 @@ async function run() {
 
   const host = sanitizeHost(flags.host || cfg?.server?.host || '10.10.10.10', '10.10.10.10');
   const bindAddress = sanitizeBindAddress(flags['bind-host'] || flags.host || cfg?.server?.bindAddress || host, host);
-  const port = sanitizePort(flags.port || cfg?.server?.port || 8080, 8080);
+  const port = sanitizePort(flags.port || cfg?.server?.port || 3000, 3000);
   const moviesRootPath = String(flags['movies-root'] || cfg?.storage?.moviesRootPath || 'H:\\افلام').trim() || 'H:\\افلام';
   const defaultArabicPath = String(
     flags['arabic-movies-path'] ||

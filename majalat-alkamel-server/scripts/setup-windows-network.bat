@@ -5,7 +5,7 @@ cd /d "%~dp0\.."
 
 echo ====================================================================
 echo   Alkamel Magazine - Windows 10 Static IP & Firewall Setup
-echo   Default Server Address: 10.10.10.10 | Default Port: 8080
+echo   Default Server Address: 10.10.10.10 | Default Port: 3000
 echo ====================================================================
 echo.
 
@@ -16,8 +16,8 @@ if not %errorlevel%==0 (
     exit /b 0
 )
 
-set "PORT=8080"
-set /p "INPUT_PORT=Enter server TCP port [Default 8080]: "
+set "PORT=3000"
+set /p "INPUT_PORT=Enter server TCP port [Default 3000]: "
 if not "%INPUT_PORT%"=="" set "PORT=%INPUT_PORT%"
 
 echo.

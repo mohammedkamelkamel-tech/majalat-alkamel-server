@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { Transform } = require('stream');
+const { Readable, Transform } = require('stream');
 
 const {
   SUGGESTED_PORTS,
@@ -286,43 +286,90 @@ const reportsService = createReportsService({
 });
 
 // ============================================================================
-// 2. Real Byte-Rate Bandwidth Throttler (KB/s)
+// 2. Real Byte-Rate Bandwidth Throttler (Token Bucket, Bytes/ms Precision)
 // ============================================================================
 class RateLimitStream extends Transform {
   constructor(kbps) {
     super();
-    this.bytesPerSecond = Math.max(16, Number(kbps || 0)) * 1024;
-    this.chunkBytes = Math.min(64 * 1024, Math.max(8 * 1024, Math.floor(this.bytesPerSecond / 4)));
-    this.tokens = this.bytesPerSecond;
-    this.lastRefill = Date.now();
+    const safeKbps = Math.max(1, Number(kbps || 0));
+    this.rateKbps = safeKbps;
+    this.bytesPerSecond = safeKbps * 1024;
+    this.bytesPerMs = this.bytesPerSecond / 1000;
+    // Smooth sub-chunk pacing (~80ms chunks, 1KB–16KB)
+    this.sliceBytes = Math.min(16 * 1024, Math.max(1024, Math.floor(this.bytesPerSecond / 12)));
+    // Tight burst capacity (~160ms max, capped at 32KB) so both 206 Range chunks & Downloads obey KB/s accurately
+    this.bucketCapacity = Math.max(this.sliceBytes, Math.min(32 * 1024, Math.floor(this.bytesPerSecond / 6)));
+    // Start with one small slice for instant video header/seek responsiveness without bypassing throttling
+    this.tokens = Math.min(this.sliceBytes, this.bucketCapacity);
+    this.lastRefillNs = process.hrtime.bigint();
+    this._timer = null;
+    this._pendingCb = null;
+  }
+
+  _refillTokens() {
+    const nowNs = process.hrtime.bigint();
+    const elapsedMs = Number(nowNs - this.lastRefillNs) / 1e6;
+    if (elapsedMs > 0) {
+      this.tokens = Math.min(this.bucketCapacity, this.tokens + elapsedMs * this.bytesPerMs);
+      this.lastRefillNs = nowNs;
+    }
   }
 
   _transform(chunk, _encoding, callback) {
+    if (this.destroyed || !chunk || chunk.length === 0) {
+      return callback();
+    }
     let offset = 0;
+    this._pendingCb = callback;
+
+    const finishChunk = () => {
+      const cb = this._pendingCb;
+      this._pendingCb = null;
+      if (cb) cb();
+    };
+
     const pump = () => {
-      if (offset >= chunk.length) return callback();
-      const now = Date.now();
-      const elapsedSec = (now - this.lastRefill) / 1000;
-      if (elapsedSec > 0) {
-        this.tokens = Math.min(this.bytesPerSecond, this.tokens + elapsedSec * this.bytesPerSecond);
-        this.lastRefill = now;
+      this._timer = null;
+      if (this.destroyed) {
+        return finishChunk();
+      }
+      if (offset >= chunk.length) {
+        return finishChunk();
       }
 
-      const sliceEnd = Math.min(offset + this.chunkBytes, chunk.length);
+      this._refillTokens();
+      const sliceEnd = Math.min(offset + this.sliceBytes, chunk.length);
       const slice = chunk.subarray(offset, sliceEnd);
 
       if (this.tokens >= slice.length) {
         this.tokens -= slice.length;
         offset = sliceEnd;
-        this.push(slice);
-        setImmediate(pump);
+        const canContinue = this.push(slice);
+        if (offset >= chunk.length) {
+          return finishChunk();
+        }
+        if (canContinue) {
+          setImmediate(pump);
+        } else {
+          this._timer = setTimeout(pump, 10);
+        }
       } else {
-        const deficit = slice.length - this.tokens;
-        const waitMs = Math.max(10, Math.ceil((deficit / this.bytesPerSecond) * 1000));
-        setTimeout(pump, waitMs);
+        const deficitBytes = slice.length - this.tokens;
+        const waitMs = Math.max(5, Math.ceil(deficitBytes / this.bytesPerMs));
+        this._timer = setTimeout(pump, waitMs);
       }
     };
+
     pump();
+  }
+
+  _destroy(err, callback) {
+    if (this._timer) {
+      clearTimeout(this._timer);
+      this._timer = null;
+    }
+    this._pendingCb = null;
+    callback(err);
   }
 }
 
@@ -953,13 +1000,22 @@ function serializeSectionCard(sec, includeAdminFields = false, adminUser = null)
   };
 
   if (includeAdminFields) {
+    const effStream = resolveEffectiveSpeedLimit(sec, 'view', null);
+    const effDownload = resolveEffectiveSpeedLimit(sec, 'download', null);
+    const ownStreamKbps = Number(sec.view_speed_kbps || 0);
+    const ownDownloadKbps = Number(sec.download_speed_kbps || 0);
     return {
       ...base,
       scanPaths,
       autoScanEnabled: Boolean(sec.auto_scan_enabled),
       contentMode: sec.content_mode || 'both',
-      viewSpeedKbps: Number(sec.view_speed_kbps || 0),
-      downloadSpeedKbps: Number(sec.download_speed_kbps || 0),
+      viewSpeedKbps: ownStreamKbps,
+      streamSpeedKbps: ownStreamKbps,
+      downloadSpeedKbps: ownDownloadKbps,
+      effectiveStreamSpeedKbps: effStream.rateKbps,
+      effectiveStreamSpeedSource: effStream.source,
+      effectiveDownloadSpeedKbps: effDownload.rateKbps,
+      effectiveDownloadSpeedSource: effDownload.source,
       allowedPublishers: parseSectionAcl(sec.allowed_publishers_json),
       allowedEditors: parseSectionAcl(sec.allowed_editors_json),
       canPublish: adminUser ? canUserPublishInSection(adminUser, sec) : true,
@@ -1261,6 +1317,10 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
     allowDownloads,
     downloadAllowed,
     downloadBlockedReason,
+    streamSpeedKbps: Number(item.stream_speed_kbps || 0),
+    downloadSpeedKbps: Number(item.download_speed_kbps || 0),
+    effectiveStreamSpeedKbps: resolveEffectiveSpeedLimit(sectionRow, 'view', item).rateKbps,
+    effectiveDownloadSpeedKbps: resolveEffectiveSpeedLimit(sectionRow, 'download', item).rateKbps,
     supportsResume: hasDiskFile,
     previewType: previewInfo.previewType,
     previewUrl: hasDiskFile ? `/api/file/${item.id}/preview` : null,
@@ -3466,14 +3526,42 @@ function clampSpeedKbps(rawValue) {
   return Math.min(MAX_SAFE_SPEED_KBPS, parsed);
 }
 
-function getEffectiveRateKbps(sec, mode) {
-  // Per-section speed limits configured in /admin/sections take effect immediately
-  const secRate = clampSpeedKbps(mode === 'download' ? sec?.download_speed_kbps : sec?.view_speed_kbps);
-  if (secRate > 0) return secRate;
-  // Global fallback limits apply only when global speed limiting is enabled
-  if (getSetting(db, 'enable_speed_limit', '0') !== '1') return 0;
-  const globalKey = mode === 'download' ? 'global_download_speed_kbps' : 'global_view_speed_kbps';
-  return clampSpeedKbps(getSetting(db, globalKey, '0'));
+function resolveEffectiveSpeedLimit(sec, mode, item = null) {
+  const isDownload = mode === 'download';
+  // 1. Item-level override (highest priority)
+  if (item) {
+    const itemRate = clampSpeedKbps(isDownload ? item.download_speed_kbps : item.stream_speed_kbps);
+    if (itemRate > 0) return { rateKbps: itemRate, source: 'item' };
+  }
+  // 2. Direct section speed limit
+  if (sec) {
+    const directRate = clampSpeedKbps(isDownload ? sec.download_speed_kbps : sec.view_speed_kbps);
+    if (directRate > 0) return { rateKbps: directRate, source: 'section' };
+    // 3. Inherit from nearest ancestor section when sub-section leaves speed at 0
+    const visited = new Set([Number(sec.id)]);
+    let parentId = sec.parent_id ? Number(sec.parent_id) : null;
+    while (parentId && !visited.has(parentId) && visited.size < 25) {
+      visited.add(parentId);
+      const parentSec = db
+        .prepare('SELECT id, parent_id, view_speed_kbps, download_speed_kbps FROM sections WHERE id = ?')
+        .get(parentId);
+      if (!parentSec) break;
+      const parentRate = clampSpeedKbps(isDownload ? parentSec.download_speed_kbps : parentSec.view_speed_kbps);
+      if (parentRate > 0) return { rateKbps: parentRate, source: 'parent_section' };
+      parentId = parentSec.parent_id ? Number(parentSec.parent_id) : null;
+    }
+  }
+  // 4. Global fallback limit (only when global speed limiting is enabled)
+  if (getSetting(db, 'enable_speed_limit', '0') === '1') {
+    const globalKey = isDownload ? 'global_download_speed_kbps' : 'global_view_speed_kbps';
+    const globalRate = clampSpeedKbps(getSetting(db, globalKey, '0'));
+    if (globalRate > 0) return { rateKbps: globalRate, source: 'global' };
+  }
+  return { rateKbps: 0, source: 'unlimited' };
+}
+
+function getEffectiveRateKbps(sec, mode, item = null) {
+  return resolveEffectiveSpeedLimit(sec, mode, item).rateKbps;
 }
 
 function pipeWithOptionalThrottle(readStream, res, req, rateKbps) {
@@ -3489,7 +3577,9 @@ function pipeWithOptionalThrottle(readStream, res, req, rateKbps) {
       try { limiter.destroy(); } catch (_e) {}
     }
   };
-  req.on('close', cleanup);
+  // NOTE: Do NOT attach req.on('close', cleanup) unconditionally — in Node 18+/22+,
+  // GET requests emit 'close' on IncomingMessage before the throttled response finishes.
+  // res.on('close') + req.on('aborted') reliably detect client disconnects and seeks.
   req.on('aborted', cleanup);
   res.on('close', cleanup);
   res.on('finish', cleanup);
@@ -3518,10 +3608,12 @@ function handleItemStream(req, res, videoIndex = null) {
     return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
   }
 
-  const { sec, stat, filePath, mimeType } = resolved;
+  const { item, sec, stat, filePath, mimeType } = resolved;
   const totalSize = stat.size;
   const contentType = mimeType || getMimeType(filePath);
-  const rateKbps = getEffectiveRateKbps(sec, 'view');
+  const speedInfo = resolveEffectiveSpeedLimit(sec, 'view', item);
+  const rateKbps = speedInfo.rateKbps;
+  const readHwm = rateKbps > 0 ? Math.min(64 * 1024, Math.max(8 * 1024, rateKbps * 1024)) : 64 * 1024;
   const etag = buildStrongFileEtag(stat);
   const lastModified = new Date(stat.mtimeMs).toUTCString();
 
@@ -3533,6 +3625,9 @@ function handleItemStream(req, res, videoIndex = null) {
   res.setHeader('ETag', etag);
   res.setHeader('Last-Modified', lastModified);
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Speed-Limit-Kbps', String(rateKbps));
+  res.setHeader('X-Speed-Limit-Mode', 'stream');
+  res.setHeader('X-Speed-Limit-Source', speedInfo.source);
   res.setHeader('Cache-Control', 'no-cache');
 
   const rangeHeader = req.headers.range;
@@ -3548,7 +3643,7 @@ function handleItemStream(req, res, videoIndex = null) {
     res.setHeader('Content-Length', parsed.chunkLength);
     if (req.method === 'HEAD') return res.end();
     return pipeWithOptionalThrottle(
-      fs.createReadStream(filePath, { start: parsed.start, end: parsed.end, highWaterMark: 64 * 1024 }),
+      fs.createReadStream(filePath, { start: parsed.start, end: parsed.end, highWaterMark: readHwm }),
       res,
       req,
       rateKbps
@@ -3559,7 +3654,7 @@ function handleItemStream(req, res, videoIndex = null) {
   res.setHeader('Content-Length', totalSize);
   if (req.method === 'HEAD' || totalSize === 0) return res.end();
   return pipeWithOptionalThrottle(
-    fs.createReadStream(filePath, { highWaterMark: 64 * 1024 }),
+    fs.createReadStream(filePath, { highWaterMark: readHwm }),
     res,
     req,
     rateKbps
@@ -3599,7 +3694,9 @@ function handleItemDownload(req, res, videoIndex = null) {
 
   const fileName = path.basename(filePath);
   const asciiFallback = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_') || `file${path.extname(filePath) || ''}`;
-  const rateKbps = getEffectiveRateKbps(sec, 'download');
+  const speedInfo = resolveEffectiveSpeedLimit(sec, 'download', item);
+  const rateKbps = speedInfo.rateKbps;
+  const readHwm = rateKbps > 0 ? Math.min(64 * 1024, Math.max(8 * 1024, rateKbps * 1024)) : 64 * 1024;
   const totalSize = stat.size;
   const etag = buildStrongFileEtag(stat);
   const lastModified = new Date(stat.mtimeMs).toUTCString();
@@ -3612,6 +3709,9 @@ function handleItemDownload(req, res, videoIndex = null) {
   res.setHeader('X-File-Size', String(totalSize));
   res.setHeader('X-Supports-Resume', 'true');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Speed-Limit-Kbps', String(rateKbps));
+  res.setHeader('X-Speed-Limit-Mode', 'download');
+  res.setHeader('X-Speed-Limit-Source', speedInfo.source);
   res.setHeader('Cache-Control', 'no-store');
 
   if (req.method === 'GET' && !req.headers.range) {
@@ -3644,7 +3744,7 @@ function handleItemDownload(req, res, videoIndex = null) {
     res.setHeader('Content-Length', parsed.chunkLength);
     if (req.method === 'HEAD') return res.end();
     return pipeWithOptionalThrottle(
-      fs.createReadStream(filePath, { start: parsed.start, end: parsed.end, highWaterMark: 64 * 1024 }),
+      fs.createReadStream(filePath, { start: parsed.start, end: parsed.end, highWaterMark: readHwm }),
       res,
       req,
       rateKbps
@@ -3655,7 +3755,7 @@ function handleItemDownload(req, res, videoIndex = null) {
   res.setHeader('Content-Length', totalSize);
   if (req.method === 'HEAD') return res.end();
   return pipeWithOptionalThrottle(
-    fs.createReadStream(filePath, { highWaterMark: 64 * 1024 }),
+    fs.createReadStream(filePath, { highWaterMark: readHwm }),
     res,
     req,
     rateKbps
@@ -5685,7 +5785,7 @@ app.post('/api/admin/sections', requireAdminAuth, requirePermission('sections'),
   const scanPaths = rawScanPaths.map((p) => normalizeDiskPath(p)).filter((p) => p && !isBlockedSystemPath(p));
   const autoScanEnabled = req.body?.autoScanEnabled !== false ? 1 : 0;
   const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : 'both';
-  const viewSpeedKbps = clampSpeedKbps(req.body?.viewSpeedKbps);
+  const viewSpeedKbps = clampSpeedKbps(req.body?.streamSpeedKbps ?? req.body?.viewSpeedKbps);
   const downloadSpeedKbps = clampSpeedKbps(req.body?.downloadSpeedKbps);
   const allowDownloads = req.body?.allowDownloads !== false ? 1 : 0;
   const isHidden = req.body?.isHidden ? 1 : 0;
@@ -5784,7 +5884,8 @@ app.put('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections
     : parseScanPaths(sec.scan_paths_json);
   const autoScanEnabled = req.body?.autoScanEnabled !== undefined ? (req.body.autoScanEnabled ? 1 : 0) : sec.auto_scan_enabled;
   const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : sec.content_mode;
-  const viewSpeedKbps = req.body?.viewSpeedKbps !== undefined ? clampSpeedKbps(req.body.viewSpeedKbps) : clampSpeedKbps(sec.view_speed_kbps);
+  const rawStreamSpeed = req.body?.streamSpeedKbps !== undefined ? req.body.streamSpeedKbps : req.body?.viewSpeedKbps;
+  const viewSpeedKbps = rawStreamSpeed !== undefined ? clampSpeedKbps(rawStreamSpeed) : clampSpeedKbps(sec.view_speed_kbps);
   const downloadSpeedKbps = req.body?.downloadSpeedKbps !== undefined ? clampSpeedKbps(req.body.downloadSpeedKbps) : clampSpeedKbps(sec.download_speed_kbps);
   const allowDownloads = req.body?.allowDownloads !== undefined ? (req.body.allowDownloads ? 1 : 0) : sec.allow_downloads;
   const isHidden = req.body?.isHidden !== undefined ? (req.body.isHidden ? 1 : 0) : sec.is_hidden;
@@ -5831,6 +5932,52 @@ app.put('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections
   const updated = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
   logActivity(db, req.adminUser.username, 'تعديل قسم', name);
   res.json({ ok: true, section: serializeSectionCard(updated, true, req.adminUser) });
+});
+
+// Real server-side speed test endpoint for /admin/sections (uses exact same Token Bucket throttler)
+app.get('/api/admin/sections/:id/speed-test', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'معرّف القسم غير صالح.' });
+  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+  if (!sec) return res.status(404).json({ error: 'القسم غير موجود.' });
+
+  const mode = String(req.query.mode || 'stream').toLowerCase() === 'download' ? 'download' : 'view';
+  const speedInfo = resolveEffectiveSpeedLimit(sec, mode, null);
+  const rateKbps = speedInfo.rateKbps;
+
+  const requestedBytes = Number.parseInt(String(req.query.bytes || '0'), 10);
+  const defaultBytes = rateKbps > 0
+    ? Math.min(256 * 1024, Math.max(32 * 1024, Math.round(rateKbps * 1024 * 0.85)))
+    : 256 * 1024;
+  const totalBytes = Number.isFinite(requestedBytes) && requestedBytes >= 16 * 1024
+    ? Math.min(512 * 1024, requestedBytes)
+    : defaultBytes;
+
+  res.status(200);
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Length', String(totalBytes));
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Speed-Limit-Kbps', String(rateKbps));
+  res.setHeader('X-Speed-Limit-Mode', mode === 'download' ? 'download' : 'stream');
+  res.setHeader('X-Speed-Limit-Source', speedInfo.source);
+  res.setHeader('X-Test-Bytes', String(totalBytes));
+
+  let remaining = totalBytes;
+  const fillChunk = Buffer.alloc(16 * 1024, 0x4b);
+  const sourceStream = new Readable({
+    read() {
+      if (remaining <= 0) {
+        this.push(null);
+        return;
+      }
+      const take = Math.min(fillChunk.length, remaining);
+      remaining -= take;
+      this.push(take === fillChunk.length ? fillChunk : fillChunk.subarray(0, take));
+    }
+  });
+
+  return pipeWithOptionalThrottle(sourceStream, res, req, rateKbps);
 });
 
 app.post('/api/admin/sections/:id/reorder', requireAdminAuth, requirePermission('sections'), (req, res) => {
@@ -6084,6 +6231,9 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
     : null;
   const releaseYear = Number.isInteger(rawYear) && rawYear >= 1920 && rawYear <= 2040 ? rawYear : null;
 
+  const itemStreamSpeedKbps = clampSpeedKbps(req.body?.streamSpeedKbps ?? req.body?.viewSpeedKbps);
+  const itemDownloadSpeedKbps = clampSpeedKbps(req.body?.downloadSpeedKbps);
+
   const nowMs = Date.now();
   const inserted = db.prepare(`
     INSERT INTO library_items (
@@ -6091,13 +6241,15 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
       description, article_body, full_path, external_url, raw_name, custom_poster_path,
       file_size, mime_type, extension, category, release_year,
       is_featured, featured_order, is_exclusive,
+      stream_speed_kbps, download_speed_kbps,
       created_by_user_id, disk_mtime_ms, latest_activity_ms
-    ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     sectionId, parentItemId, itemType, title, subtitle,
     description, articleBody, fullPath, externalUrl, path.basename(fullPath || title), customPoster,
     fileSize, mimeType, extension, category, releaseYear,
     isFeatured, featuredOrder, isExclusive,
+    itemStreamSpeedKbps, itemDownloadSpeedKbps,
     req.adminUser.id, nowMs, nowMs
   );
 
@@ -6274,20 +6426,28 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
     }
   }
 
+  const rawItemStream = req.body?.streamSpeedKbps !== undefined ? req.body.streamSpeedKbps : req.body?.viewSpeedKbps;
+  const nextItemStreamSpeed = rawItemStream !== undefined ? clampSpeedKbps(rawItemStream) : clampSpeedKbps(item.stream_speed_kbps);
+  const nextItemDownloadSpeed = req.body?.downloadSpeedKbps !== undefined
+    ? clampSpeedKbps(req.body.downloadSpeedKbps)
+    : clampSpeedKbps(item.download_speed_kbps);
+
   db.prepare(`
     UPDATE library_items SET
       section_id = ?, custom_title = ?, subtitle = ?, description = ?, article_body = ?,
       full_path = ?, external_url = ?, custom_poster_path = ?, disk_poster_path = ?, media_assets_json = ?,
       selected_video_path = ?, selected_subtitle_path = ?, selected_poster_path = ?,
       file_size = ?, mime_type = ?, extension = ?, category = ?, release_year = ?,
-      is_featured = ?, featured_order = ?, is_exclusive = ?, is_hidden = ?, updated_at = datetime('now')
+      is_featured = ?, featured_order = ?, is_exclusive = ?, is_hidden = ?,
+      stream_speed_kbps = ?, download_speed_kbps = ?, updated_at = datetime('now')
     WHERE id = ?
   `).run(
     targetSectionId, customTitle, subtitle, description, articleBody,
     fullPath, externalUrl, poster, diskPosterPath, mediaAssetsJson,
     selectedVideoPath, selectedSubtitlePath, selectedPosterPath,
     fileSize, mimeType, extension, nextCategory, nextReleaseYear,
-    isFeatured, featuredOrder, isExclusive, isHidden, id
+    isFeatured, featuredOrder, isExclusive, isHidden,
+    nextItemStreamSpeed, nextItemDownloadSpeed, id
   );
 
   const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(targetSectionId);
@@ -7124,9 +7284,9 @@ if (require.main === module) {
   startServer(cliPort !== undefined ? { port: cliPort } : {}).catch((err) => {
     logger.error('فشل تشغيل سيرفر مجلة الكامل', err);
     if (err && err.code === 'EADDRINUSE') {
-      console.error(`[FATAL] المنفذ المحدد مشغول حالياً (${err.port || process.env.PORT || PORT}). اختر منفذاً آخر مثل 8080 أو 8090 أو 9090 أو 3000 عبر setup-and-run.bat أو start-magazine.bat أو المعامل --port 8090.`);
+      console.error(`[FATAL] المنفذ المحدد مشغول حالياً (${err.port || process.env.PORT || PORT}). اختر منفذاً آخر مثل 3000 أو 8080 أو 8090 أو 9090 عبر setup-and-run.bat أو start-magazine.bat أو المعامل --port 8080.`);
     } else if (err && err.code === 'EACCES') {
-      console.error('[FATAL] المنفذ المحدد يتطلب صلاحيات المسؤول (Administrator). اختر منفذاً حراً بين 1024 و 65535 مثل 8080 أو 8090.');
+      console.error('[FATAL] المنفذ المحدد يتطلب صلاحيات المسؤول (Administrator). اختر منفذاً حراً بين 1024 و 65535 مثل 3000 أو 8080 أو 8090.');
     } else {
       console.error('[FATAL] Failed to start Alkamel Magazine server:', err);
     }

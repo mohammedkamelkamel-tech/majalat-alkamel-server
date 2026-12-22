@@ -95,7 +95,7 @@
       el.statusBadgeText.textContent = 'السيرفر متصل ويعمل بكفاءة';
       el.statusUpdatedAt.textContent = `آخر تحديث: ${new Date().toLocaleTimeString('ar-EG')}`;
 
-      el.kpiServerUrl.textContent = data.network?.configuredUrl || 'http://10.10.10.10:8080';
+      el.kpiServerUrl.textContent = data.network?.configuredUrl || 'http://10.10.10.10:3000';
       el.kpiBindInfo.textContent = `الاستماع: ${data.network?.bindHost}:${data.network?.port}`;
       el.kpiUptime.textContent = formatDuration(data.system?.uptimeSeconds);
       el.kpiRuntimeMode.textContent = `${data.app?.runtimeMode || 'Node.js'} • ${data.system?.nodeVersion || ''}`;
@@ -113,7 +113,7 @@
       // Network Panel
       el.networkDetails.replaceChildren();
       appendKvRow(el.networkDetails, 'العنوان الرئيسي', data.network?.configuredHost || '10.10.10.10', { mono: true });
-      appendKvRow(el.networkDetails, 'المنفذ (TCP)', String(data.network?.port || 8080), { mono: true });
+      appendKvRow(el.networkDetails, 'المنفذ (TCP)', String(data.network?.port || 3000), { mono: true });
       appendKvRow(el.networkDetails, 'عنوان الاستماع الفعلي', data.network?.bindHost || '—', { mono: true });
       appendKvRow(el.networkDetails, 'سياسة المنافذ', 'منفذ واحد فقط (بدون خدمات إضافية)', { badge: true });
       if (Array.isArray(data.network?.lanAddresses) && data.network.lanAddresses.length > 0) {

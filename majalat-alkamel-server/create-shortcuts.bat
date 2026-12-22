@@ -7,7 +7,7 @@ set "NO_PAUSE=0"
 if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
 if /i "%~1"=="--silent" set "NO_PAUSE=1"
 
-set "PORT_NUM=8080"
+set "PORT_NUM=3000"
 set "HOST_IP=10.10.10.10"
 where node >nul 2>&1
 if not errorlevel 1 (

@@ -90,7 +90,8 @@ namespace AlkamelMagazineManager
 
     internal static class ServerEngineResolver
     {
-        private const string SavedPathFileName = "alkamel-manager-server.path";
+        private const string ConfigFileName = "alkamel-manager.config.json";
+        private const string LegacySavedPathFileName = "alkamel-manager-server.path";
         // Standalone pkg Node binaries are >= 15 MB; small C# GUI wrappers are < 1 MB
         private const long MinStandalonePkgExeBytes = 10L * 1024L * 1024L;
 
@@ -157,33 +158,174 @@ namespace AlkamelMagazineManager
             return true;
         }
 
-        public static string GetSavedManualPathFile(string baseDir)
+        public static string GetLocalConfigPath(string baseDir)
         {
-            return Path.Combine(baseDir, SavedPathFileName);
+            return Path.Combine(baseDir, ConfigFileName);
         }
 
-        public static string LoadSavedManualPath(string baseDir)
+        public static string GetFallbackAppDataConfigPath()
         {
             try
             {
-                string pathFile = GetSavedManualPathFile(baseDir);
-                if (!File.Exists(pathFile)) return null;
-                string saved = (File.ReadAllText(pathFile, Encoding.UTF8) ?? "").Trim().Trim('"');
-                if (!string.IsNullOrEmpty(saved) && File.Exists(saved)) return saved;
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrEmpty(localAppData))
+                {
+                    return Path.Combine(Path.Combine(localAppData, "AlkamelManager"), ConfigFileName);
+                }
             }
             catch { }
             return null;
         }
 
-        public static void SaveManualPath(string baseDir, string serverFilePath)
+        public static bool IsRunningFromTempZipExtract(string baseDir)
         {
             try
             {
-                if (string.IsNullOrEmpty(serverFilePath)) return;
-                string pathFile = GetSavedManualPathFile(baseDir);
-                File.WriteAllText(pathFile, Path.GetFullPath(serverFilePath), new UTF8Encoding(false));
+                string norm = Path.GetFullPath(baseDir).ToLowerInvariant();
+                string tempRoot = Path.GetFullPath(Path.GetTempPath()).ToLowerInvariant().TrimEnd('\\', '/');
+                return norm.StartsWith(tempRoot) && (norm.Contains(".zip") || norm.Contains("temp1_") || norm.Contains("rar$"));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string EscapeJsonString(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            StringBuilder sb = new StringBuilder(value.Length + 16);
+            for (int i = 0; i < value.Length; i++)
+            {
+                char ch = value[i];
+                if (ch == '\\') sb.Append("\\\\");
+                else if (ch == '"') sb.Append("\\\"");
+                else if (ch == '\r') sb.Append("\\r");
+                else if (ch == '\n') sb.Append("\\n");
+                else if (ch == '\t') sb.Append("\\t");
+                else sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        private static string UnescapeJsonString(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            StringBuilder sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = raw[i];
+                if (ch == '\\' && i + 1 < raw.Length)
+                {
+                    char next = raw[++i];
+                    if (next == '\\') sb.Append('\\');
+                    else if (next == '"') sb.Append('"');
+                    else if (next == '/') sb.Append('/');
+                    else if (next == 'r') sb.Append('\r');
+                    else if (next == 'n') sb.Append('\n');
+                    else if (next == 't') sb.Append('\t');
+                    else sb.Append(next);
+                }
+                else
+                {
+                    sb.Append(ch);
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static string ExtractJsonStringField(string json, string key)
+        {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(key)) return null;
+            Match m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+            if (!m.Success) return null;
+            return UnescapeJsonString(m.Groups[1].Value);
+        }
+
+        public static string LoadSavedManualPath(string baseDir)
+        {
+            List<string> configCandidates = new List<string>();
+            configCandidates.Add(GetLocalConfigPath(baseDir));
+            string appDataCfg = GetFallbackAppDataConfigPath();
+            if (!string.IsNullOrEmpty(appDataCfg)) configCandidates.Add(appDataCfg);
+
+            foreach (string cfgPath in configCandidates)
+            {
+                try
+                {
+                    if (!File.Exists(cfgPath)) continue;
+                    string raw = File.ReadAllText(cfgPath, Encoding.UTF8);
+                    string saved = (ExtractJsonStringField(raw, "serverPath") ?? "").Trim().Trim('"');
+                    if (!string.IsNullOrEmpty(saved) && File.Exists(saved))
+                    {
+                        return Path.GetFullPath(saved);
+                    }
+                }
+                catch { }
+            }
+
+            // Backwards-compatible migration from legacy plain text file
+            try
+            {
+                string legacyPathFile = Path.Combine(baseDir, LegacySavedPathFileName);
+                if (File.Exists(legacyPathFile))
+                {
+                    string saved = (File.ReadAllText(legacyPathFile, Encoding.UTF8) ?? "").Trim().Trim('"');
+                    if (!string.IsNullOrEmpty(saved) && File.Exists(saved))
+                    {
+                        return Path.GetFullPath(saved);
+                    }
+                }
             }
             catch { }
+
+            return null;
+        }
+
+        public static void SaveManagerSettings(string baseDir, string serverFilePath, string host, string bindAddress, int port)
+        {
+            string normalizedServer = "";
+            if (!string.IsNullOrEmpty(serverFilePath))
+            {
+                try { normalizedServer = Path.GetFullPath(serverFilePath); }
+                catch { normalizedServer = serverFilePath; }
+            }
+
+            StringBuilder json = new StringBuilder();
+            json.AppendLine("{");
+            json.AppendLine("  \"serverPath\": \"" + EscapeJsonString(normalizedServer) + "\",");
+            json.AppendLine("  \"port\": " + port + ",");
+            json.AppendLine("  \"host\": \"" + EscapeJsonString(host ?? "") + "\",");
+            json.AppendLine("  \"bindAddress\": \"" + EscapeJsonString(bindAddress ?? "0.0.0.0") + "\",");
+            json.AppendLine("  \"updatedAt\": \"" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\"");
+            json.AppendLine("}");
+            string payload = json.ToString();
+
+            bool savedLocally = false;
+            try
+            {
+                File.WriteAllText(GetLocalConfigPath(baseDir), payload, new UTF8Encoding(false));
+                savedLocally = true;
+            }
+            catch { }
+
+            // Also keep a fallback copy in LocalAppData if local dir is read-only or temp
+            string appDataCfg = GetFallbackAppDataConfigPath();
+            if (!string.IsNullOrEmpty(appDataCfg) && (!savedLocally || IsRunningFromTempZipExtract(baseDir)))
+            {
+                try
+                {
+                    string dir = Path.GetDirectoryName(appDataCfg);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllText(appDataCfg, payload, new UTF8Encoding(false));
+                }
+                catch { }
+            }
+        }
+
+        public static void SaveManualPath(string baseDir, string serverFilePath, string host, string bindAddress, int port)
+        {
+            SaveManagerSettings(baseDir, serverFilePath, host, bindAddress, port);
         }
 
         public static List<string> GetSearchDirectories(string baseDir)
@@ -563,7 +705,7 @@ namespace AlkamelMagazineManager
         private string _manualServerPath;
         private ResolvedServerEngine _resolvedEngine;
         private Process _serverProcess;
-        private int _activePort = 8080;
+        private int _activePort = 3000;
         private string _activeHost = "10.10.10.10";
         private string _activeBind = "0.0.0.0";
         private bool _isRunning;
@@ -720,7 +862,7 @@ namespace AlkamelMagazineManager
                 Location = new Point(10, 6),
                 Width = portBox.Width - 20
             };
-            _portCombo.Items.AddRange(new object[] { "8080", "8090", "9090", "3000", "80" });
+            _portCombo.Items.AddRange(new object[] { "3000", "8080", "8090", "9090", "80" });
             _portCombo.Text = _activePort.ToString();
             _portCombo.TextChanged += (s, e) => ValidatePortLive();
             _portCombo.SelectedIndexChanged += (s, e) => ValidatePortLive();
@@ -744,7 +886,7 @@ namespace AlkamelMagazineManager
 
             Label portHint = new Label
             {
-                Text = "تأكد من أن هذا المنفذ غير مستخدم عبر برنامج آخر (المقترح: 8080 / 8090 / 9090 / 3000 أو 1024-65535، و80 عند الطلب)",
+                Text = "تأكد من أن هذا المنفذ غير مستخدم عبر برنامج آخر (الافتراضي: 3000 — بدائل: 8080 / 8090 / 9090 أو 1024-65535، و80 عند الطلب)",
                 Font = new Font("Segoe UI", 8.8f, FontStyle.Regular),
                 ForeColor = Color.FromArgb(148, 163, 184),
                 AutoSize = false,
@@ -989,6 +1131,39 @@ namespace AlkamelMagazineManager
                 }
                 catch { }
             }
+
+            // Also apply local manager config (alkamel-manager.config.json) if saved beside the executable
+            string[] mgrConfigs =
+            {
+                ServerEngineResolver.GetLocalConfigPath(_baseDir),
+                ServerEngineResolver.GetFallbackAppDataConfigPath()
+            };
+            foreach (string mcfg in mgrConfigs)
+            {
+                if (string.IsNullOrEmpty(mcfg) || !File.Exists(mcfg)) continue;
+                try
+                {
+                    string raw = File.ReadAllText(mcfg, Encoding.UTF8);
+                    Match mHost = Regex.Match(raw, "\"host\"\\s*:\\s*\"([^\"]+)\"");
+                    if (mHost.Success && !string.IsNullOrEmpty(mHost.Groups[1].Value.Trim()))
+                    {
+                        _activeHost = mHost.Groups[1].Value.Trim();
+                    }
+                    Match mBind = Regex.Match(raw, "\"bindAddress\"\\s*:\\s*\"([^\"]+)\"");
+                    if (mBind.Success && !string.IsNullOrEmpty(mBind.Groups[1].Value.Trim()))
+                    {
+                        _activeBind = mBind.Groups[1].Value.Trim();
+                    }
+                    Match mPort = Regex.Match(raw, "\"port\"\\s*:\\s*(\\d{1,5})");
+                    int mpVal;
+                    if (mPort.Success && int.TryParse(mPort.Groups[1].Value, out mpVal) && IsValidUserPort(mpVal))
+                    {
+                        _activePort = mpVal;
+                    }
+                    break;
+                }
+                catch { }
+            }
         }
 
         private void SaveNetworkConfig(string host, string bindAddress, int port)
@@ -1090,7 +1265,7 @@ namespace AlkamelMagazineManager
 
                 _manualServerPath = picked.ServerTargetPath;
                 _resolvedEngine = picked;
-                ServerEngineResolver.SaveManualPath(_baseDir, _manualServerPath);
+                ServerEngineResolver.SaveManualPath(_baseDir, _manualServerPath, _activeHost, _activeBind, _activePort);
                 UpdateEnginePathLabel();
 
                 if (autoStartAfterPick)
@@ -1179,7 +1354,7 @@ namespace AlkamelMagazineManager
 
         private bool TryParseSelectedPort(out int port, out string errorMsg)
         {
-            port = 8080;
+            port = 3000;
             errorMsg = null;
             string raw = (_portCombo.Text ?? "").Trim();
             if (!Regex.IsMatch(raw, "^\\d{1,5}$") || !int.TryParse(raw, out port) || !IsValidUserPort(port))
@@ -1206,7 +1381,7 @@ namespace AlkamelMagazineManager
             {
                 if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
                 {
-                    reason = "تنبيه تعارض: المنفذ " + port + " مشغول ببرنامج آخر — اختر منفذاً آخر مثل 8080 أو 8090 أو 9090 أو 3000.";
+                    reason = "تنبيه تعارض: المنفذ " + port + " مشغول ببرنامج آخر — اختر منفذاً آخر مثل 3000 أو 8080 أو 8090 أو 9090.";
                 }
                 else if (ex.SocketErrorCode == SocketError.AccessDenied)
                 {
@@ -1291,6 +1466,10 @@ namespace AlkamelMagazineManager
             _portWarnLabel.Visible = false;
 
             SaveNetworkConfig(_activeHost, _activeBind, _activePort);
+            if (!string.IsNullOrEmpty(_manualServerPath))
+            {
+                ServerEngineResolver.SaveManagerSettings(_baseDir, _manualServerPath, _activeHost, _activeBind, _activePort);
+            }
             StopServerProcess();
             StartServerProcess();
         }
@@ -1314,10 +1493,14 @@ namespace AlkamelMagazineManager
             if (_resolvedEngine == null)
             {
                 SetUiStopped("ملف السيرفر مفقود");
+                string zipHint = ServerEngineResolver.IsRunningFromTempZipExtract(_baseDir)
+                    ? "\nتنبيه: يبدو أنك فتحت البرنامج من داخل ملف ZIP مضغوط مباشرة. يرجى فك ضغط الحزمة بالكامل أولاً في مجلد واحد.\n"
+                    : "";
                 DialogResult choice = MessageBox.Show(
                     "لم يتم العثور على Alkamel-Server.exe أو server.js أو Alkamel-Magazine.exe (النسخة المدمجة).\n" +
-                    "تم البحث تلقائياً في: المجلد الحالي، المجلد الأب، والمجلدات server/ و dist/ و resources/.\n\n" +
-                    "هل تريد اختيار ملف السيرفر يدوياً الآن؟",
+                    "تم البحث تلقائياً في: المجلد الحالي، المجلد الأب، والمجلدات server/ و dist/ و resources/." +
+                    zipHint + "\n" +
+                    "هل تريد اختيار ملف السيرفر يدوياً الآن؟ (سيتم حفظ المسار تلقائياً للتشغيلات القادمة)",
                     "ملف السيرفر مفقود",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning

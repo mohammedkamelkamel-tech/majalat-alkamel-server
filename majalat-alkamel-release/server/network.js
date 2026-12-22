@@ -5,7 +5,7 @@ const net = require('net');
 
 function formatServerUrl(host, port, suffix = '') {
   const cleanHost = String(host || '10.10.10.10').trim();
-  const cleanPort = Number(port) || 8080;
+  const cleanPort = Number(port) || 3000;
   const portPart = cleanPort === 80 ? '' : `:${cleanPort}`;
   return `http://${cleanHost}${portPart}${suffix}`;
 }
@@ -27,7 +27,7 @@ function scoreLanInterface(ifaceName, address, configuredHost = '10.10.10.10') {
   return score;
 }
 
-function getLanAddresses(port = 8080, configuredHost = '10.10.10.10') {
+function getLanAddresses(port = 3000, configuredHost = '10.10.10.10') {
   const interfaces = os.networkInterfaces();
   const list = [];
   for (const [name, entries] of Object.entries(interfaces)) {
@@ -91,7 +91,7 @@ function resolveBindHost(bindAddress = '0.0.0.0', autoFallbackBind = true) {
 
 function buildServerAccessUrls(host, port, lanAddresses = null) {
   const cleanHost = String(host || '10.10.10.10').trim();
-  const cleanPort = Number(port) || 8080;
+  const cleanPort = Number(port) || 3000;
   const lanList = Array.isArray(lanAddresses) ? lanAddresses : getLanAddresses(cleanPort, cleanHost);
   return {
     host: cleanHost,

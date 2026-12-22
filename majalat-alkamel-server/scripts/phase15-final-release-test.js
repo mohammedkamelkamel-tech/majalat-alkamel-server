@@ -5,7 +5,7 @@
  *
  * Tests the ACTUAL packaged /majalat-alkamel-release/ folder end-to-end:
  * 1. Release structure, Windows .bat scripts, Arabic docs, RELEASE-MANIFEST.json
- * 2. Default config: 10.10.10.10, editable port 8080, H:\افلام
+ * 2. Default config: 10.10.10.10, editable port 3000, H:\افلام
  * 3. 100% offline verification: bundled prod node_modules, zero @yao-pkg bloat, 0 external URLs in public/
  * 4. Clean pre-initialized magazine.db + initial backup integrity + zero hardcoded admin passwords
  * 5. Live boot of /majalat-alkamel-release/server.js on an edited custom port (isolated temp DB copy)
@@ -138,17 +138,17 @@ async function run() {
   );
   console.log('✓ 1. Release layout, Windows 10 scripts, Arabic guides & lean bundled prod node_modules verified');
 
-  // 2. Check config defaults (10.10.10.10, editable port 8080, H:\افلام)
+  // 2. Check config defaults (10.10.10.10, editable port 3000, H:\افلام)
   const releaseCfg = JSON.parse(fs.readFileSync(path.join(RELEASE_DIR, 'config', 'server.config.json'), 'utf8'));
   assert.strictEqual(releaseCfg.server.host, '10.10.10.10', 'Default server host must be 10.10.10.10');
-  assert.strictEqual(Number(releaseCfg.server.port), 8080, 'Default server port must be 8080');
+  assert.strictEqual(Number(releaseCfg.server.port), 3000, 'Default server port must be 3000');
   assert.strictEqual(releaseCfg.storage.moviesRootPath, 'H:\\افلام', 'Default movies root must be H:\\افلام');
   assert.strictEqual(
     releaseCfg.storage.defaultMoviesScanPath,
     'H:\\افلام\\افلام عربي\\2025 عربي',
     'Default Arabic 2025 movies path must match'
   );
-  console.log('✓ 2. Default config verified (10.10.10.10:8080, H:\\افلام)');
+  console.log('✓ 2. Default config verified (10.10.10.10:3000, H:\\افلام)');
 
   // 3. Offline verification: zero external internet/CDN asset loads in public/
   const publicFiles = listFilesRecursive(path.join(RELEASE_DIR, 'public')).filter((f) =>

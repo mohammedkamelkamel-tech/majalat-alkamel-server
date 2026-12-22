@@ -3,10 +3,10 @@ setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 cd /d "%~dp0"
 
-set "CURRENT_PORT=8080"
+set "CURRENT_PORT=3000"
 set "SELECTED_PORT="
 
-for /f "usebackq delims=" %%p in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=8080; foreach($cf in @('server.config.json','config\server.config.json')){ if(Test-Path $cf){ try{ $j=Get-Content $cf -Raw | ConvertFrom-Json; if($j.server.port){$p=[int]$j.server.port}; break }catch{} } }; if(Test-Path '.env'){ foreach($l in Get-Content '.env'){ if($l -match '^\s*PORT\s*=\s*(\d+)$'){$p=[int]$Matches[1]} } }; Write-Output $p" 2^>nul`) do set "CURRENT_PORT=%%p"
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=3000; foreach($cf in @('server.config.json','config\server.config.json')){ if(Test-Path $cf){ try{ $j=Get-Content $cf -Raw | ConvertFrom-Json; if($j.server.port){$p=[int]$j.server.port}; break }catch{} } }; if(Test-Path '.env'){ foreach($l in Get-Content '.env'){ if($l -match '^\s*PORT\s*=\s*(\d+)$'){$p=[int]$Matches[1]} } }; Write-Output $p" 2^>nul`) do set "CURRENT_PORT=%%p"
 
 if not "%~1"=="" (
     set "SELECTED_PORT=%~1"
@@ -19,7 +19,7 @@ echo   Alkamel Magazine — Windows Firewall Setup (Port Selection)
 echo ====================================================================
 echo.
 echo   [Enter] فتح البورت المحفوظ حالياً (%CURRENT_PORT%)
-echo   [1] 8080  (افتراضي)   [2] 8090   [3] 9090   [4] 3000
+echo   [1] 3000  (افتراضي)   [2] 8080   [3] 8090   [4] 9090
 echo   [5] 80    (اختياري عند الطلب فقط)
 echo   أو أدخل أي رقم بورت بين 1024 و 65535:
 echo.
@@ -29,13 +29,13 @@ set /p "PORT_CHOICE=اختر البورت لفتحه في جدار الحماي�
 if "%PORT_CHOICE%"=="" (
     set "SELECTED_PORT=%CURRENT_PORT%"
 ) else if "%PORT_CHOICE%"=="1" (
-    set "SELECTED_PORT=8080"
-) else if "%PORT_CHOICE%"=="2" (
-    set "SELECTED_PORT=8090"
-) else if "%PORT_CHOICE%"=="3" (
-    set "SELECTED_PORT=9090"
-) else if "%PORT_CHOICE%"=="4" (
     set "SELECTED_PORT=3000"
+) else if "%PORT_CHOICE%"=="2" (
+    set "SELECTED_PORT=8080"
+) else if "%PORT_CHOICE%"=="3" (
+    set "SELECTED_PORT=8090"
+) else if "%PORT_CHOICE%"=="4" (
+    set "SELECTED_PORT=9090"
 ) else if "%PORT_CHOICE%"=="5" (
     set "SELECTED_PORT=80"
 ) else (

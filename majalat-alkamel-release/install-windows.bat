@@ -29,7 +29,7 @@ if exist "%~dp0Alkamel-Magazine.exe" (
 echo.
 echo --- الخطوة 1: إعداد عنوان الشبكة المحلية والمنفذ ومسار الأفلام ---
 set "CFG_HOST=10.10.10.10"
-set "CFG_PORT=8080"
+set "CFG_PORT=3000"
 set "CFG_MOVIES=H:\افلام"
 
 set /p "INPUT_HOST=عنوان السيرفر على الشبكة المحلية [الافتراضي: %CFG_HOST%]: "

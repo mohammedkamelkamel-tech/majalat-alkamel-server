@@ -3,7 +3,7 @@ setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
 
-set "PORT_NUM=8080"
+set "PORT_NUM=3000"
 set "HOST_IP=10.10.10.10"
 where node >nul 2>&1
 if not errorlevel 1 (

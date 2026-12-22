@@ -12,7 +12,7 @@ const RUNTIME_CONFIG_PATH = IS_PKG
   ? path.join(RUNTIME_DIR, 'server.config.json')
   : BUNDLED_CONFIG_PATH;
 
-const SUGGESTED_PORTS = [8080, 8090, 9090, 3000];
+const SUGGESTED_PORTS = [3000, 8080, 8090, 9090];
 const MIN_CUSTOM_PORT = 1024;
 const MAX_CUSTOM_PORT = 65535;
 
@@ -28,7 +28,7 @@ const DEFAULT_CONFIG = {
   server: {
     host: '10.10.10.10',
     bindAddress: '10.10.10.10',
-    port: 8080,
+    port: 3000,
     suggestedPorts: [...SUGGESTED_PORTS],
     allowPort80: true,
     autoFallbackBind: true,
@@ -103,7 +103,7 @@ function sanitizeBindAddress(value, fallback = '10.10.10.10') {
   return fallback;
 }
 
-function sanitizePort(value, fallback = 8080) {
+function sanitizePort(value, fallback = 3000) {
   const num = Number.parseInt(String(value ?? ''), 10);
   if (Number.isInteger(num) && num >= 1 && num <= 65535) return num;
   return fallback;
@@ -126,7 +126,7 @@ function validateUserPort(value, { allowPort80 = true } = {}) {
         valid: false,
         port: null,
         isPrivilegedPort80: true,
-        error: 'المنفذ 80 غير مفعل حالياً. اختر منفذاً بين 1024 و 65535 مثل 8080 أو 8090 أو 9090 أو 3000.'
+        error: 'المنفذ 80 غير مفعل حالياً. اختر منفذاً بين 1024 و 65535 مثل 3000 أو 8080 أو 8090 أو 9090.'
       };
     }
     return { valid: true, port: 80, isPrivilegedPort80: true, error: null };

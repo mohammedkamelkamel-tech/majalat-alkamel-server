@@ -21,7 +21,7 @@ if not "%~1"=="" (
 cls
 echo ====================================================================
 echo   Alkamel Magazine - Windows 10 Local Server Control Panel
-echo   Default Address: http://10.10.10.10:8080  ^|  Status: /status
+echo   Default Address: http://10.10.10.10:3000  ^|  Status: /status
 echo ====================================================================
 echo.
 echo   [1] Start Server (تشغيل السيرفر)
@@ -93,7 +93,7 @@ exit /b 0
 :DO_STATUS
 powershell -NoProfile -Command ^
   "$cfgPath = if (Test-Path '%BASE_DIR%\server.config.json') { '%BASE_DIR%\server.config.json' } else { '%BASE_DIR%\config\server.config.json' };" ^
-  "$port = 8080; try { $port = (Get-Content $cfgPath -Raw | ConvertFrom-Json).server.port } catch {};" ^
+  "$port = 3000; try { $port = (Get-Content $cfgPath -Raw | ConvertFrom-Json).server.port } catch {};" ^
   "try { $res = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $port + '/api/status') -TimeoutSec 4; Write-Host '[ONLINE] Server is running:' $res.network.configuredUrl '| Active Connections:' $res.concurrency.activeConnections '| Uptime(s):' $res.system.uptimeSeconds } catch { Write-Host '[OFFLINE] Server is not responding on port' $port }"
 exit /b 0
 

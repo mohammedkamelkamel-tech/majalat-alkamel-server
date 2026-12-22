@@ -343,6 +343,7 @@ async function runPhase4Tests() {
     const settingsBefore = await httpRequest({ port: port1, reqPath: '/api/admin/settings', headers: adminAuthHeaders });
     assert.strictEqual(settingsBefore.status, 200);
     assert.ok(Array.isArray(settingsBefore.json.runtime?.suggestedPorts), 'Runtime must expose suggestedPorts');
+    assert.ok(settingsBefore.json.runtime.suggestedPorts.includes(3000), 'Suggested ports must include 3000');
     assert.ok(settingsBefore.json.runtime.suggestedPorts.includes(8080), 'Suggested ports must include 8080');
     assert.ok(settingsBefore.json.runtime.activeUrls?.sectionsUrl?.endsWith('/admin/sections'), 'Active URLs must include /admin/sections');
 
@@ -557,7 +558,148 @@ async function runPhase4Tests() {
     const afterRestartBackups = await httpRequest({ port: port2, reqPath: '/api/admin/database/backups', headers: headers2 });
     assert.ok(afterRestartBackups.json.snapshots.length >= 2, 'Saved backups & pre-restore snapshots must persist');
 
-    console.log('✅ Phase 4 DB & Admin tests passed (Auth/scrypt/HttpOnly, RBAC, CRUD, Reorder, Library Paths, Watch History, Backup & Restore, Restart Persistence)');
+    // 9. Verify VLC / MX Player Removal & Unified Video Sizing / Fullscreen CSS
+    const publicDir = path.join(__dirname, '..', 'public');
+    const indexHtmlSrc = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+    const magJsSrc = fs.readFileSync(path.join(publicDir, 'assets', 'js', 'magazine.js'), 'utf8');
+    const magCssSrc = fs.readFileSync(path.join(publicDir, 'assets', 'css', 'magazine.css'), 'utf8');
+    for (const [fname, content] of [['index.html', indexHtmlSrc], ['magazine.js', magJsSrc], ['magazine.css', magCssSrc]]) {
+      assert.ok(!/vlc:\/\/|intent:\/\/|btn-vlc|btn-mx|MX Player|com\.mxtech\.videoplayer/i.test(content), `${fname} must not contain VLC or MX Player links/buttons`);
+    }
+    assert.ok(magCssSrc.includes('aspect-ratio: 16 / 9'), 'Video player CSS must enforce 16:9 aspect-video sizing');
+    assert.ok(magCssSrc.includes('max-height: 70vh'), 'Video player CSS must cap height at 70vh');
+    assert.ok(magCssSrc.includes('object-fit: contain'), 'Video player CSS must preserve object-fit: contain');
+    assert.ok(magCssSrc.includes('.live-player-shell'), 'Live stream player must share unified video sizing & fullscreen shell');
+
+    // 10. Real Server-Side Speed Throttling Verification (Stream Range 206 + Direct Download + Item Override + Unlimited + Speed Test)
+    const throttledFilePath = path.join(tmpMediaDir, 'throttle-sample.mp4');
+    const sampleBuf = crypto.randomBytes(160 * 1024); // 160 KB real binary payload
+    fs.writeFileSync(throttledFilePath, sampleBuf);
+
+    // Ensure section has tmpMediaDir authorized & set stream=128 KB/s, download=96 KB/s
+    const speedSecUpd = await httpRequest({
+      port: port2,
+      method: 'PUT',
+      reqPath: `/api/admin/sections/${sec1Id}`,
+      headers: headers2,
+      body: {
+        scanPaths: [tmpMediaDir],
+        streamSpeedKbps: 128,
+        downloadSpeedKbps: 96,
+        allowDownloads: true
+      }
+    });
+    assert.strictEqual(speedSecUpd.status, 200);
+    assert.strictEqual(speedSecUpd.json.section.streamSpeedKbps, 128);
+    assert.strictEqual(speedSecUpd.json.section.downloadSpeedKbps, 96);
+    assert.strictEqual(speedSecUpd.json.section.effectiveStreamSpeedKbps, 128);
+    assert.strictEqual(speedSecUpd.json.section.effectiveDownloadSpeedKbps, 96);
+
+    const mediaItemRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: headers2,
+      body: {
+        sectionId: sec1Id,
+        itemType: 'video',
+        title: 'فيديو اختبار تقييد السرعة',
+        fullPath: throttledFilePath
+      }
+    });
+    assert.strictEqual(mediaItemRes.status, 201, `Create test video item failed: ${mediaItemRes.body}`);
+    const speedItemId = mediaItemRes.json.item.id;
+
+    const timedBinaryFetch = (reqPath, extraHeaders = {}) => new Promise((resolve, reject) => {
+      const started = process.hrtime.bigint();
+      const req = http.request(
+        { hostname: '127.0.0.1', port: port2, path: reqPath, method: 'GET', headers: extraHeaders },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+            resolve({
+              status: res.statusCode,
+              headers: res.headers,
+              buffer: Buffer.concat(chunks),
+              elapsedMs
+            });
+          });
+          res.on('error', reject);
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+    // 10a. Throttled HTTP Range 206 streaming (128 KB @ 128 KB/s => ~900ms, never instant)
+    const rangeRes = await timedBinaryFetch(`/stream/item/${speedItemId}`, { Range: 'bytes=0-131071' });
+    assert.strictEqual(rangeRes.status, 206, 'Throttled Range stream must return 206 Partial Content');
+    assert.strictEqual(rangeRes.buffer.length, 131072, 'Throttled Range stream must deliver exact byte range without premature close');
+    assert.ok(rangeRes.buffer.equals(sampleBuf.subarray(0, 131072)), 'Range bytes must match source file byte-for-byte');
+    assert.strictEqual(rangeRes.headers['x-speed-limit-kbps'], '128');
+    assert.strictEqual(rangeRes.headers['x-speed-limit-source'], 'section');
+    assert.ok(rangeRes.elapsedMs >= 650, `Expected throttled Range 206 stream >= 650ms, got ${rangeRes.elapsedMs.toFixed(1)}ms`);
+
+    // 10b. Seeking inside throttled stream (offset Range 206)
+    const seekRes = await timedBinaryFetch(`/stream/item/${speedItemId}`, { Range: 'bytes=65536-98303' });
+    assert.strictEqual(seekRes.status, 206);
+    assert.strictEqual(seekRes.buffer.length, 32768);
+    assert.ok(seekRes.buffer.equals(sampleBuf.subarray(65536, 98304)), 'Seek range must match exact byte slice');
+
+    // 10c. Throttled Direct Download (96 KB @ 96 KB/s => ~900ms)
+    const dlRes = await timedBinaryFetch(`/download/item/${speedItemId}`, { Range: 'bytes=0-98303' });
+    assert.strictEqual(dlRes.status, 206);
+    assert.strictEqual(dlRes.buffer.length, 98304);
+    assert.ok(dlRes.buffer.equals(sampleBuf.subarray(0, 98304)), 'Download bytes must match source file');
+    assert.strictEqual(dlRes.headers['x-speed-limit-kbps'], '96');
+    assert.strictEqual(dlRes.headers['x-speed-limit-mode'], 'download');
+    assert.ok(dlRes.elapsedMs >= 650, `Expected throttled download >= 650ms, got ${dlRes.elapsedMs.toFixed(1)}ms`);
+
+    // 10d. Admin /api/admin/sections/:id/speed-test endpoint
+    const adminSpeedTest = await timedBinaryFetch(`/api/admin/sections/${sec1Id}/speed-test?mode=stream&bytes=65536`, headers2);
+    assert.strictEqual(adminSpeedTest.status, 200);
+    assert.strictEqual(adminSpeedTest.buffer.length, 65536);
+    assert.strictEqual(adminSpeedTest.headers['x-speed-limit-kbps'], '128');
+
+    // 10e. Per-item speed override
+    const itemSpeedUpd = await httpRequest({
+      port: port2,
+      method: 'PUT',
+      reqPath: `/api/admin/items/${speedItemId}`,
+      headers: headers2,
+      body: { streamSpeedKbps: 256, downloadSpeedKbps: 0 }
+    });
+    assert.strictEqual(itemSpeedUpd.status, 200);
+    const itemOverrideRes = await timedBinaryFetch(`/stream/item/${speedItemId}`, { Range: 'bytes=0-32767' });
+    assert.strictEqual(itemOverrideRes.status, 206);
+    assert.strictEqual(itemOverrideRes.headers['x-speed-limit-kbps'], '256');
+    assert.strictEqual(itemOverrideRes.headers['x-speed-limit-source'], 'item');
+
+    // 10f. Reset to 0 => Unlimited full speed
+    await httpRequest({
+      port: port2,
+      method: 'PUT',
+      reqPath: `/api/admin/items/${speedItemId}`,
+      headers: headers2,
+      body: { streamSpeedKbps: 0, downloadSpeedKbps: 0 }
+    });
+    await httpRequest({
+      port: port2,
+      method: 'PUT',
+      reqPath: `/api/admin/sections/${sec1Id}`,
+      headers: headers2,
+      body: { streamSpeedKbps: 0, downloadSpeedKbps: 0 }
+    });
+    const unlimitedRes = await timedBinaryFetch(`/download/item/${speedItemId}`);
+    assert.strictEqual(unlimitedRes.status, 200);
+    assert.strictEqual(unlimitedRes.buffer.length, sampleBuf.length);
+    assert.strictEqual(unlimitedRes.headers['x-speed-limit-kbps'], '0');
+    assert.strictEqual(unlimitedRes.headers['x-speed-limit-source'], 'unlimited');
+    assert.ok(unlimitedRes.elapsedMs < 400, `Expected unlimited transfer < 400ms, got ${unlimitedRes.elapsedMs.toFixed(1)}ms`);
+
+    console.log('✅ Phase 4 DB & Admin tests passed (Auth/scrypt/HttpOnly, RBAC, CRUD, Reorder, Library Paths, Watch History, Backup & Restore, Speed Throttling, Restart Persistence)');
   } finally {
     if (instance) {
       await instance.close();

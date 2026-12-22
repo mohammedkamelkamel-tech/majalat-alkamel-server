@@ -6,7 +6,7 @@ cd /d "%~dp0"
 set "NO_PAUSE=0"
 if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
 
-set "PORT_NUM=8080"
+set "PORT_NUM=3000"
 where node >nul 2>&1
 if not errorlevel 1 (
     for /f "delims=" %%p in ('node "%~dp0scripts\init-release-db.js" --print-port 2^>nul') do set "PORT_NUM=%%p"

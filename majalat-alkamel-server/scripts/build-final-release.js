@@ -10,7 +10,7 @@
  * - Bundles ONLY production runtime dependencies from node_modules (zero dev bloat like @yao-pkg/pkg)
  *   so the release runs 100% offline on Windows 10 without running `npm install`.
  * - Initializes a clean, integrity-checked SQLite database (magazine.db) configured for:
- *     Host: 10.10.10.10 | Editable Port: 8080 | Movies Root: H:\افلام
+ *     Host: 10.10.10.10 | Editable Port: 3000 | Movies Root: H:\افلام
  * - Creates a verified initial backup snapshot inside backups/.
  * - Leaves admin_users empty (zero hardcoded passwords) so the owner creates the first Admin securely
  *   via install-windows.bat or on first visit to /admin.
@@ -245,7 +245,7 @@ function buildFinalRelease() {
       '--host',
       '10.10.10.10',
       '--port',
-      '8080',
+      '3000',
       '--movies-root',
       'H:\\افلام'
     ],
@@ -273,7 +273,7 @@ function buildFinalRelease() {
     builtAt: new Date().toISOString(),
     networkDefaults: {
       host: '10.10.10.10',
-      port: 8080,
+      port: 3000,
       portEditable: true,
       mode: 'offline-local-lan'
     },

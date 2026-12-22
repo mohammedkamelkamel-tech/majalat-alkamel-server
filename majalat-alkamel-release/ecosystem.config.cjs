@@ -11,7 +11,7 @@ module.exports = {
       max_memory_restart: '512M',
       env: {
         NODE_ENV: 'production',
-        PORT: 8080
+        PORT: 3000
       },
       out_file: './logs/out.log',
       error_file: './logs/error.log',

@@ -1277,24 +1277,6 @@ svg {
   border-color: var(--accent);
 }
 
-.btn-vlc {
-  background: #ea580c;
-  color: #ffffff;
-}
-
-.btn-vlc:hover {
-  background: #c2410c;
-}
-
-.btn-mx {
-  background: #2563eb;
-  color: #ffffff;
-}
-
-.btn-mx:hover {
-  background: #1d4ed8;
-}
-
 .btn-danger-ghost {
   background: var(--danger-soft);
   color: var(--danger);
@@ -1428,7 +1410,8 @@ svg {
   gap: 16px;
 }
 
-.player-modal-card {
+.player-modal-card,
+.live-modal-card {
   max-width: 980px;
 }
 
@@ -1503,16 +1486,20 @@ svg {
   max-height: none;
 }
 
-html.has-pseudo-fullscreen .player-modal-card,
-html.has-pseudo-fullscreen .player-modal-card .modal-body {
+html.has-pseudo-fullscreen .modal-card,
+html.has-pseudo-fullscreen .modal-card .modal-body {
   overflow: visible !important;
 }
 
-.alkamel-player video {
+.alkamel-player video,
+.player-stage video {
   width: 100%;
-  max-height: 62vh;
-  max-height: 62dvh;
+  aspect-ratio: 16 / 9;
+  max-height: 70vh;
+  max-height: 70dvh;
+  height: auto;
   display: block;
+  object-fit: contain;
   background: #000000;
   border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0;
   cursor: pointer;
@@ -1520,12 +1507,63 @@ html.has-pseudo-fullscreen .player-modal-card .modal-body {
 
 .alkamel-player:fullscreen video,
 .alkamel-player:-webkit-full-screen video,
-.alkamel-player.is-pseudo-fullscreen video {
+.alkamel-player.is-pseudo-fullscreen video,
+.player-stage video:fullscreen,
+.player-stage video:-webkit-full-screen {
+  width: 100%;
+  height: 100%;
   max-height: 100vh;
   max-height: 100dvh;
-  height: 100%;
+  aspect-ratio: auto;
   border-radius: 0;
   object-fit: contain;
+}
+
+.live-player-shell {
+  overflow: hidden;
+}
+
+.live-player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  background: linear-gradient(to top, rgba(2, 6, 23, 0.96) 0%, rgba(15, 23, 42, 0.9) 100%);
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  color: #f8fafc;
+}
+
+.live-player-bar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.86rem;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-player-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.live-player-shell:fullscreen .live-player-bar,
+.live-player-shell:-webkit-full-screen .live-player-bar,
+.live-player-shell.is-pseudo-fullscreen .live-player-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 12;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  padding-left: calc(12px + env(safe-area-inset-left, 0px));
+  padding-right: calc(12px + env(safe-area-inset-right, 0px));
 }
 
 /* Subtitle cue readability */
@@ -5153,8 +5191,13 @@ html.has-pseudo-fullscreen .player-modal-card .modal-body {
     gap: 5px;
   }
 
-  .alkamel-player video {
-    max-height: 42dvh;
+  .alkamel-player video,
+  .player-stage video {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    max-height: 70vh;
+    max-height: 70dvh;
+    object-fit: contain;
   }
 
   .vp-controls {

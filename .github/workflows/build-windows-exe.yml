@@ -93,8 +93,8 @@ jobs:
             Write-Error "Default port in config\server.config.json must be a non-privileged port (1024-65535), not $defaultPort."
             exit 1
           }
-          if (-not ($cfg.server.suggestedPorts -contains 8080)) {
-            Write-Error "config\server.config.json must define suggestedPorts including 8080."
+          if (-not ($cfg.server.suggestedPorts -contains 3000)) {
+            Write-Error "config\server.config.json must define suggestedPorts including 3000."
             exit 1
           }
           Write-Host "Verified flexible non-80 default port: $defaultPort | Suggested ports: $($cfg.server.suggestedPorts -join ', ')"
@@ -137,19 +137,48 @@ jobs:
           $manifest = Get-Content -Path $manifestPath -Raw | ConvertFrom-Json
           Write-Host "Build mode: $($manifest.mode) | Target: $($manifest.target) | BuiltFromSource: $($manifest.builtFromSource)"
 
-          if ($manifest.mode -eq "portable-launcher") {
-            $payloadDir = "dist\portable-payload"
-            if (-not (Test-Path $payloadDir)) {
-              Write-Error "Portable payload directory missing at $payloadDir"
+          # 1. Always copy the complete offline server runtime (server.js, config, database, server, lib, public, prod node_modules)
+          #    into the EXACT same output folder as Alkamel-Magazine.exe so server files are NEVER missing in any mode.
+          $offlineReleaseDir = "..\majalat-alkamel-release"
+          if (-not (Test-Path "$offlineReleaseDir\server.js")) {
+            Write-Error "Offline release server payload missing at $offlineReleaseDir\server.js. Did npm run release:build succeed?"
+            exit 1
+          }
+          $serverCoreItems = @(
+            "server.js",
+            "package.json",
+            "config",
+            "database",
+            "server",
+            "lib",
+            "public",
+            "node_modules"
+          )
+          foreach ($item in $serverCoreItems) {
+            $srcItem = Join-Path $offlineReleaseDir $item
+            if (-not (Test-Path $srcItem)) {
+              Write-Error "Required offline server item missing: $srcItem"
               exit 1
             }
-            Copy-Item -Path "$payloadDir\*" -Destination $bundleDir -Recurse -Force
+            Copy-Item -Path $srcItem -Destination (Join-Path $bundleDir $item) -Recurse -Force
+          }
+
+          # 2. If portable-launcher mode, also copy the bundled portable runtime\node.exe right next to server.js
+          if ($manifest.mode -eq "portable-launcher") {
+            $payloadDir = "dist\portable-payload"
+            if (-not (Test-Path "$payloadDir\runtime\node.exe")) {
+              Write-Error "Portable runtime\node.exe missing at $payloadDir\runtime\node.exe"
+              exit 1
+            }
+            New-Item -ItemType Directory -Path "$bundleDir\runtime" -Force | Out-Null
+            Copy-Item -Path "$payloadDir\runtime\node.exe" -Destination "$bundleDir\runtime\node.exe" -Force
           }
 
           New-Item -ItemType Directory -Path "$bundleDir\config" -Force | Out-Null
           New-Item -ItemType Directory -Path "$bundleDir\scripts" -Force | Out-Null
           New-Item -ItemType Directory -Path "$bundleDir\docs" -Force | Out-Null
 
+          # 3. Place Alkamel Manager (Alkamel-Magazine.exe) and compiled Server Engine (Alkamel-Server.exe) in the same folder
           Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
           if (Test-Path "dist\Alkamel-Server.exe") {
             Copy-Item "dist\Alkamel-Server.exe" -Destination "$bundleDir\Alkamel-Server.exe" -Force
@@ -198,48 +227,107 @@ jobs:
             Copy-Item $_.FullName -Destination "$bundleDir\docs\$($_.Name)" -Force
           }
 
-          $mustExistInBundle = @(
-            "Alkamel-Magazine.exe",
-            "setup-and-run.bat",
-            "start-magazine.bat",
-            "firewall-setup.bat",
-            "sql-wasm.wasm",
-            "config\server.config.json"
-          )
-          foreach ($req in $mustExistInBundle) {
-            if (-not (Test-Path "$bundleDir\$req")) {
-              Write-Error "Required release bundle file missing: $bundleDir\$req"
-              exit 1
-            }
-          }
-
-          # Strict pairing check: Alkamel-Magazine.exe MUST sit beside Alkamel-Server.exe (pkg GUI mode)
-          # OR beside server.js + runtime\node.exe (portable mode) OR be a standalone >=15MB pkg binary.
-          $hasServerExe = (Test-Path "$bundleDir\Alkamel-Server.exe") -and ((Get-Item "$bundleDir\Alkamel-Server.exe").Length -ge 15MB)
-          $hasPortableServer = (Test-Path "$bundleDir\server.js") -and (Test-Path "$bundleDir\runtime\node.exe")
-          $isStandaloneSelf = (Get-Item "$bundleDir\Alkamel-Magazine.exe").Length -ge 15MB
-
-          if ($manifest.mode -eq "pkg" -and $manifest.desktopGuiIncluded -eq $true -and -not $hasServerExe) {
-            Write-Error "FATAL: Desktop GUI mode requires Alkamel-Server.exe (>= 15 MB) in the same folder as Alkamel-Magazine.exe!"
-            exit 1
-          }
-          if ($manifest.mode -eq "portable-launcher" -and -not $hasPortableServer) {
-            Write-Error "FATAL: Portable mode requires server.js and runtime\node.exe in the same folder as Alkamel-Magazine.exe!"
-            exit 1
-          }
-          if (-not ($hasServerExe -or $hasPortableServer -or $isStandaloneSelf)) {
-            Write-Error "FATAL: No valid server engine found beside Alkamel-Magazine.exe in $bundleDir!"
-            exit 1
-          }
-
           $nativeAddons = Get-ChildItem -Path $bundleDir -Filter "*.node" -Recurse
           if ($nativeAddons.Count -gt 0) {
             Write-Error "Unexpected .node native addon found in release bundle."
             exit 1
           }
 
-          Write-Host "Release bundle verified (paired GUI + server engine present, zero external .node files):"
+          Write-Host "Release bundle assembled (Alkamel Manager + Server Engine + full offline server files):"
           Get-ChildItem $bundleDir | Format-Table Name, Length -AutoSize
+
+      - name: Verify server engine & live Manager startup in isolated bundle copy (fail if missing)
+        working-directory: majalat-alkamel-server
+        shell: pwsh
+        run: |
+          $bundleDir = Resolve-Path "release-bundle"
+          $manifest = Get-Content -Path "$bundleDir\build-manifest.json" -Raw | ConvertFrom-Json
+
+          $mustExistInBundle = @(
+            "Alkamel-Magazine.exe",
+            "server.js",
+            "package.json",
+            "config\server.config.json",
+            "database\index.js",
+            "lib\db.js",
+            "server\network.js",
+            "public\index.html",
+            "public\admin.html",
+            "node_modules\sql.js\dist\sql-wasm.wasm",
+            "sql-wasm.wasm",
+            "setup-and-run.bat",
+            "start-magazine.bat",
+            "firewall-setup.bat"
+          )
+          foreach ($req in $mustExistInBundle) {
+            $full = Join-Path $bundleDir $req
+            if (-not (Test-Path $full)) {
+              Write-Error "FATAL: Required file missing in release-bundle before upload: $req"
+              exit 1
+            }
+          }
+
+          $hasServerExe = (Test-Path "$bundleDir\Alkamel-Server.exe") -and ((Get-Item "$bundleDir\Alkamel-Server.exe").Length -ge 15MB)
+          $hasPortableRuntime = (Test-Path "$bundleDir\runtime\node.exe") -and ((Get-Item "$bundleDir\runtime\node.exe").Length -ge 15MB)
+          $isStandaloneSelf = (Get-Item "$bundleDir\Alkamel-Magazine.exe").Length -ge 15MB
+
+          if ($manifest.mode -eq "pkg" -and $manifest.desktopGuiIncluded -eq $true -and -not $hasServerExe) {
+            Write-Error "FATAL: pkg GUI build requires Alkamel-Server.exe (>= 15 MB) right next to Alkamel-Magazine.exe!"
+            exit 1
+          }
+          if ($manifest.mode -eq "portable-launcher" -and -not $hasPortableRuntime) {
+            Write-Error "FATAL: portable-launcher build requires runtime\node.exe (>= 15 MB) right next to Alkamel-Magazine.exe and server.js!"
+            exit 1
+          }
+          if (-not ($hasServerExe -or $hasPortableRuntime -or $isStandaloneSelf)) {
+            Write-Error "FATAL: No standalone server executable or portable Node runtime found beside Alkamel-Magazine.exe!"
+            exit 1
+          }
+
+          # Live isolated smoke test: copy release-bundle outside the repo and boot Alkamel-Magazine.exe --headless --port 19876
+          $smokeDir = Join-Path $env:RUNNER_TEMP "alkamel-bundle-smoke"
+          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
+          Copy-Item -Path $bundleDir -Destination $smokeDir -Recurse -Force
+
+          $testPort = 19876
+          Write-Host "[VERIFY] Launching isolated Alkamel-Magazine.exe --headless --port $testPort from $smokeDir ..."
+          $proc = Start-Process -FilePath (Join-Path $smokeDir "Alkamel-Magazine.exe") -ArgumentList "--headless --port $testPort" -WorkingDirectory $smokeDir -PassThru -WindowStyle Hidden
+
+          $healthy = $false
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                Write-Error "FATAL: Alkamel-Magazine.exe exited prematurely with code $($proc.ExitCode) (server file missing or failed to boot)."
+                exit 1
+              }
+              try {
+                $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/api/health" -UseBasicParsing -TimeoutSec 2
+                if ($resp.StatusCode -eq 200) {
+                  Write-Host "[OK] Isolated bundle health check passed on port ${testPort}: $($resp.Content)"
+                  $healthy = $true
+                  break
+                }
+              } catch { }
+            }
+            if (-not $healthy) {
+              Write-Error "FATAL: Bundled Alkamel-Magazine.exe did not respond on http://127.0.0.1:$testPort/api/health within 15 seconds."
+              exit 1
+            }
+          } finally {
+            try {
+              if ($proc -and -not $proc.HasExited) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              }
+            } catch { }
+            Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+              Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($smokeDir, [System.StringComparison]::OrdinalIgnoreCase) } |
+              ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $smokeDir) {
+              Start-Sleep -Milliseconds 400
+              Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
+            }
+          }
 
       - name: Upload Alkamel Magazine Windows Artifact
         uses: actions/upload-artifact@v4
