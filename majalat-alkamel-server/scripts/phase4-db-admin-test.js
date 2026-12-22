@@ -1026,15 +1026,17 @@ async function runPhase4Tests() {
     assert.ok(pascalRestoreRes.json.itemsCount >= 1, `Expected >= 1 verified item in DB, got ${pascalRestoreRes.json.itemsCount}`);
     assert.ok(pascalRestoreRes.json.imagesRestored >= 2, `Expected >= 2 restored images, got ${pascalRestoreRes.json.imagesRestored}`);
     assert.ok(
-      /^تمت الاستعادة:\s*\d+\s*قسم،\s*\d+\s*عنصر،\s*\d+\s*صورة/.test(String(pascalRestoreRes.json.message || '')),
-      `Restore message must match verified counts format, got: ${pascalRestoreRes.json.message}`
+      /^تمت الاستعادة:\s*\d+\s*قسم\s*\(\d+\s*رئيسي،\s*\d+\s*فرعي\)،\s*\d+\s*عنصر،\s*\d+\s*صورة/.test(String(pascalRestoreRes.json.message || '')),
+      `Restore message must match detailed root/sub/item/image counts format, got: ${pascalRestoreRes.json.message}`
     );
+    assert.strictEqual(pascalRestoreRes.json.orphanItemsCount, 0, 'PascalCase restore with valid sections must have 0 orphan items');
 
     const adminSecsImmediate = await httpRequest({ port: port2, reqPath: '/api/admin/sections?all=1', headers: headers2 });
     assert.strictEqual(adminSecsImmediate.status, 200);
     assert.ok(String(adminSecsImmediate.headers['cache-control'] || '').includes('no-store'), '/api/admin/sections must send Cache-Control: no-store');
     assert.ok(adminSecsImmediate.json.sections.some((s) => s.title === 'أفلام وثائقية مختارة'), 'Restored PascalCase parent section must appear immediately in /api/admin/sections');
     assert.ok(adminSecsImmediate.json.sections.some((s) => s.title === 'وثائقيات الطبيعة'), 'Restored PascalCase subsection must appear immediately in /api/admin/sections');
+    assert.strictEqual(adminSecsImmediate.json.sections.some((s) => s.title === 'محتوى مستعاد'), false, 'Fake "محتوى مستعاد" must NOT be created when real sections exist and no orphan items exist');
 
     const publicSecsImmediate = await httpRequest({ port: port2, reqPath: '/api/library/sections' });
     assert.strictEqual(publicSecsImmediate.status, 200);
@@ -1043,6 +1045,82 @@ async function runPhase4Tests() {
       (publicSecsImmediate.json.flatSections || []).some((s) => s.title === 'أفلام وثائقية مختارة'),
       'Restored sections must appear immediately on public /api/library/sections without server restart'
     );
+
+    // 11e4b. Real-world Estra7ahManager NDJSON backup with Windows folder `path` (MUST import real sections like أفلام/مسلسلات/رمضان 2025, NEVER dump into "محتوى مستعاد", and serve SecsImag/ poster!)
+    const realEstra7ahNdjson = [
+      JSON.stringify({ _id: 'sec1', name: 'أفلام', path: 'H:\\افلام', img: 'movies-poster.png', order: 1 }),
+      JSON.stringify({ _id: 'sec2', name: 'مسلسلات', path: 'H:\\مسلسلات', img: 'series-poster.png', order: 2 }),
+      JSON.stringify({ _id: 'sec3', name: 'رمضان 2025', path: 'H:\\مسلسلات\\رمضان 2025', parentId: 'sec2', order: 3 }),
+      JSON.stringify({ _id: 'sec4', name: 'برامج تلفزيونية', path: 'H:\\برامج تلفزيونية', order: 4 }),
+      JSON.stringify({ _id: 'sec5', name: 'مسرحيات', path: 'H:\\مسرحيات', order: 5 }),
+      JSON.stringify({ _id: 'sec6', name: 'زوامل', path: 'H:\\زوامل', order: 6 }),
+      JSON.stringify({ _id: 'sec7', name: 'تحميل تكتك', url: 'http://10.10.10.10:3000/tiktok', img: 'tiktok-poster.png', order: 7 }),
+      JSON.stringify({ _id: 'sec8', name: 'مشعات أنور الشرفي', path: 'H:\\مشعات أنور الشرفي', order: 8 }),
+      JSON.stringify({ _id: 'sec9', name: 'مضحكات', path: 'H:\\مضحكات', order: 9 })
+    ].join('\n');
+    const realEstra7ahZip = createZipBuffer([
+      { name: 'db/estra7ah.json', data: Buffer.from(realEstra7ahNdjson, 'utf8') },
+      { name: 'SecsImag/movies-poster.png', data: tinyPng },
+      { name: 'SecsImag/series-poster.png', data: tinyPng },
+      { name: 'SecsImag/tiktok-poster.png', data: tinyPng }
+    ]);
+    const realEstra7ahRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('Estra7ahManager-2026-12-22.zip')
+      },
+      body: realEstra7ahZip
+    });
+    assert.strictEqual(realEstra7ahRes.status, 200, `Real Estra7ahManager NDJSON restore failed: ${realEstra7ahRes.body}`);
+    assert.strictEqual(realEstra7ahRes.json.sectionsCount, 9, `Expected all 9 real sections imported, got ${realEstra7ahRes.json.sectionsCount}`);
+    assert.strictEqual(realEstra7ahRes.json.rootSectionsCount, 8, `Expected 8 root sections, got ${realEstra7ahRes.json.rootSectionsCount}`);
+    assert.strictEqual(realEstra7ahRes.json.subSectionsCount, 1, `Expected 1 subfolder (رمضان 2025), got ${realEstra7ahRes.json.subSectionsCount}`);
+    assert.strictEqual(realEstra7ahRes.json.orphanItemsCount, 0, 'Zero orphan items expected');
+    assert.strictEqual(realEstra7ahRes.json.orphanWarning, '', 'No orphan warning expected');
+
+    const estra7ahAdminSecs = await httpRequest({ port: port2, reqPath: '/api/admin/sections?all=1', headers: headers2 });
+    const estra7ahTitles = estra7ahAdminSecs.json.sections.map((s) => s.title);
+    for (const expectedTitle of ['أفلام', 'مسلسلات', 'رمضان 2025', 'برامج تلفزيونية', 'مسرحيات', 'زوامل', 'تحميل تكتك', 'مشعات أنور الشرفي', 'مضحكات']) {
+      assert.ok(estra7ahTitles.includes(expectedTitle), `Expected original section "${expectedTitle}" in /api/admin/sections, got: ${estra7ahTitles.join(', ')}`);
+    }
+    assert.strictEqual(estra7ahTitles.includes('محتوى مستعاد'), false, 'Fake "محتوى مستعاد" must NOT appear for real Estra7ahManager backup');
+
+    const moviesCard = estra7ahAdminSecs.json.sections.find((s) => s.title === 'أفلام');
+    assert.strictEqual(moviesCard.hasPoster, true, 'Restored SecsImag/ poster must be resolved as hasPoster=true');
+    const posterFetch = await httpRequest({ port: port2, reqPath: moviesCard.posterUrl });
+    assert.strictEqual(posterFetch.status, 200, `Restored poster URL ${moviesCard.posterUrl} must return HTTP 200`);
+
+    // 11e4c. True orphan item test -> ONLY creates "محتوى مستعاد" as last resort with clear orphanWarning
+    const orphanZip = createZipBuffer([
+      {
+        name: 'db/estra7ah.json',
+        data: Buffer.from(JSON.stringify({
+          sections: [{ id: 1, name: 'أفلام عربية', path: 'H:\\افلام' }],
+          items: [
+            { id: 10, sectionId: 1, title: 'فيلم مرتبط', full_path: 'H:\\افلام\\a.mp4' },
+            { id: 11, sectionId: 99999, title: 'عنصر بلا قسم', full_path: 'Z:\\unknown\\orphan.mp4' }
+          ]
+        }), 'utf8')
+      }
+    ]);
+    const orphanRes = await httpRequest({
+      port: port2,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        ...headers2,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('Orphan-Check.zip')
+      },
+      body: orphanZip
+    });
+    assert.strictEqual(orphanRes.status, 200, `Orphan check ZIP restore failed: ${orphanRes.body}`);
+    assert.strictEqual(orphanRes.json.orphanItemsCount, 1, 'Expected exactly 1 orphan item reported');
+    assert.ok(orphanRes.json.orphanWarning.includes('محتوى مستعاد'), 'Orphan warning must inform user about fallback section');
 
     // 11e5. Restore LokiJS-style collections array schema ({ collections: [{ name: 'Secs', data: [...] }] })
     const lokiArchiveJson = {
@@ -1078,6 +1156,7 @@ async function runPhase4Tests() {
     });
     assert.strictEqual(lokiRestoreRes.status, 200, `LokiJS collections ZIP restore failed: ${lokiRestoreRes.body}`);
     assert.ok(lokiRestoreRes.json.sectionsCount >= 1 && lokiRestoreRes.json.itemsCount >= 1, 'LokiJS restore must import both sections and items');
+    assert.strictEqual(lokiRestoreRes.json.orphanItemsCount, 0);
 
     // 11f. Restore ZIP containing an embedded SQLite .db file (restoring back our earlier DB snapshot)
     const embeddedDbZip = createZipBuffer([

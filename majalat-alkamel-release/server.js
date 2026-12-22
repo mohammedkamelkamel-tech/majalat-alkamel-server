@@ -895,7 +895,7 @@ function ensurePrimaryMoviesSection() {
 function getSectionPosterInfo(sec) {
   if (sec.poster_path) {
     const safe = path.basename(sec.poster_path);
-    if (fs.existsSync(path.join(POSTERS_DIR, safe))) {
+    if (fs.existsSync(path.join(activePostersDir, safe)) || fs.existsSync(path.join(POSTERS_DIR, safe))) {
       return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}` };
     }
   }
@@ -916,7 +916,7 @@ function getSectionPosterInfo(sec) {
 function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
   if (item.custom_poster_path) {
     const safe = path.basename(item.custom_poster_path);
-    if (fs.existsSync(path.join(POSTERS_DIR, safe))) {
+    if (fs.existsSync(path.join(activePostersDir, safe)) || fs.existsSync(path.join(POSTERS_DIR, safe))) {
       return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}`, source: 'custom' };
     }
   }
@@ -2273,10 +2273,19 @@ app.use((req, _res, next) => {
 app.use(express.json({ limit: '28mb' }));
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 
-app.use('/uploads/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+const serveActivePosters = (req, res, next) => {
+  express.static(activePostersDir, { maxAge: '1d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
+    if (err) return next(err);
+    if (activePostersDir !== POSTERS_DIR) {
+      return express.static(POSTERS_DIR, { maxAge: '1d', etag: true, dotfiles: 'deny' })(req, res, next);
+    }
+    return next();
+  });
+};
+app.use('/uploads/posters', serveActivePosters);
 app.use('/uploads/avatars', express.static(AVATARS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
 app.use('/uploads/announcements', express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
-app.use('/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/posters', serveActivePosters);
 app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), {
   maxAge: '1h',
   etag: true,
@@ -3389,7 +3398,7 @@ app.get('/api/section-poster/:id', (req, res) => {
   if (!isSectionAllowedForUser(authUser, sec)) return res.status(403).end();
   const isRestricted = Boolean(authUser && Array.isArray(authUser.allowedSectionIds) && authUser.allowedSectionIds.length > 0);
   if (sec.poster_path) {
-    const safePoster = resolveSafeChildFile(POSTERS_DIR, sec.poster_path);
+    const safePoster = resolveSafeChildFile(activePostersDir, sec.poster_path) || resolveSafeChildFile(POSTERS_DIR, sec.poster_path);
     if (safePoster) return streamCachedImageFile(req, res, { filePath: safePoster, isRestricted, variant: req.query.variant || 'mobile' });
   }
   for (const p of parseScanPaths(sec.scan_paths_json)) {
@@ -3418,7 +3427,7 @@ app.get('/api/item-poster/:id', (req, res) => {
   const variant = req.query.variant || 'mobile';
 
   if (item.custom_poster_path) {
-    const safePoster = resolveSafeChildFile(POSTERS_DIR, item.custom_poster_path);
+    const safePoster = resolveSafeChildFile(activePostersDir, item.custom_poster_path) || resolveSafeChildFile(POSTERS_DIR, item.custom_poster_path);
     if (safePoster) return streamCachedImageFile(req, res, { filePath: safePoster, isRestricted, variant });
   }
   const activeDiskPoster = item.selected_poster_path || item.disk_poster_path;
@@ -3428,7 +3437,7 @@ app.get('/api/item-poster/:id', (req, res) => {
   if (item.parent_item_id) {
     const parent = db.prepare('SELECT custom_poster_path, selected_poster_path, disk_poster_path FROM library_items WHERE id = ?').get(item.parent_item_id);
     if (parent?.custom_poster_path) {
-      const safeParent = resolveSafeChildFile(POSTERS_DIR, parent.custom_poster_path);
+      const safeParent = resolveSafeChildFile(activePostersDir, parent.custom_poster_path) || resolveSafeChildFile(POSTERS_DIR, parent.custom_poster_path);
       if (safeParent) return streamCachedImageFile(req, res, { filePath: safeParent, isRestricted, variant });
     }
     const parentDiskPoster = parent?.selected_poster_path || parent?.disk_poster_path;
@@ -5720,9 +5729,13 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     serverRuntime.lastSyncSummary = null;
 
     const verifiedSections = Number(result.sectionsCount || result.sectionsImported || 0);
+    const verifiedRootSections = Number(result.rootSectionsCount ?? verifiedSections);
+    const verifiedSubSections = Number(result.subSectionsCount || 0);
     const verifiedItems = Number(result.itemsCount || ((result.itemsImported || 0) + (result.extensionsImported || 0)));
     const verifiedImages = Number(result.imagesRestored || 0);
-    const summaryText = result.message || `تمت الاستعادة: ${verifiedSections} قسم، ${verifiedItems} عنصر، ${verifiedImages} صورة`;
+    const orphanItemsCount = Number(result.orphanItemsCount || 0);
+    const orphanWarning = String(result.orphanWarning || (orphanItemsCount > 0 ? `تنبيه: تم وضع ${orphanItemsCount} عنصر يتيم في «محتوى مستعاد».` : ''));
+    const summaryText = result.message || `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر، ${verifiedImages} صورة${orphanWarning ? ` — ${orphanWarning}` : ''}`;
     const safetyTag = result.safetyBackupName
       ? ` (نسخة أمان${result.safetyBackupReused ? ' محفوظة مسبقاً' : ' تلقائية'}: ${result.safetyBackupName})`
       : '';
@@ -5739,8 +5752,12 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       ok: true,
       ...result,
       sectionsCount: verifiedSections,
+      rootSectionsCount: verifiedRootSections,
+      subSectionsCount: verifiedSubSections,
       itemsCount: verifiedItems,
       imagesRestored: verifiedImages,
+      orphanItemsCount,
+      orphanWarning,
       message: summaryText,
       sizeFormatted: formatFileSize(result.sizeBytes) || `${result.sizeBytes} B`
     });

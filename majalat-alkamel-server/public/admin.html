@@ -5303,16 +5303,42 @@
           <input id="restoreFileInput" class="input" type="file" accept=".zip,.db,.sqlite,.sqlite3" style="max-width:340px;" />
           <button class="btn btn-amber" onclick="uploadAndRestoreBackup()">↺ استعادة من الملف المحدد</button>
         </div>
+        ${state.lastRestoreSummary ? `
+          <div id="restoreResultBanner" style="margin-top:14px; padding:12px 14px; border-radius:10px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35);">
+            <div style="font-weight:700; margin-bottom:6px; color:#34d399;">✅ ${esc(state.lastRestoreSummary.message)}</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:12.5px;">
+              <span class="pill pill-green">الأقسام الرئيسية: ${Number(state.lastRestoreSummary.rootSectionsCount || 0)}</span>
+              <span class="pill pill-sky">المجلدات الفرعية: ${Number(state.lastRestoreSummary.subSectionsCount || 0)}</span>
+              <span class="pill pill-purple">العناصر: ${Number(state.lastRestoreSummary.itemsCount || 0)}</span>
+              <span class="pill pill-slate">الصور: ${Number(state.lastRestoreSummary.imagesRestored || 0)}</span>
+              ${state.lastRestoreSummary.orphanItemsCount > 0 ? `<span class="pill pill-amber">⚠ عناصر يتيمة: ${Number(state.lastRestoreSummary.orphanItemsCount)}</span>` : ''}
+              <button class="btn btn-sm btn-primary" style="margin-right:auto;" onclick="navigate('sections')">📂 فتح الأقسام المستعادة</button>
+            </div>
+            ${state.lastRestoreSummary.orphanWarning ? `<p style="margin-top:8px; font-size:12.5px; color:#fbbf24;">⚠ ${esc(state.lastRestoreSummary.orphanWarning)}</p>` : ''}
+          </div>
+        ` : ''}
       </div>
     `;
   }
 
-  function resetClientDataCachesAfterRestore() {
+  function resetClientDataCachesAfterRestore(restoreRes = null) {
     state.sectionParentId = null;
     state.sectionsData = null;
     state.allSectionsCache = [];
     state.dashboardData = null;
     state.permOptionsCache = null;
+    if (restoreRes) {
+      state.lastRestoreSummary = {
+        sectionsCount: Number(restoreRes.sectionsCount || 0),
+        rootSectionsCount: Number(restoreRes.rootSectionsCount ?? restoreRes.sectionsCount ?? 0),
+        subSectionsCount: Number(restoreRes.subSectionsCount || 0),
+        itemsCount: Number(restoreRes.itemsCount || 0),
+        imagesRestored: Number(restoreRes.imagesRestored || 0),
+        orphanItemsCount: Number(restoreRes.orphanItemsCount || 0),
+        orphanWarning: String(restoreRes.orphanWarning || ''),
+        message: formatRestoreSuccessMessage(restoreRes)
+      };
+    }
   }
 
   async function createServerBackup() {
@@ -5339,9 +5365,14 @@
   }
 
   function formatRestoreSuccessMessage(res) {
+    const rootSecs = Number(res?.rootSectionsCount ?? res?.sectionsCount ?? res?.sectionsImported ?? 0);
+    const subSecs = Number(res?.subSectionsCount || 0);
+    const totalSecs = Number(res?.sectionsCount || (rootSecs + subSecs));
+    const items = Number(res?.itemsCount || ((res?.itemsImported || 0) + (res?.extensionsImported || 0)));
+    const imgs = Number(res?.imagesRestored || 0);
     const baseMsg = (res && typeof res.message === 'string' && res.message.trim())
       ? res.message.trim()
-      : `تمت الاستعادة: ${Number(res?.sectionsCount || res?.sectionsImported || 0)} قسم، ${Number(res?.itemsCount || ((res?.itemsImported || 0) + (res?.extensionsImported || 0)))} عنصر، ${Number(res?.imagesRestored || 0)} صورة`;
+      : `تمت الاستعادة: ${totalSecs} قسم (${rootSecs} رئيسي، ${subSecs} فرعي)، ${items} عنصر، ${imgs} صورة`;
     const safety = res?.safetyBackupName
       ? ` — نسخة الأمان: ${res.safetyBackupName}`
       : '';
@@ -5352,7 +5383,7 @@
     if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم التحقق من صحة الملف وحفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
     try {
       const res = await api('/api/admin/database/restore', { method: 'POST', body: { backupName: name } });
-      resetClientDataCachesAfterRestore();
+      resetClientDataCachesAfterRestore(res);
       toast(formatRestoreSuccessMessage(res));
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
@@ -5390,7 +5421,7 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `فشلت الاستعادة (HTTP ${res.status})`);
-      resetClientDataCachesAfterRestore();
+      resetClientDataCachesAfterRestore(data);
       if (input) input.value = '';
       toast(formatRestoreSuccessMessage(data));
       renderCurrentView();

@@ -537,16 +537,24 @@ function pickFirstBool(obj, keys, fallback = false) {
 
 function resolveMatchedPosterFileName(rawPoster, copiedImageMap, fallbackKeys = []) {
   const tryMatchToken = (token) => {
-    const raw = String(token || '').trim();
+    let raw = String(token || '').trim();
     if (!raw || /^https?:\/\//i.test(raw)) return '';
+    raw = raw.split(/[?#]/)[0].trim();
+    try {
+      raw = decodeURIComponent(raw);
+    } catch (_e) { /* keep raw */ }
     const base = path.posix.basename(raw.replace(/\\/g, '/')).trim();
     if (!base) return '';
-    const exact = copiedImageMap.get(base.toLowerCase());
+    const lowerBase = base.toLowerCase();
+    const exact = copiedImageMap.get(lowerBase);
     if (exact) return exact;
-    const stem = base.replace(/\.[^.]+$/, '').toLowerCase();
+
+    const stem = lowerBase.replace(/\.[^.]+$/, '');
+    const normStem = normalizeTextNorm(stem);
     if (stem) {
       for (const [k, saved] of copiedImageMap.entries()) {
-        if (k.replace(/\.[^.]+$/, '') === stem) {
+        const kStem = k.replace(/\.[^.]+$/, '');
+        if (kStem === stem || (normStem && normalizeTextNorm(kStem) === normStem)) {
           return saved;
         }
       }
@@ -563,7 +571,7 @@ function resolveMatchedPosterFileName(rawPoster, copiedImageMap, fallbackKeys = 
   }
 
   return rawPoster && !/^https?:\/\//i.test(String(rawPoster))
-    ? sanitizeImageBaseName(rawPoster)
+    ? sanitizeImageBaseName(String(rawPoster).split(/[?#]/)[0])
     : '';
 }
 
@@ -575,7 +583,7 @@ function normalizeScanPathsJson(sec) {
       if (Array.isArray(parsed)) return JSON.stringify(parsed.map((p) => String(p || '').trim()).filter(Boolean));
     } catch (_e) { /* fallthrough */ }
   }
-  const arrCandidate = pickFirstValue(sec, ['scanPaths', 'scan_paths', 'paths', 'folders', 'dirs', 'directories']);
+  const arrCandidate = pickFirstValue(sec, ['scanPaths', 'scan_paths', 'paths', 'folders', 'dirs', 'directories', 'sources']);
   if (Array.isArray(arrCandidate)) {
     const cleaned = arrCandidate
       .map((p) => (typeof p === 'string' ? p.trim() : pickFirstString(p, ['disk_path', 'diskPath', 'path', 'dir', 'folder'], '')))
@@ -594,19 +602,23 @@ function normalizeScanPathsJson(sec) {
 }
 
 const SECTION_COLLECTION_KEYS = new Set([
-  'sections', 'section', 'secs', 'sec', 'mainsections', 'mainsecs', 'mainsec',
-  'subsections', 'subsecs', 'subsec', 'sub_sections', 'sub_secs',
+  'sections', 'section', 'secs', 'sec', 'mainsections', 'mainsecs', 'mainsec', 'main_secs', 'main_sections',
+  'subsections', 'subsecs', 'subsec', 'sub_sections', 'sub_secs', 'subfolders', 'sub_folders', 'subs',
   'categories', 'category', 'cats', 'cat', 'departments', 'department',
-  'folders', 'menus', 'menu', 'tabs', 'groups', 'catalogs',
-  'seclist', 'sec_list', 'sectionslist', 'sections_list',
-  'أقسام', 'الاقسام', 'الأقسام'
+  'folders', 'folder', 'menus', 'menu', 'mainmenu', 'main_menu', 'tabs', 'groups', 'catalogs',
+  'seclist', 'sec_list', 'sectionslist', 'sections_list', 'allsecs', 'allsections', 'all_secs', 'all_sections',
+  'mysecs', 'mysections', 'homesections', 'home_sections', 'blocks', 'tiles', 'buttons', 'tree',
+  'أقسام', 'الاقسام', 'الأقسام', 'تصنيفات', 'التصنيفات', 'مجلدات', 'المجلدات'
+]);
+
+const AMBIGUOUS_COLLECTION_KEYS = new Set([
+  'cards', 'contents', 'content', 'list', 'records', 'entries', 'paths', 'dirs', 'directories', 'roots', 'programs'
 ]);
 
 const ITEM_COLLECTION_KEYS = new Set([
   'items', 'item', 'library_items', 'libraryitems', 'movies', 'movie',
-  'series', 'videos', 'video', 'files', 'file', 'contents', 'content',
-  'media', 'posts', 'links', 'articles', 'audio', 'downloads', 'books',
-  'episodes', 'cards', 'programs', 'entries', 'records',
+  'series', 'videos', 'video', 'files', 'file', 'media', 'posts', 'links',
+  'articles', 'audio', 'downloads', 'books', 'episodes',
   'عناصر', 'العناصر', 'محتوى', 'المحتوى', 'افلام', 'أفلام'
 ]);
 
@@ -627,7 +639,7 @@ const NEWS_COLLECTION_KEYS = new Set([
 ]);
 
 const LIBRARY_PATH_KEYS = new Set([
-  'librarypaths', 'library_paths', 'paths', 'drives', 'scanpaths', 'scan_paths', 'roots', 'directories', 'dirs', 'المسارات'
+  'librarypaths', 'library_paths', 'drives', 'scanpaths', 'scan_paths', 'المسارات'
 ]);
 
 const SETTINGS_KEYS = new Set([
@@ -635,24 +647,46 @@ const SETTINGS_KEYS = new Set([
   'اعدادات', 'الإعدادات'
 ]);
 
-const WRAPPER_OBJECT_KEYS = new Set([
-  'data', 'db', 'database', 'estra7ah', 'straha', 'store', 'state', 'backup', 'payload', 'export', 'tables', 'root', 'app'
+const SKIP_SUBTREE_KEYS = new Set([
+  'users', 'admins', 'sessions', 'tokens', 'logs', 'activity', 'activity_logs', 'audit',
+  'watch_history', 'watchhistory', 'favorites', 'chat', 'chat_messages', 'notifications',
+  'reports', 'stats', 'statistics', 'analytics', 'meta', 'metadata', 'schema', 'version', 'migrations'
 ]);
 
+const MEDIA_OR_DOC_FILE_EXT_RE = /\.(mp4|mkv|webm|avi|mov|flv|wmv|m4v|mpg|mpeg|3gp|ts|mp3|wav|ogg|m4a|flac|aac|wma|opus|pdf|zip|rar|7z|tar|gz|apk|exe|msi|iso|dmg|jpg|jpeg|png|webp|gif|bmp|svg|txt|rtf|doc|docx|xls|xlsx|ppt|pptx|epub|srt|vtt|ass)$/i;
+
+function isFuzzySectionCollectionKey(keyLower) {
+  if (!keyLower) return false;
+  if (SECTION_COLLECTION_KEYS.has(keyLower)) return true;
+  if (/security|secret|second|access|perm|user|log|stat|view|count|img|image|icon/.test(keyLower)) return false;
+  return /(^|_)(sec|secs|section|sections|subsec|subsecs|cat|cats|categ|folder|folders|menu|dept|قسم|اقسام|أقسام|مجلد|تصنيف)/.test(keyLower);
+}
+
 function extractCollectionEntries(val) {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if ((trimmed.startsWith('[') && trimmed.endsWith(']')) || (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
+      try {
+        return extractCollectionEntries(JSON.parse(trimmed));
+      } catch (_e) {
+        return [];
+      }
+    }
+    return [];
+  }
   if (Array.isArray(val)) {
     return val.filter((v) => v && typeof v === 'object');
   }
   if (val && typeof val === 'object') {
     // Handle LokiJS / wrapper object `{ data: [...] }` or `{ rows: [...] }` or `{ list: [...] }`
-    const innerArr = pickFirstValue(val, ['data', 'rows', 'list', 'items', 'records']);
+    const innerArr = pickFirstValue(val, ['data', 'rows', 'list', 'items', 'records', 'docs']);
     if (Array.isArray(innerArr)) {
       return innerArr.filter((v) => v && typeof v === 'object');
     }
     const entries = [];
     for (const [idKey, item] of Object.entries(val)) {
       if (item && typeof item === 'object' && !Array.isArray(item)) {
-        const existingId = pickFirstValue(item, ['id', '_id', 'secId', 'sec_id', 'extId', 'ext_id']);
+        const existingId = pickFirstValue(item, ['id', '_id', 'secId', 'sec_id', 'subSecId', 'sub_sec_id', 'folderId', 'catId', 'extId', 'ext_id']);
         entries.push(existingId !== undefined ? item : { id: idKey, ...item });
       }
     }
@@ -661,20 +695,46 @@ function extractCollectionEntries(val) {
   return [];
 }
 
+function matchesImageHint(rawValue, hintImages, hintStems) {
+  if (!rawValue || (!hintImages && !hintStems)) return false;
+  let cleaned = String(rawValue).trim().split(/[?#]/)[0];
+  try { cleaned = decodeURIComponent(cleaned); } catch (_e) { /* keep */ }
+  const base = path.posix.basename(cleaned.replace(/\\/g, '/')).toLowerCase();
+  if (!base) return false;
+  if (hintImages && hintImages.has(base)) return true;
+  const stem = base.replace(/\.[^.]+$/, '');
+  if (hintStems && stem && (hintStems.has(stem) || hintStems.has(normalizeTextNorm(stem)))) return true;
+  return false;
+}
+
+function isLikelyDirectoryPath(p) {
+  const s = String(p || '').trim();
+  if (!s || /^https?:\/\//i.test(s)) return false;
+  if (MEDIA_OR_DOC_FILE_EXT_RE.test(s)) return false;
+  return /^[a-zA-Z]:[\\/]/.test(s) || s.includes('\\') || s.includes('/') || s.length > 0;
+}
+
 function classifyHeuristicRecord(rec, imageHintSets = {}) {
   if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
   const keys = Object.keys(rec).map((k) => k.toLowerCase());
   const keySet = new Set(keys);
 
-  // Skip obvious user/session/log/metadata objects
-  if (keySet.has('password_hash') || keySet.has('token_hash') || keySet.has('session_token')) return null;
+  // Skip obvious user/session/log/metadata/settings objects
+  if (
+    keySet.has('password_hash') || keySet.has('password') ||
+    keySet.has('token_hash') || keySet.has('session_token') ||
+    keySet.has('jwt') || keySet.has('role') && keySet.has('username')
+  ) {
+    return null;
+  }
 
-  const hasLabel = Boolean(pickFirstString(rec, [
+  const label = pickFirstString(rec, [
     'name', 'title', 'secName', 'sec_name', 'secTitle', 'sec_title',
+    'subSecName', 'sub_sec_name', 'subName', 'sub_name', 'catName', 'cat_name', 'folderName', 'folder_name',
     'extName', 'ext_name', 'extTitle', 'ext_title', 'arabicName', 'arName',
     'displayName', 'label', 'text', 'caption', 'heading', 'الاسم', 'العنوان', 'اسم_القسم'
-  ], ''));
-  if (!hasLabel) return null;
+  ], '');
+  if (!label) return null;
 
   const streamUrl = pickFirstString(rec, ['stream_url', 'streamUrl', 'm3u8', 'rtmp', 'liveUrl'], '');
   if (streamUrl || /\.(m3u8|ts)(\?|$)/i.test(pickFirstString(rec, ['url', 'link', 'src'], ''))) {
@@ -684,44 +744,90 @@ function classifyHeuristicRecord(rec, imageHintSets = {}) {
   const posterRaw = pickFirstString(rec, [
     'poster_path', 'posterPath', 'poster', 'image', 'img',
     'secImage', 'sec_image', 'secImg', 'sec_img',
+    'subSecImage', 'sub_sec_image', 'subSecImg', 'sub_sec_img',
     'extImage', 'ext_image', 'extImg', 'ext_img',
-    'photo', 'pic', 'cover', 'thumb', 'logo'
+    'imageName', 'imgName', 'imagePath', 'imgPath',
+    'photo', 'pic', 'picture', 'cover', 'thumb', 'thumbnail', 'logo', 'bg'
   ], '');
-  const posterBase = posterRaw ? path.posix.basename(posterRaw.replace(/\\/g, '/')).toLowerCase() : '';
+  const rawId = pickFirstValue(rec, ['id', '_id', 'secId', 'sec_id', 'subSecId', 'folderId', 'catId']);
+
+  const matchesExtImage = matchesImageHint(posterRaw, imageHintSets.extsImages, imageHintSets.extsStems);
+  const matchesSecImage =
+    matchesImageHint(posterRaw, imageHintSets.secsImages, imageHintSets.secsStems) ||
+    (rawId !== undefined && matchesImageHint(String(rawId), imageHintSets.secsImages, imageHintSets.secsStems)) ||
+    matchesImageHint(label, imageHintSets.secsImages, imageHintSets.secsStems);
 
   if (
     keySet.has('extname') || keySet.has('ext_name') || keySet.has('extimage') || keySet.has('ext_image') ||
-    keySet.has('exturl') || keySet.has('ext_url') ||
-    (posterBase && imageHintSets.extsImages && imageHintSets.extsImages.has(posterBase))
+    keySet.has('exturl') || keySet.has('ext_url') || matchesExtImage
   ) {
     return 'ext';
   }
 
+  // Explicit item-only indicators (belongs to an existing section OR carries a concrete media/document file)
+  const hasExplicitSectionRef = pickFirstValue(rec, [
+    'section_id', 'sectionId', 'sec_id', 'secId', 'category_id', 'categoryId', 'cat_id', 'catId'
+  ]) !== undefined && !(keySet.has('secname') || keySet.has('sec_name') || keySet.has('subsections') || keySet.has('subsecs') || keySet.has('subfolders') || keySet.has('children'));
+
+  const diskOrFilePath = pickFirstString(rec, [
+    'full_path', 'fullPath', 'filePath', 'file_path', 'diskPath', 'disk_path',
+    'secPath', 'sec_path', 'folderPath', 'folder_path', 'dirPath', 'dir_path',
+    'directory', 'rootPath', 'localPath', 'path', 'folder', 'dir', 'location'
+  ], '');
+  const hasMediaFileExtension = Boolean(diskOrFilePath && MEDIA_OR_DOC_FILE_EXT_RE.test(diskOrFilePath));
+
   if (
     keySet.has('secname') || keySet.has('sec_name') || keySet.has('sectitle') || keySet.has('sec_title') ||
-    keySet.has('secimage') || keySet.has('sec_image') || keySet.has('secpath') || keySet.has('sec_path') ||
-    keySet.has('section_type') || keySet.has('sectiontype') || keySet.has('scan_paths_json') ||
-    keySet.has('scanpaths') || keySet.has('subsections') || keySet.has('subsecs') ||
-    keySet.has('children') || keySet.has('mainsec') || keySet.has('parent_id') || keySet.has('parentid') ||
-    (posterBase && imageHintSets.secsImages && imageHintSets.secsImages.has(posterBase))
+    keySet.has('subsecname') || keySet.has('sub_sec_name') || keySet.has('catname') || keySet.has('foldername') ||
+    keySet.has('secimage') || keySet.has('sec_image') || keySet.has('secimg') ||
+    keySet.has('secpath') || keySet.has('sec_path') ||
+    keySet.has('section_type') || keySet.has('sectiontype') || keySet.has('sectype') ||
+    keySet.has('scan_paths_json') || keySet.has('scanpaths') || keySet.has('scan_paths') ||
+    Array.isArray(getPropCI(rec, 'paths')) ||
+    keySet.has('subsections') || keySet.has('subsecs') || keySet.has('subfolders') || keySet.has('sub_folders') ||
+    keySet.has('children') || keySet.has('childs') || keySet.has('mainsec') || keySet.has('parent_id') || keySet.has('parentid') ||
+    matchesSecImage
   ) {
     return 'section';
   }
 
-  const hasFileOrUrl = Boolean(pickFirstString(rec, [
-    'full_path', 'fullPath', 'filePath', 'file_path', 'diskPath', 'disk_path',
-    'folderPath', 'folder_path', 'dirPath', 'dir_path', 'path', 'folder', 'dir',
-    'external_url', 'externalUrl', 'url', 'link', 'href'
-  ], ''));
+  if (hasMediaFileExtension || keySet.has('article_body') || keySet.has('articlebody')) {
+    return 'item';
+  }
 
-  if (hasFileOrUrl) {
-    const looksLikeDirectory = !/\.[a-z0-9]{2,5}$/i.test(pickFirstString(rec, ['path', 'folder', 'dir', 'diskPath', 'folderPath'], ''))
-      && Boolean(pickFirstString(rec, ['folder', 'dir', 'diskPath', 'folderPath', 'dirPath'], ''));
-    return looksLikeDirectory ? 'section' : 'item';
+  if (hasExplicitSectionRef) {
+    return 'item';
+  }
+
+  // Directory path without media file extension (including plain `path: "H:\\افلام"`) => SECTION!
+  if (diskOrFilePath && isLikelyDirectoryPath(diskOrFilePath)) {
+    return 'section';
+  }
+
+  const rawType = pickFirstString(rec, ['type', 'kind'], '').toLowerCase();
+  if (['main', 'sub', 'folder', 'dir', 'directory', 'section', 'sec', 'category', 'cat', 'movies', 'series', 'apps', 'audio', 'gallery', 'mixed'].includes(rawType)) {
+    return 'section';
+  }
+
+  const hasUrl = Boolean(pickFirstString(rec, ['external_url', 'externalUrl', 'url', 'link', 'href'], ''));
+  if (hasUrl) {
+    return posterRaw ? 'section' : 'item';
   }
 
   if (posterRaw) return 'section';
   return null;
+}
+
+function shouldTreatListAsSections(list, imageHintSets) {
+  if (!Array.isArray(list) || list.length === 0) return false;
+  let sectionVotes = 0;
+  let itemVotes = 0;
+  for (const rec of list) {
+    const k = classifyHeuristicRecord(rec, imageHintSets);
+    if (k === 'section') sectionVotes++;
+    else if (k === 'item') itemVotes++;
+  }
+  return sectionVotes > 0 && sectionVotes >= itemVotes;
 }
 
 function normalizeIncomingPayload(parsed, imageHintSets = {}) {
@@ -734,7 +840,7 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
     newsItems: [],
     extensions: [],
     detectedTopKeys: parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? Object.keys(parsed).slice(0, 20)
+      ? Object.keys(parsed).slice(0, 25)
       : []
   };
 
@@ -742,16 +848,29 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
 
   if (Array.isArray(parsed)) {
     for (const rec of parsed) {
+      if (!rec || typeof rec !== 'object') continue;
       const kind = classifyHeuristicRecord(rec, imageHintSets);
       if (kind === 'live') out.liveChannels.push(rec);
       else if (kind === 'ext') out.extensions.push(rec);
       else if (kind === 'item') out.items.push(rec);
-      else if (rec && typeof rec === 'object') out.sections.push(rec);
+      else if (kind === 'section' || pickFirstString(rec, ['name', 'title', 'secName', 'label', 'الاسم', 'العنوان'], '')) {
+        out.sections.push(rec);
+      }
     }
   } else if (Array.isArray(parsed._ndjsonDocs)) {
     for (const doc of parsed._ndjsonDocs) {
-      const kindStr = pickFirstString(doc, ['type', 'collection', '_type', 'table', 'kind'], '').toLowerCase();
-      if (kindStr.includes('sec') || kindStr.includes('cat') || getPropCI(doc, 'secName') || getPropCI(doc, 'scan_paths_json')) {
+      if (!doc || typeof doc !== 'object') continue;
+      const kindStr = pickFirstString(doc, ['_collection', 'collection', '_type', 'table', 'kind', 'docType', 'type'], '').toLowerCase();
+      if (kindStr.includes('user') || kindStr.includes('session') || kindStr.includes('log') || kindStr.includes('audit')) {
+        continue;
+      }
+      if (kindStr.includes('setting') || kindStr.includes('config')) {
+        const k = pickFirstString(doc, ['key', 'name'], '');
+        const v = getPropCI(doc, 'value');
+        if (k && v !== undefined) out.settings[k] = v;
+        continue;
+      }
+      if (kindStr.includes('sec') || kindStr.includes('cat') || kindStr.includes('folder') || getPropCI(doc, 'secName') || getPropCI(doc, 'scan_paths_json')) {
         out.sections.push(doc);
       } else if (kindStr.includes('live') || getPropCI(doc, 'stream_url') || getPropCI(doc, 'streamUrl')) {
         out.liveChannels.push(doc);
@@ -764,15 +883,23 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
         if (h === 'section') out.sections.push(doc);
         else if (h === 'ext') out.extensions.push(doc);
         else if (h === 'live') out.liveChannels.push(doc);
-        else out.items.push(doc);
+        else if (h === 'item') out.items.push(doc);
+        else if (pickFirstString(doc, ['name', 'title', 'label', 'الاسم', 'العنوان'], '')) {
+          out.sections.push(doc);
+        }
       }
     }
   } else {
     const visitedObjects = new WeakSet();
+    const consumedContainers = new WeakSet();
 
     const routeNamedCollection = (rawName, val, markAsSub = false) => {
       const keyLower = String(rawName || '').trim().toLowerCase();
       if (!keyLower || val === null || val === undefined) return false;
+      if (SKIP_SUBTREE_KEYS.has(keyLower)) {
+        if (val && typeof val === 'object') consumedContainers.add(val);
+        return true;
+      }
 
       if (SETTINGS_KEYS.has(keyLower)) {
         if (Array.isArray(val)) {
@@ -786,45 +913,75 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
         } else if (typeof val === 'object') {
           Object.assign(out.settings, val);
         }
+        if (val && typeof val === 'object') consumedContainers.add(val);
         return true;
       }
 
-      if (SECTION_COLLECTION_KEYS.has(keyLower)) {
+      if (isFuzzySectionCollectionKey(keyLower)) {
         const list = extractCollectionEntries(val);
-        const isSubKey = markAsSub || keyLower.includes('sub');
-        for (const entry of list) {
-          out.sections.push(isSubKey ? { ...entry, __isSubSectionHint: true } : entry);
+        if (list.length > 0) {
+          const isSubKey = markAsSub || keyLower.includes('sub');
+          for (const entry of list) {
+            out.sections.push(isSubKey ? { ...entry, __isSubSectionHint: true } : entry);
+          }
+          if (val && typeof val === 'object') consumedContainers.add(val);
+          return true;
         }
-        return true;
+        return false;
+      }
+
+      if (AMBIGUOUS_COLLECTION_KEYS.has(keyLower)) {
+        const list = extractCollectionEntries(val);
+        if (list.length > 0) {
+          if (shouldTreatListAsSections(list, imageHintSets)) {
+            for (const entry of list) out.sections.push(entry);
+          } else if (keyLower === 'paths' || keyLower === 'dirs' || keyLower === 'directories' || keyLower === 'roots') {
+            for (const entry of list) out.libraryPaths.push(entry);
+          } else {
+            for (const entry of list) out.items.push(entry);
+          }
+          if (val && typeof val === 'object') consumedContainers.add(val);
+          return true;
+        }
+        return false;
       }
 
       if (LIBRARY_PATH_KEYS.has(keyLower)) {
         const list = extractCollectionEntries(val);
-        for (const entry of list) out.libraryPaths.push(entry);
+        if (shouldTreatListAsSections(list, imageHintSets)) {
+          for (const entry of list) out.sections.push(entry);
+        } else {
+          for (const entry of list) out.libraryPaths.push(entry);
+        }
+        if (val && typeof val === 'object') consumedContainers.add(val);
         return true;
       }
 
       if (EXT_COLLECTION_KEYS.has(keyLower)) {
         const list = extractCollectionEntries(val);
         for (const entry of list) out.extensions.push(entry);
+        if (val && typeof val === 'object') consumedContainers.add(val);
         return true;
       }
 
       if (ITEM_COLLECTION_KEYS.has(keyLower)) {
         const list = extractCollectionEntries(val);
         for (const entry of list) out.items.push(entry);
+        if (val && typeof val === 'object') consumedContainers.add(val);
         return true;
       }
 
       if (LIVE_COLLECTION_KEYS.has(keyLower)) {
         const list = extractCollectionEntries(val);
         for (const entry of list) out.liveChannels.push(entry);
+        if (val && typeof val === 'object') consumedContainers.add(val);
         return true;
       }
 
       if (NEWS_COLLECTION_KEYS.has(keyLower)) {
         const list = extractCollectionEntries(val);
         for (const entry of list) out.newsItems.push(entry);
+        if (val && typeof val === 'object') consumedContainers.add(val);
         return true;
       }
 
@@ -832,8 +989,8 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
     };
 
     const inspectObject = (obj, depth = 0) => {
-      if (!obj || typeof obj !== 'object' || Array.isArray(obj) || depth > 5) return;
-      if (visitedObjects.has(obj)) return;
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj) || depth > 6) return;
+      if (visitedObjects.has(obj) || consumedContainers.has(obj)) return;
       visitedObjects.add(obj);
 
       const siteName = pickFirstString(obj, ['siteName', 'siteTitle', 'site_name', 'appName'], '');
@@ -843,6 +1000,7 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
       for (const containerKey of ['collections', 'tables']) {
         const arr = getPropCI(obj, containerKey);
         if (Array.isArray(arr)) {
+          consumedContainers.add(arr);
           for (const col of arr) {
             if (!col || typeof col !== 'object') continue;
             const colName = pickFirstString(col, ['name', 'table', 'collection', 'key'], '');
@@ -863,7 +1021,9 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
           continue;
         }
         if (routeNamedCollection(k, v)) continue;
-        if (WRAPPER_OBJECT_KEYS.has(low) && v && typeof v === 'object' && !Array.isArray(v)) {
+
+        // Recurse into ANY nested plain object (not only hardcoded wrapper names) to find real sections/collections
+        if (v && typeof v === 'object' && !Array.isArray(v) && !SKIP_SUBTREE_KEYS.has(low)) {
           inspectObject(v, depth + 1);
         }
       }
@@ -871,19 +1031,12 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
 
     inspectObject(parsed, 0);
 
-    // Heuristic deep discovery if named collections yielded 0 content records
-    const foundAnyContent =
-      out.sections.length > 0 ||
-      out.items.length > 0 ||
-      out.extensions.length > 0 ||
-      out.liveChannels.length > 0 ||
-      out.newsItems.length > 0;
-
-    if (!foundAnyContent) {
+    // Run deep heuristic discovery whenever NO sections were found yet (even if exts/items/news were already matched!)
+    if (out.sections.length === 0) {
       const seenHeuristic = new WeakSet();
       const discoverDeep = (node, depth = 0, parentKeyName = '') => {
         if (!node || typeof node !== 'object' || depth > 6) return;
-        if (seenHeuristic.has(node)) return;
+        if (seenHeuristic.has(node) || consumedContainers.has(node)) return;
         seenHeuristic.add(node);
 
         if (Array.isArray(node)) {
@@ -901,14 +1054,14 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
 
         // Check if this object itself is a map of section/item records (e.g. { "1": { name: ... }, "2": { name: ... } })
         const vals = Object.entries(node);
-        const objEntries = vals.filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v));
+        const objEntries = vals.filter(([k, v]) => !SKIP_SUBTREE_KEYS.has(k.toLowerCase()) && v && typeof v === 'object' && !Array.isArray(v) && !consumedContainers.has(v));
         if (objEntries.length > 0) {
           let classifiedInMap = 0;
           for (const [idKey, val] of objEntries) {
             const kind = classifyHeuristicRecord(val, imageHintSets);
             if (!kind) continue;
             classifiedInMap++;
-            const withId = pickFirstValue(val, ['id', '_id']) !== undefined ? val : { id: idKey, ...val };
+            const withId = pickFirstValue(val, ['id', '_id', 'secId', 'sec_id']) !== undefined ? val : { id: idKey, ...val };
             if (kind === 'section') out.sections.push(withId);
             else if (kind === 'ext') out.extensions.push(withId);
             else if (kind === 'live') out.liveChannels.push(withId);
@@ -918,6 +1071,7 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
         }
 
         for (const [k, v] of vals) {
+          if (SKIP_SUBTREE_KEYS.has(k.toLowerCase())) continue;
           if (v && typeof v === 'object') {
             discoverDeep(v, depth + 1, k);
           }
@@ -928,45 +1082,70 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
     }
   }
 
-  // Flatten nested subSections & nested section items (case-insensitive)
+  // Anti-misclassification guard: if 0 sections were found but items exist with folder/section shapes (and no valid section_id), promote them to real sections instead of dumping into "محتوى مستعاد"!
+  if (out.sections.length === 0 && out.items.length > 0) {
+    const promoted = [];
+    const remainingItems = [];
+    for (const item of out.items) {
+      const hasSectionRef = pickFirstValue(item, ['section_id', 'sectionId', 'sec_id', 'secId', 'folder_id', 'folderId', 'category_id', 'categoryId']) !== undefined;
+      const diskPath = pickFirstString(item, ['full_path', 'fullPath', 'filePath', 'file_path', 'diskPath', 'disk_path', 'path', 'folder', 'dir'], '');
+      const isMediaFile = Boolean(diskPath && MEDIA_OR_DOC_FILE_EXT_RE.test(diskPath));
+      const posterRaw = pickFirstString(item, ['poster_path', 'posterPath', 'poster', 'image', 'img', 'secImage', 'secImg', 'cover'], '');
+      const hasSecImg = matchesImageHint(posterRaw, imageHintSets.secsImages, imageHintSets.secsStems);
+      if (!hasSectionRef && !isMediaFile && (hasSecImg || isLikelyDirectoryPath(diskPath) || classifyHeuristicRecord(item, imageHintSets) === 'section')) {
+        promoted.push(item);
+      } else {
+        remainingItems.push(item);
+      }
+    }
+    if (promoted.length > 0) {
+      out.sections.push(...promoted);
+      out.items = remainingItems;
+    }
+  }
+
+  // Flatten nested subSections / subFolders / children & nested section items (case-insensitive)
   const flatSections = [];
   const visitSection = (sec, inheritedParentKey = null) => {
     if (!sec || typeof sec !== 'object') return;
-    const rawId = pickFirstValue(sec, ['id', '_id', 'secId', 'sec_id', 'subSecId', 'sub_sec_id', 'subId', 'sub_id', 'catId', 'cat_id', 'key', 'uid']);
+    const rawId = pickFirstValue(sec, ['id', '_id', 'secId', 'sec_id', 'subSecId', 'sub_sec_id', 'subId', 'sub_id', 'folderId', 'folder_id', 'catId', 'cat_id', 'key', 'uid']);
     const secKey = rawId !== undefined ? String(rawId) : `auto_sec_${flatSections.length + 1}`;
     const clone = { ...sec, __secKey: secKey };
     const existingParent = pickFirstValue(clone, [
       '__parentKey', 'parent_id', 'parentId', 'parent', 'parentSec', 'parent_sec',
-      'mainSec', 'main_sec', 'mainId', 'main_id', 'mainSectionId', 'subOf', 'sub_of', 'rootId'
+      'parentSecId', 'parent_sec_id', 'parentFolder', 'parentFolderId', 'parent_folder_id',
+      'mainSec', 'main_sec', 'mainId', 'main_id', 'mainSectionId', 'main_section_id',
+      'subOf', 'sub_of', 'rootId', 'root_id', 'belongTo', 'belongsTo', 'parentName', 'parent_name'
     ]);
     if (inheritedParentKey && existingParent === undefined) {
       clone.__parentKey = inheritedParentKey;
     }
     flatSections.push(clone);
 
-    const nestedItems = pickFirstValue(sec, ['items', 'contents', 'movies', 'videos', 'files', 'links', 'episodes', 'media']);
-    if (Array.isArray(nestedItems)) {
-      for (const item of nestedItems) {
-        if (item && typeof item === 'object') {
-          out.items.push({ ...item, __sectionKey: secKey });
-        }
+    const nestedItemsRaw = pickFirstValue(sec, ['items', 'contents', 'movies', 'videos', 'files', 'links', 'episodes', 'media']);
+    const nestedItems = Array.isArray(nestedItemsRaw) ? nestedItemsRaw : [];
+    for (const item of nestedItems) {
+      if (item && typeof item === 'object') {
+        out.items.push({ ...item, __sectionKey: secKey });
       }
     }
 
-    const nestedExts = pickFirstValue(sec, ['exts', 'extensions', 'extras']);
-    if (Array.isArray(nestedExts)) {
-      for (const ext of nestedExts) {
-        if (ext && typeof ext === 'object') {
-          out.extensions.push({ ...ext, __sectionKey: secKey });
-        }
+    const nestedExtsRaw = pickFirstValue(sec, ['exts', 'extensions', 'extras']);
+    const nestedExts = Array.isArray(nestedExtsRaw) ? nestedExtsRaw : [];
+    for (const ext of nestedExts) {
+      if (ext && typeof ext === 'object') {
+        out.extensions.push({ ...ext, __sectionKey: secKey });
       }
     }
 
-    const nestedSubs = pickFirstValue(sec, ['subSections', 'subsections', 'sub_sections', 'subSecs', 'sub_secs', 'children', 'subs', 'subCategories']);
-    if (Array.isArray(nestedSubs)) {
-      for (const sub of nestedSubs) {
-        visitSection(sub, secKey);
-      }
+    const nestedSubsRaw = pickFirstValue(sec, [
+      'subSections', 'subsections', 'sub_sections', 'subSecs', 'sub_secs',
+      'subFolders', 'subfolders', 'sub_folders', 'folders',
+      'children', 'childs', 'child', 'subs', 'sub', 'subCategories', 'subMenu', 'submenu', 'branches', 'nodes'
+    ]);
+    const nestedSubs = extractCollectionEntries(nestedSubsRaw);
+    for (const sub of nestedSubs) {
+      visitSection({ ...sub, __isSubSectionHint: true }, secKey);
     }
   };
 
@@ -981,8 +1160,11 @@ function normalizeIncomingPayload(parsed, imageHintSets = {}) {
 function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
   const stats = {
     sectionsImported: 0,
+    subSectionsImported: 0,
     itemsImported: 0,
     extensionsImported: 0,
+    orphanItemsCount: 0,
+    orphanSectionCreated: false,
     liveChannelsImported: 0,
     newsItemsImported: 0,
     settingsUpdated: 0
@@ -1022,6 +1204,7 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
 
     // 2. Replace content tables cleanly
     const sectionIdMap = new Map();
+    const sectionScanPathIndex = [];
     const pendingParentLinks = [];
 
     if (hasContentData) {
@@ -1046,7 +1229,7 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
         ], `قسم ${idx + 1}`);
         const subtitle = pickFirstString(sec, ['subtitle', 'desc', 'description', 'note', 'summary'], '');
         const secTypeRaw = pickFirstString(sec, ['section_type', 'sectionType', 'secType', 'sec_type', 'subSecType', 'type'], sec.__isSubSectionHint ? 'sub' : 'main').toLowerCase();
-        const sectionType = ['main', 'sub', 'movies', 'series', 'articles', 'audio', 'downloads', 'images', 'links', 'mixed'].includes(secTypeRaw)
+        const sectionType = ['main', 'sub', 'movies', 'series', 'apps', 'audio', 'articles', 'video', 'gallery', 'links', 'files', 'mixed'].includes(secTypeRaw)
           ? secTypeRaw
           : (sec.__isSubSectionHint ? 'sub' : 'main');
         const posterRaw = pickFirstString(sec, [
@@ -1056,7 +1239,7 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
           'imageName', 'imgName', 'imagePath', 'imgPath',
           'photo', 'pic', 'picture', 'cover', 'thumb', 'thumbnail', 'iconPath', 'logo', 'bg'
         ], '');
-        const rawSecId = pickFirstValue(sec, ['id', '_id', 'secId', 'sec_id', 'subSecId', 'sub_sec_id', 'subId', 'sub_id']);
+        const rawSecId = pickFirstValue(sec, ['id', '_id', 'secId', 'sec_id', 'subSecId', 'sub_sec_id', 'subId', 'sub_id', 'folderId', 'folder_id', 'catId', 'cat_id']);
         const posterPath = resolveMatchedPosterFileName(posterRaw, copiedImageMap, [
           rawSecId !== undefined ? String(rawSecId) : '',
           name
@@ -1065,8 +1248,10 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
         const icon = pickFirstString(sec, ['icon', 'emoji'], 'folder');
         const scanPathsJson = normalizeScanPathsJson(sec);
         const autoScan = pickFirstBool(sec, ['auto_scan_enabled', 'autoScanEnabled', 'autoScan', 'auto_scan'], scanPathsJson !== '[]') ? 1 : 0;
-        const contentModeRaw = pickFirstString(sec, ['content_mode', 'contentMode'], 'both').toLowerCase();
-        const contentMode = ['auto', 'manual', 'both'].includes(contentModeRaw) ? contentModeRaw : 'both';
+        const contentModeRaw = pickFirstString(sec, ['content_mode', 'contentMode'], '').toLowerCase();
+        const contentMode = ['auto', 'manual', 'both'].includes(contentModeRaw)
+          ? contentModeRaw
+          : (scanPathsJson !== '[]' ? 'both' : 'both');
         const viewSpeed = Math.max(0, pickFirstNumber(sec, ['view_speed_kbps', 'viewSpeedKbps', 'streamSpeedKbps', 'stream_speed_kbps'], 0));
         const dlSpeed = Math.max(0, pickFirstNumber(sec, ['download_speed_kbps', 'downloadSpeedKbps'], 0));
         const allowDownloads = pickFirstBool(sec, ['allow_downloads', 'allowDownloads'], true) ? 1 : 0;
@@ -1105,33 +1290,50 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
           getPropCI(sec, 'id'),
           getPropCI(sec, '_id'),
           getPropCI(sec, 'secId'),
-          getPropCI(sec, 'sec_id')
+          getPropCI(sec, 'sec_id'),
+          getPropCI(sec, 'subSecId'),
+          getPropCI(sec, 'sub_sec_id'),
+          getPropCI(sec, 'folderId'),
+          getPropCI(sec, 'folder_id'),
+          getPropCI(sec, 'catId'),
+          getPropCI(sec, 'cat_id'),
+          getPropCI(sec, 'key'),
+          getPropCI(sec, 'uid')
         ]
           .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
-          .map((v) => String(v));
+          .map((v) => String(v).trim());
         for (const key of keysToMap) {
           sectionIdMap.set(key, newId);
         }
         sectionIdMap.set(`name:${name.toLowerCase()}`, newId);
+        const normName = normalizeTextNorm(name);
+        if (normName) sectionIdMap.set(`norm:${normName}`, newId);
 
         const parentRaw = pickFirstValue(sec, [
           '__parentKey', 'parent_id', 'parentId', 'parent', 'parentSec', 'parent_sec',
-          'mainSec', 'main_sec', 'mainId', 'main_id', 'mainSectionId', 'subOf', 'sub_of', 'rootId'
+          'parentSecId', 'parent_sec_id', 'parentFolder', 'parentFolderId', 'parent_folder_id',
+          'mainSec', 'main_sec', 'mainId', 'main_id', 'mainSectionId', 'main_section_id',
+          'subOf', 'sub_of', 'rootId', 'root_id', 'belongTo', 'belongsTo', 'parentName', 'parent_name'
         ]);
         if (parentRaw !== undefined && parentRaw !== null && String(parentRaw).trim() !== '' && String(parentRaw) !== '0') {
-          pendingParentLinks.push({ childId: newId, parentKey: String(parentRaw) });
+          pendingParentLinks.push({ childId: newId, parentKey: String(parentRaw).trim() });
         }
 
-        // Also register section scan paths in library_paths so disk browser & auto-scan stay in sync
+        // Register section scan paths in library_paths AND index them for item-path matching
         if (scanPathsJson !== '[]') {
           try {
             const parsedPaths = JSON.parse(scanPathsJson);
             if (Array.isArray(parsedPaths)) {
               for (const dp of parsedPaths) {
                 if (typeof dp === 'string' && dp.trim()) {
+                  const cleanPath = dp.trim();
+                  sectionScanPathIndex.push({
+                    sectionId: newId,
+                    normPath: cleanPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+                  });
                   normalized.libraryPaths.push({
                     label: name,
-                    disk_path: dp.trim(),
+                    disk_path: cleanPath,
                     section_id: String(sec.__secKey || newId),
                     __resolvedSectionId: newId
                   });
@@ -1141,7 +1343,7 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
           } catch (_e) { /* ignore */ }
         }
 
-        // If a legacy section directly carries a URL/link, also add it as an accessible link item
+        // If a legacy section directly carries a URL/link, also add it as an accessible link item inside this real section
         const directUrl = pickFirstString(sec, ['url', 'link', 'href', 'external_url', 'externalUrl', 'secUrl', 'sec_url'], '');
         if (/^https?:\/\//i.test(directUrl)) {
           normalized.items.push({
@@ -1158,12 +1360,19 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
         }
       });
 
+      // Prefer longest path prefix match first
+      sectionScanPathIndex.sort((a, b) => b.normPath.length - a.normPath.length);
+
       // Second pass: resolve parent_id hierarchy safely (preventing self-loops)
       const updateParent = db.prepare('UPDATE sections SET parent_id = ? WHERE id = ?');
       for (const link of pendingParentLinks) {
-        const mappedParent = sectionIdMap.get(link.parentKey) || sectionIdMap.get(`name:${link.parentKey.toLowerCase()}`);
+        const mappedParent =
+          sectionIdMap.get(link.parentKey) ||
+          sectionIdMap.get(`name:${link.parentKey.toLowerCase()}`) ||
+          sectionIdMap.get(`norm:${normalizeTextNorm(link.parentKey)}`);
         if (mappedParent && mappedParent !== link.childId) {
           updateParent.run(mappedParent, link.childId);
+          stats.subSectionsImported++;
         }
       }
 
@@ -1179,10 +1388,10 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
           if (!diskPath || seenPaths.has(diskPath.toLowerCase())) continue;
           seenPaths.add(diskPath.toLowerCase());
           const label = pickFirstString(lp, ['label', 'name'], path.basename(diskPath) || diskPath);
-          const secRef = lp.__resolvedSectionId || pickFirstValue(lp, ['section_id', 'sectionId', 'secId', 'sec_id']);
+          const secRef = lp.__resolvedSectionId || pickFirstValue(lp, ['section_id', 'sectionId', 'secId', 'sec_id', 'folderId', 'folder_id']);
           const mappedSec = typeof secRef === 'number'
             ? secRef
-            : (secRef != null ? (sectionIdMap.get(String(secRef)) || null) : null);
+            : (secRef != null ? (sectionIdMap.get(String(secRef).trim()) || null) : null);
           const mediaType = pickFirstString(lp, ['media_type', 'mediaType'], 'mixed');
           const isEnabled = pickFirstBool(lp, ['is_enabled', 'isEnabled'], true) ? 1 : 0;
           const autoScan = pickFirstBool(lp, ['auto_scan', 'autoScan'], true) ? 1 : 0;
@@ -1190,25 +1399,23 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
         }
       }
 
-      let fallbackSectionId = stats.sectionsImported > 0
-        ? Array.from(sectionIdMap.values())[0]
-        : null;
-      let extsSectionId = null;
-
-      const ensureFallbackSection = (name = 'محتوى مستعاد', icon = 'folder') => {
-        if (fallbackSectionId) return fallbackSectionId;
+      // Lazy fallback ONLY for genuinely orphaned items that failed every matching strategy
+      let orphanSectionId = null;
+      const ensureOrphanFallbackSection = () => {
+        if (orphanSectionId) return orphanSectionId;
         const info = insertSection.run(
-          null, name, 'تم استيراده من النسخة الاحتياطية', 'main', '',
-          'from-sky-700 via-slate-900 to-slate-950', icon, '[]', 0, 'manual', 0, 0, 1, 0, 99, 0
+          null, 'محتوى مستعاد', 'عناصر يتيمة لم ترتبط بقسم أصلي في النسخة الاحتياطية', 'mixed', '',
+          'from-slate-700 via-slate-900 to-slate-950', 'folder', '[]', 0, 'manual', 0, 0, 1, 0, stats.sectionsImported + 99, 0
         );
-        fallbackSectionId = Number(info.lastInsertRowid);
-        stats.sectionsImported++;
-        return fallbackSectionId;
+        orphanSectionId = Number(info.lastInsertRowid);
+        stats.orphanSectionCreated = true;
+        return orphanSectionId;
       };
 
+      let extsSectionId = null;
       const ensureExtsSection = () => {
         if (extsSectionId) return extsSectionId;
-        const existing = sectionIdMap.get('name:الإضافات والروابط') || sectionIdMap.get('name:إضافات');
+        const existing = sectionIdMap.get('name:الإضافات والروابط') || sectionIdMap.get('name:إضافات') || sectionIdMap.get('norm:اضافات');
         if (existing) {
           extsSectionId = existing;
           return extsSectionId;
@@ -1220,6 +1427,43 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
         extsSectionId = Number(info.lastInsertRowid);
         stats.sectionsImported++;
         return extsSectionId;
+      };
+
+      const resolveItemSectionId = (item, fullPath, isExt) => {
+        if (item.__resolvedSectionId) return { sectionId: item.__resolvedSectionId, isOrphan: false };
+
+        const refCandidates = [
+          pickFirstValue(item, ['__sectionKey', 'section_id', 'sectionId', 'sec_id', 'secId', 'folder_id', 'folderId', 'category_id', 'categoryId', 'cat_id', 'catId', 'parentSec', 'parent_sec', 'parent_id', 'parentId']),
+          pickFirstString(item, ['sectionName', 'section_name', 'secName', 'sec_name', 'folderName', 'folder_name', 'category', 'section', 'folder'], '')
+        ];
+
+        for (const ref of refCandidates) {
+          if (ref === undefined || ref === null) continue;
+          const str = String(ref).trim();
+          if (!str || str === '0') continue;
+          const matched =
+            sectionIdMap.get(str) ||
+            sectionIdMap.get(`name:${str.toLowerCase()}`) ||
+            sectionIdMap.get(`norm:${normalizeTextNorm(str)}`);
+          if (matched) return { sectionId: matched, isOrphan: false };
+        }
+
+        // Fallback: match by disk path prefix against imported section scan paths
+        if (fullPath && sectionScanPathIndex.length > 0) {
+          const normFile = String(fullPath).replace(/\\/g, '/').toLowerCase();
+          for (const entry of sectionScanPathIndex) {
+            if (normFile === entry.normPath || normFile.startsWith(entry.normPath + '/')) {
+              return { sectionId: entry.sectionId, isOrphan: false };
+            }
+          }
+        }
+
+        if (isExt) {
+          return { sectionId: ensureExtsSection(), isOrphan: false };
+        }
+
+        // Last resort ONLY: orphan item with no valid matching section
+        return { sectionId: ensureOrphanFallbackSection(), isOrphan: true };
       };
 
       const insertItem = db.prepare(`
@@ -1236,7 +1480,7 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
       const itemIdMap = new Map();
       const pendingItemParents = [];
 
-      const insertNormalizedItem = (item, idx, defaultSectionId, isExt = false) => {
+      const insertNormalizedItem = (item, idx, isExt = false) => {
         const title = pickFirstString(item, [
           'title', 'name', 'extName', 'ext_name', 'extTitle', 'ext_title',
           'itemName', 'item_name', 'fileName', 'label', 'caption', 'raw_name', 'العنوان', 'الاسم'
@@ -1250,14 +1494,9 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
         const relativePath = pickFirstString(item, ['relative_path', 'relativePath'], '');
         const rawName = pickFirstString(item, ['raw_name', 'rawName'], title);
 
-        let secId = item.__resolvedSectionId || null;
-        if (!secId) {
-          const secRef = pickFirstValue(item, ['__sectionKey', 'section_id', 'sectionId', 'secId', 'sec_id', 'categoryId', 'catId', 'parentSec']);
-          if (secRef !== undefined && secRef !== null && String(secRef).trim() !== '') {
-            secId = sectionIdMap.get(String(secRef)) || sectionIdMap.get(`name:${String(secRef).trim().toLowerCase()}`) || null;
-          }
-        }
-        if (!secId) secId = defaultSectionId;
+        const resolved = resolveItemSectionId(item, fullPath, isExt);
+        const secId = resolved.sectionId;
+        if (resolved.isOrphan) stats.orphanItemsCount++;
 
         const posterRaw = pickFirstString(item, [
           'custom_poster_path', 'customPosterPath', 'poster_path', 'posterPath', 'poster',
@@ -1347,11 +1586,11 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
       };
 
       normalized.items.forEach((item, idx) => {
-        insertNormalizedItem(item, idx, ensureFallbackSection(), false);
+        insertNormalizedItem(item, idx, false);
       });
 
       normalized.extensions.forEach((ext, idx) => {
-        insertNormalizedItem(ext, idx, ensureExtsSection(), true);
+        insertNormalizedItem(ext, idx, true);
       });
 
       const updateItemParent = db.prepare('UPDATE library_items SET parent_item_id = ? WHERE id = ?');
@@ -1413,6 +1652,8 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
 
   // Hard verification directly against live SQLite magazine.db AFTER persist + reload!
   const verifiedSections = safeCount(db, 'sections');
+  const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
+  const verifiedSubSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
   const verifiedItems = safeCount(db, 'library_items');
   const verifiedLive = safeCount(db, 'live_channels');
   const verifiedNews = safeCount(db, 'news_items');
@@ -1427,6 +1668,8 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
   return {
     ...stats,
     sectionsCount: verifiedSections,
+    rootSectionsCount: verifiedRootSections,
+    subSectionsCount: verifiedSubSections,
     itemsCount: verifiedItems,
     liveChannelsCount: verifiedLive,
     newsItemsCount: verifiedNews
@@ -1463,8 +1706,13 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
     throw new Error('أرشيف ZIP غير صالح: لم يتم العثور على db/estra7ah.json أو قاعدة بيانات SQLite سليمة داخل الأرشيف.');
   }
 
-  // Pre-collect valid media image names for heuristic classification & validation BEFORE any mutation
-  const imageHintSets = { secsImages: new Set(), extsImages: new Set() };
+  // Pre-collect valid media image names & stems for heuristic classification & validation BEFORE any mutation
+  const imageHintSets = {
+    secsImages: new Set(),
+    secsStems: new Set(),
+    extsImages: new Set(),
+    extsStems: new Set()
+  };
   const validMediaEntries = [];
   let skippedFiles = 0;
 
@@ -1485,8 +1733,19 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
       continue;
     }
 
-    if (/(^|\/)secsimag\//i.test(lowerPath)) imageHintSets.secsImages.add(safeFileName.toLowerCase());
-    if (/(^|\/)extsimage\//i.test(lowerPath)) imageHintSets.extsImages.add(safeFileName.toLowerCase());
+    const lowerFile = safeFileName.toLowerCase();
+    const stem = lowerFile.replace(/\.[^.]+$/, '');
+    const normStem = normalizeTextNorm(stem);
+    if (/(^|\/)secsimag\//i.test(lowerPath)) {
+      imageHintSets.secsImages.add(lowerFile);
+      if (stem) imageHintSets.secsStems.add(stem);
+      if (normStem) imageHintSets.secsStems.add(normStem);
+    }
+    if (/(^|\/)extsimage\//i.test(lowerPath)) {
+      imageHintSets.extsImages.add(lowerFile);
+      if (stem) imageHintSets.extsStems.add(stem);
+      if (normStem) imageHintSets.extsStems.add(normStem);
+    }
     validMediaEntries.push({ safeFileName, data: entry.data });
   }
 
@@ -1562,18 +1821,31 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
     const sqlRes = db.restoreFromBuffer(sqliteEntry.data);
     if (typeof db.reloadFromDisk === 'function') db.reloadFromDisk();
     finalSizeBytes = sqlRes.sizeBytes;
+    const totalSecs = safeCount(db, 'sections');
+    const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
+    const subSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
     restoreDetails = {
       restoredSqliteEntry: sqliteEntry.name,
-      sectionsCount: safeCount(db, 'sections'),
+      sectionsCount: totalSecs,
+      rootSectionsCount: rootSecs,
+      subSectionsCount: subSecs,
       itemsCount: safeCount(db, 'library_items'),
+      orphanItemsCount: 0,
+      orphanSectionCreated: false,
       liveChannelsCount: safeCount(db, 'live_channels'),
       newsItemsCount: safeCount(db, 'news_items')
     };
   }
 
   const verifiedSections = Number(restoreDetails.sectionsCount || 0);
+  const verifiedRootSections = Number(restoreDetails.rootSectionsCount || 0);
+  const verifiedSubSections = Number(restoreDetails.subSectionsCount || 0);
   const verifiedItems = Number(restoreDetails.itemsCount || 0);
-  const summaryMessage = `تمت الاستعادة: ${verifiedSections} قسم، ${verifiedItems} عنصر، ${imagesRestored} صورة`;
+  const orphanItemsCount = Number(restoreDetails.orphanItemsCount || 0);
+  const orphanWarning = orphanItemsCount > 0
+    ? `تنبيه: تم العثور على ${orphanItemsCount} عنصر يتيم بلا قسم مطابق وتم وضعه في قسم «محتوى مستعاد».`
+    : '';
+  const summaryMessage = `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر، ${imagesRestored} صورة${orphanWarning ? ` — ${orphanWarning}` : ''}`;
 
   return {
     ok: true,
@@ -1585,7 +1857,11 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
     imagesRestored,
     skippedFiles,
     sectionsCount: verifiedSections,
+    rootSectionsCount: verifiedRootSections,
+    subSectionsCount: verifiedSubSections,
     itemsCount: verifiedItems,
+    orphanItemsCount,
+    orphanWarning,
     message: summaryMessage,
     ...restoreDetails
   };
@@ -1610,6 +1886,8 @@ function restoreBackupBuffer(db, backupsDir, buffer, sourceName = 'upload', opti
   }
 
   const verifiedSections = safeCount(db, 'sections');
+  const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
+  const verifiedSubSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
   const verifiedItems = safeCount(db, 'library_items');
 
   return {
@@ -1620,9 +1898,13 @@ function restoreBackupBuffer(db, backupsDir, buffer, sourceName = 'upload', opti
     safetyBackupName: safetySnapshot.name,
     safetyBackupReused: Boolean(safetySnapshot.reused),
     sectionsCount: verifiedSections,
+    rootSectionsCount: verifiedRootSections,
+    subSectionsCount: verifiedSubSections,
     itemsCount: verifiedItems,
     imagesRestored: 0,
-    message: `تمت الاستعادة: ${verifiedSections} قسم، ${verifiedItems} عنصر`
+    orphanItemsCount: 0,
+    orphanWarning: '',
+    message: `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر`
   };
 }
 
