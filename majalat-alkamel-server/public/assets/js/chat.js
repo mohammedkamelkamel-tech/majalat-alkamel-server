@@ -31,7 +31,7 @@
       items: ['👍', '👎', '👏', '🙌', '🔥', '❤️', '💙', '💚', '⭐', '✨', '🎉', '🎊', '💯', '✅', '⚡', '🏆', '💡', '🚀']
     },
     {
-      label: 'مجلة وأفلام',
+      label: 'استراحة وأفلام',
       items: ['🎬', '🍿', '🎥', '📺', '🎧', '🎵', '📚', '📰', '📷', '🎮', '💻', '📱', '🌐', '☕', '🌙', '☀️', '💬', '📌']
     }
   ];
@@ -536,7 +536,7 @@
     if (!dom.activeRoomTitle || !dom.activeRoomSub) return;
     if (state.activeRoomType === 'public') {
       dom.activeRoomTitle.textContent = 'غرفة الدردشة العامة';
-      dom.activeRoomSub.textContent = `دردشة مشتركي مجلة الكامل على الشبكة المحلية • ${state.onlineUsers.length} متصل`;
+      dom.activeRoomSub.textContent = `دردشة مشتركي استراحة الكامل على الشبكة المحلية • ${state.onlineUsers.length} متصل`;
     } else {
       const room = state.privateRooms.find((r) => r.roomId === state.activeRoomId);
       dom.activeRoomTitle.textContent = room ? `محادثة خاصة مع ${room.peer.nickname}` : 'محادثة خاصة';

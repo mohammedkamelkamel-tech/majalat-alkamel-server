@@ -258,7 +258,7 @@ async function run() {
     // 6. Status page & API status verification
     const statusHtml = await httpRequest({ port: activePort, reqPath: '/status' });
     assert.strictEqual(statusHtml.status, 200, '/status HTML page must return 200');
-    assert.ok(statusHtml.body.includes('مجلة الكامل'), '/status page must render Arabic UI');
+    assert.ok(statusHtml.body.includes('استراحة الكامل') || statusHtml.body.includes('مجلة الكامل'), '/status page must render Arabic UI');
 
     const statusApi = await httpRequest({ port: activePort, reqPath: '/api/status' });
     assert.strictEqual(statusApi.status, 200, '/api/status must return 200');

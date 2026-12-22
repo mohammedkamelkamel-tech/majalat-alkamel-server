@@ -111,8 +111,11 @@ echo ====================================================================
 echo.
 
 if exist "%~dp0Alkamel-Magazine.exe" (
-    echo [START] تشغيل Alkamel-Magazine.exe على البورت %SELECTED_PORT% ...
-    "%~dp0Alkamel-Magazine.exe" --port %SELECTED_PORT%
+    echo [START] فتح نافذة إدارة مجلة الكامل ^(Alkamel-Magazine.exe^) على البورت %SELECTED_PORT% ...
+    start "" "%~dp0Alkamel-Magazine.exe" --port %SELECTED_PORT%
+    timeout /t 2 /nobreak >nul
+    endlocal
+    exit /b 0
 ) else if exist "%~dp0server.js" (
     echo [START] تشغيل server.js على البورت %SELECTED_PORT% ...
     node "%~dp0server.js" --port %SELECTED_PORT%

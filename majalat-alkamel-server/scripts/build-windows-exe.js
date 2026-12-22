@@ -28,6 +28,8 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const WORKSPACE_DIR = path.resolve(ROOT_DIR, '..');
 const DEFAULT_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Magazine.exe');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const SERVER_ENGINE_OUTPUT = path.join(DIST_DIR, 'Alkamel-Server.exe');
+const GUI_SOURCE_PATH = path.join(ROOT_DIR, 'windows-gui', 'AlkamelManager.cs');
 const CACHE_DIR = path.join(ROOT_DIR, '.pkg-cache');
 const MANIFEST_PATH = path.join(DIST_DIR, 'build-manifest.json');
 const PORTABLE_PAYLOAD_DIR = path.join(DIST_DIR, 'portable-payload');
@@ -500,16 +502,57 @@ function copyDirRecursive(src, dest) {
   }
 }
 
+function compileDesktopManagerExe(outputPath) {
+  const cscExe = findWindowsCscExe();
+  if (!cscExe) {
+    return { compiled: false, reason: 'Built-in .NET Framework csc.exe not found on this OS.' };
+  }
+  if (!fs.existsSync(GUI_SOURCE_PATH)) {
+    return { compiled: false, reason: `Desktop GUI source not found at ${GUI_SOURCE_PATH}` };
+  }
+
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  if (fs.existsSync(outputPath)) {
+    fs.unlinkSync(outputPath);
+  }
+
+  console.log(`[GUI]   Compiling native dark-mode Windows Manager GUI -> ${outputPath}`);
+  execFileSync(
+    cscExe,
+    [
+      '/nologo',
+      '/target:winexe',
+      '/platform:x64',
+      '/optimize+',
+      '/codepage:65001',
+      '/utf8output',
+      '/r:System.dll',
+      '/r:System.Drawing.dll',
+      '/r:System.Windows.Forms.dll',
+      `/out:${outputPath}`,
+      GUI_SOURCE_PATH
+    ],
+    { cwd: DIST_DIR, stdio: 'inherit' }
+  );
+
+  if (!fs.existsSync(outputPath)) {
+    throw new Error(`csc.exe did not produce desktop manager at ${outputPath}`);
+  }
+
+  const exeStat = fs.statSync(outputPath);
+  if (exeStat.size < MIN_LAUNCHER_EXE_BYTES) {
+    throw new Error(`Compiled desktop manager EXE is unexpectedly small (${exeStat.size} bytes).`);
+  }
+
+  console.log(`[GUI]   Compiled Alkamel-Magazine.exe desktop manager (${(exeStat.size / 1024).toFixed(1)} KB)`);
+  return { compiled: true, bytes: exeStat.size };
+}
+
 function buildPortableLauncherFallback(outputPath) {
-  console.log('\n[FALLBACK] Building Portable Windows x64 package (bundled node.exe + native Alkamel-Magazine.exe launcher, ZERO source build)...');
+  console.log('\n[FALLBACK] Building Portable Windows x64 package (bundled node.exe + dark desktop GUI Alkamel-Magazine.exe, ZERO source build)...');
 
   if (process.platform !== 'win32') {
     throw new Error('Portable Windows .exe launcher fallback can only be compiled on Windows.');
-  }
-
-  const cscExe = findWindowsCscExe();
-  if (!cscExe) {
-    throw new Error('Built-in .NET Framework csc.exe not found on Windows runner.');
   }
 
   // Ensure offline release payload exists (contains ONLY production node_modules + sql-wasm.wasm)
@@ -562,126 +605,18 @@ function buildPortableLauncherFallback(outputPath) {
   const nodeStat = fs.statSync(bundledNodeExe);
   console.log(`[FALLBACK] Bundled portable runtime\\node.exe (${(nodeStat.size / (1024 * 1024)).toFixed(1)} MB)`);
 
-  // Compile tiny native Windows x64 console launcher Alkamel-Magazine.exe
-  const launcherSource = `
-using System;
-using System.Diagnostics;
-using System.IO;
-using System.Text;
-
-namespace AlkamelMagazineLauncher
-{
-    internal static class Program
-    {
-        private static string QuoteArg(string arg)
-        {
-            if (string.IsNullOrEmpty(arg)) return "\\"\\"";
-            if (arg.IndexOfAny(new[] { ' ', '\\t', '"' }) < 0) return arg;
-            return "\\"" + arg.Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"") + "\\"";
-        }
-
-        private static int Main(string[] args)
-        {
-            try
-            {
-                Console.OutputEncoding = Encoding.UTF8;
-            }
-            catch { }
-
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string nodeExe = Path.Combine(baseDir, "runtime", "node.exe");
-            string serverJs = Path.Combine(baseDir, "server.js");
-
-            if (!File.Exists(nodeExe))
-            {
-                Console.Error.WriteLine("[ERROR] Portable Node.js runtime not found: " + nodeExe);
-                return 1;
-            }
-            if (!File.Exists(serverJs))
-            {
-                Console.Error.WriteLine("[ERROR] Server entry file not found: " + serverJs);
-                return 1;
-            }
-
-            var argBuilder = new StringBuilder();
-            argBuilder.Append(QuoteArg(serverJs));
-            for (int i = 0; i < args.Length; i++)
-            {
-                argBuilder.Append(' ');
-                argBuilder.Append(QuoteArg(args[i]));
-            }
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = nodeExe,
-                Arguments = argBuilder.ToString(),
-                WorkingDirectory = baseDir,
-                UseShellExecute = false
-            };
-
-            using (var proc = new Process { StartInfo = psi })
-            {
-                Console.CancelKeyPress += (sender, e) =>
-                {
-                    e.Cancel = true;
-                    try
-                    {
-                        if (!proc.HasExited)
-                        {
-                            proc.CloseMainWindow();
-                        }
-                    }
-                    catch { }
-                };
-
-                proc.Start();
-                proc.WaitForExit();
-                return proc.ExitCode;
-            }
-        }
-    }
-}
-`;
-
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  const csPath = path.join(DIST_DIR, 'AlkamelLauncher.cs');
-  fs.writeFileSync(csPath, launcherSource, 'utf8');
-
-  execFileSync(
-    cscExe,
-    [
-      '/nologo',
-      '/target:exe',
-      '/platform:x64',
-      '/optimize+',
-      `/out:${outputPath}`,
-      csPath
-    ],
-    { cwd: DIST_DIR, stdio: 'inherit' }
-  );
-
-  try {
-    fs.unlinkSync(csPath);
-  } catch (_err) {
-    // ignore cleanup error
+  const guiResult = compileDesktopManagerExe(outputPath);
+  if (!guiResult.compiled) {
+    throw new Error(guiResult.reason || 'Failed to compile Windows desktop manager GUI.');
   }
 
-  if (!fs.existsSync(outputPath)) {
-    throw new Error(`csc.exe did not produce ${outputPath}`);
-  }
-
-  const exeStat = fs.statSync(outputPath);
-  if (exeStat.size < MIN_LAUNCHER_EXE_BYTES) {
-    throw new Error(`Compiled launcher executable is unexpectedly small (${exeStat.size} bytes).`);
-  }
-
-  console.log(`[FALLBACK] Compiled native launcher ${outputPath} (${exeStat.size} bytes)`);
   return {
     mode: 'portable-launcher',
     target: `portable-node${process.versions.node.split('.')[0]}-win-x64`,
     nodeVersion: process.version,
-    executableBytes: exeStat.size,
-    portableRuntimeBytes: nodeStat.size
+    executableBytes: guiResult.bytes,
+    portableRuntimeBytes: nodeStat.size,
+    desktopGuiIncluded: true
   };
 }
 
@@ -755,25 +690,43 @@ async function main() {
   for (const candidate of candidates) {
     try {
       await downloadPrebuiltBinaryToCache(candidate, meta);
-      const exeSize = await runPkgWithAntiSourceBuildGuard(candidate, args.output);
+      const guiAvailable = process.platform === 'win32' && Boolean(findWindowsCscExe()) && fs.existsSync(GUI_SOURCE_PATH);
+      const pkgTargetOutput = guiAvailable ? SERVER_ENGINE_OUTPUT : args.output;
+      const engineSize = await runPkgWithAntiSourceBuildGuard(candidate, pkgTargetOutput);
+
+      let desktopGuiIncluded = false;
+      let finalExeBytes = engineSize;
+      if (guiAvailable) {
+        const guiRes = compileDesktopManagerExe(args.output);
+        if (guiRes.compiled) {
+          desktopGuiIncluded = true;
+          finalExeBytes = guiRes.bytes;
+        } else {
+          fs.copyFileSync(pkgTargetOutput, args.output);
+        }
+      }
+
       const manifest = {
         mode: 'pkg',
         target: candidate.target,
         nodeVersion: candidate.nodeVersion,
         releaseTag: candidate.releaseTag,
         executable: path.relative(ROOT_DIR, args.output).replace(/\\/g, '/'),
-        executableBytes: exeSize,
+        executableBytes: finalExeBytes,
+        serverEngine: desktopGuiIncluded ? path.relative(ROOT_DIR, SERVER_ENGINE_OUTPUT).replace(/\\/g, '/') : null,
+        serverEngineBytes: engineSize,
+        desktopGuiIncluded,
         builtFromSource: false,
         portableRuntimeIncluded: false,
         timestamp: new Date().toISOString()
       };
       writeBuildManifest(manifest);
-      console.log(`\n[SUCCESS] Standalone Alkamel-Magazine.exe built with verified prebuilt ${candidate.target} (${(exeSize / (1024 * 1024)).toFixed(1)} MB)`);
+      console.log(`\n[SUCCESS] Standalone Alkamel-Magazine.exe built with verified prebuilt ${candidate.target} (GUI: ${desktopGuiIncluded ? 'Yes' : 'No'}, Engine: ${(engineSize / (1024 * 1024)).toFixed(1)} MB)`);
       appendStepSummary([
         '### Windows EXE Build Result',
-        `- Mode: **Standalone \`@yao-pkg/pkg\` EXE**`,
+        `- Mode: **Standalone \`@yao-pkg/pkg\` Engine + Native Dark Windows Manager GUI**`,
         `- Verified Prebuilt Target: **\`${candidate.target}\` (${candidate.nodeVersion}, release \`${candidate.releaseTag}\`)**`,
-        `- Output Size: **${(exeSize / (1024 * 1024)).toFixed(1)} MB**`,
+        `- Engine Size: **${(engineSize / (1024 * 1024)).toFixed(1)} MB** | Desktop Manager GUI: **${desktopGuiIncluded ? 'Included' : 'Headless'}**`,
         '- Built from source: **No**'
       ]);
       return;

@@ -401,7 +401,10 @@ async function run() {
         'Chat message sent over WebSocket must persist in SQLite'
       );
     } finally {
-      ws.socket.destroy();
+      try {
+        ws.socket.on('error', () => {});
+        ws.socket.destroy();
+      } catch (_e) {}
     }
 
     // 3e. Admin Notification + Popup Announcement

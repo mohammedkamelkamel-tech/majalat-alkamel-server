@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * مجلة الكامل — المرحلة الثالثة عشرة: لوحة التحكم التنفيذية والتقارير الاحترافية
+ * استراحة الكامل — المرحلة الثالثة عشرة: لوحة التحكم التنفيذية والتقارير الاحترافية
  * • جميع المؤشرات والرسوم البيانية (SVG بدون إنترنت) مستندة 100% إلى بيانات فعلية من السيرفر وقاعدة البيانات
  * • تقارير تفاعلية حسب اليوم والأسبوع والشهر + تصدير CSV / JSON / HTML للطباعة
  * • سجل الأخطاء + سجل العمليات الإدارية + حالة السيرفر + مساحة التخزين + حالة مكتبة الأفلام
@@ -9,6 +9,44 @@
  * • عرض آمن بالكامل عبر createElement / textContent (بدون innerHTML لأي بيانات ديناميكية)
  */
 (function () {
+  // Safe global permission fallback helpers (loaded before inline admin.html script)
+  if (typeof window.isAdminUser !== 'function') {
+    window.isAdminUser = function isAdminUserFallback(userObj) {
+      const u = userObj || window.__alkamelAdminUser || null;
+      if (!u || typeof u !== 'object') return false;
+      const role = String(u.role || '').trim().toLowerCase();
+      return role === 'admin' || role === 'superadmin' || role === 'root' || u.isAdmin === true || u.isRoot === true;
+    };
+  }
+  if (typeof window.hasPerm !== 'function') {
+    window.hasPerm = function hasPermFallback(perm) {
+      try {
+        const u = window.__alkamelAdminUser || null;
+        if (!u || typeof u !== 'object') return false;
+        if (window.isAdminUser(u)) return true;
+        if (!perm) return false;
+        const target = String(perm).trim().toLowerCase();
+        if (!target) return false;
+        const rawPerms = Array.isArray(u.permissions)
+          ? u.permissions
+          : (typeof u.permissions === 'string' ? u.permissions.split(',') : []);
+        const normalized = rawPerms.map((p) => String(p || '').trim().toLowerCase()).filter(Boolean);
+        return normalized.includes('*') || normalized.includes('all') || normalized.includes(target);
+      } catch (_e) {
+        return false;
+      }
+    };
+  }
+  if (typeof window.hasAnyPerm !== 'function') {
+    window.hasAnyPerm = function hasAnyPermFallback(perms) {
+      if (!Array.isArray(perms) || perms.length === 0) return window.isAdminUser();
+      return perms.some((p) => window.hasPerm(p));
+    };
+  }
+  if (typeof window.canAccess !== 'function') {
+    window.canAccess = window.hasPerm;
+  }
+
   const ROLE_LABELS = {
     admin: 'مدير',
     moderator: 'مشرف',
@@ -273,7 +311,7 @@
     const pageHead = el('div', 'page-head');
     const titleBox = el('div');
     titleBox.append(
-      el('div', 'page-title', 'لوحة التحكم والتقارير — مجلة الكامل'),
+      el('div', 'page-title', 'لوحة التحكم والتقارير — استراحة الكامل'),
       el('div', 'page-desc', 'مراقبة فورية لبيانات السيرفر، المستخدمين، الأجهزة المتصلة، مكتبة الأفلام، التخزين، والتقارير القابلة للتصدير')
     );
 
@@ -679,7 +717,7 @@
     const gs = overview.generalSettings || {};
     const form = el('form', 'p13-quick-form');
 
-    const nameField = buildTextField('اسم المجلة', 'p13SiteName', gs.site_name || 'مجلة الكامل');
+    const nameField = buildTextField('اسم الاستراحة', 'p13SiteName', gs.site_name || 'استراحة الكامل');
     const subField = buildTextField('الوصف الفرعي', 'p13SiteSub', gs.site_subtitle || '');
     const scanField = buildNumberField('فاصل الفحص التلقائي (دقائق)', 'p13AutoScanMin', gs.auto_scan_interval_minutes || 15, 1, 1440);
     const checksRow = el('div', 'p13-checks-row');
@@ -699,7 +737,7 @@
           method: 'PUT',
           body: JSON.stringify({
             settings: {
-              site_name: nameField.input.value.trim() || 'مجلة الكامل',
+              site_name: nameField.input.value.trim() || 'استراحة الكامل',
               site_subtitle: subField.input.value.trim(),
               auto_scan_interval_minutes: String(Math.max(1, Number(scanField.input.value || 15))),
               notifications_enabled: chkNotif.input.checked ? '1' : '0',

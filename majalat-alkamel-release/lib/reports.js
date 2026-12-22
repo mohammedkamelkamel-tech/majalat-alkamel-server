@@ -941,7 +941,7 @@ function createReportsService({
   function getGeneralSettingsSnapshot() {
     const database = db();
     return {
-      site_name: getSetting(database, 'site_name', 'مجلة الكامل'),
+      site_name: getSetting(database, 'site_name', 'استراحة الكامل'),
       site_subtitle: getSetting(database, 'site_subtitle', 'المكتبة المحلية'),
       movies_root_path: getSetting(database, 'movies_root_path', moviesRootPath || ''),
       default_movies_scan_path: getSetting(database, 'default_movies_scan_path', defaultMoviesScanPath || ''),

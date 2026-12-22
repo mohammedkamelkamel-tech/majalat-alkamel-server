@@ -33,7 +33,15 @@ const ROLE_PERMISSIONS = {
 
 const ALL_PERMISSION_KEYS = [...ROLE_PERMISSIONS.admin];
 
+function isRootAdminRole(role) {
+  const normalized = String(role || '').trim().toLowerCase();
+  return normalized === 'admin' || normalized === 'superadmin' || normalized === 'root';
+}
+
 function getRolePermissions(role, customJson = '') {
+  if (isRootAdminRole(role)) {
+    return [...ROLE_PERMISSIONS.admin];
+  }
   const normalizedRole = Object.prototype.hasOwnProperty.call(ROLE_PERMISSIONS, role) ? role : 'user';
   if (customJson) {
     try {
@@ -51,14 +59,14 @@ function getRolePermissions(role, customJson = '') {
 
 function hasPermission(user, permission) {
   if (!user) return false;
-  if (user.role === 'admin') return true;
+  if (isRootAdminRole(user.role)) return true;
   const perms = Array.isArray(user.permissions) ? user.permissions : getRolePermissions(user.role);
   return perms.includes(permission);
 }
 
 function canAccessAdminPanel(user) {
   if (!user) return false;
-  if (user.role === 'admin') return true;
+  if (isRootAdminRole(user.role)) return true;
   const perms = Array.isArray(user.permissions) ? user.permissions : getRolePermissions(user.role);
   return perms.includes('admin_panel') || perms.includes('dashboard');
 }
@@ -130,7 +138,7 @@ function parseSectionAcl(jsonStr) {
 
 function matchesSectionAcl(user, aclList) {
   if (!user) return false;
-  if (user.role === 'admin') return true;
+  if (isRootAdminRole(user.role)) return true;
   if (!Array.isArray(aclList) || aclList.length === 0) return true;
   const roleKey = String(user.role || '').toLowerCase();
   const userKey = `user:${String(user.username || '').toLowerCase()}`;
@@ -140,7 +148,7 @@ function matchesSectionAcl(user, aclList) {
 
 function canUserPublishInSection(user, sectionRow) {
   if (!user) return false;
-  if (user.role === 'admin') return true;
+  if (isRootAdminRole(user.role)) return true;
   const hasGlobal = hasPermission(user, 'publish') || hasPermission(user, 'items');
   if (!hasGlobal) return false;
   const acl = parseSectionAcl(sectionRow?.allowed_publishers_json);
@@ -149,7 +157,7 @@ function canUserPublishInSection(user, sectionRow) {
 
 function canUserEditInSection(user, sectionRow, itemRow = null) {
   if (!user) return false;
-  if (user.role === 'admin') return true;
+  if (isRootAdminRole(user.role)) return true;
   const acl = parseSectionAcl(sectionRow?.allowed_editors_json);
   if (acl.length > 0) {
     if (!matchesSectionAcl(user, acl)) return false;
@@ -1470,7 +1478,7 @@ function deletePlaybackProgress(db, deviceId, itemId) {
 
 function ensureDefaultSettings(db) {
   const defaults = {
-    site_name: 'مجلة الكامل',
+    site_name: 'استراحة الكامل',
     site_subtitle: 'المكتبة',
     server_host: '10.10.10.10',
     server_bind_host: '10.10.10.10',
@@ -1503,9 +1511,9 @@ function ensureDefaultSettings(db) {
     system_version: '2.1.0',
     instance_key: `ALKAMEL-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
     terms_text:
-      'مرحباً بك في منصة «مجلة الكامل» المحلية.\n\n1. هذه المكتبة مقدّمة حصرياً لمشتركي الشبكة المحلية لتسهيل الوصول إلى الوسائط والبرامج والمقالات دون استهلاك رصيد الإنترنت.\n2. يُرجى احترام سرعة الشبكة وعدم تشغيل عدد مفرط من التنزيلات المتزامنة.\n3. يمكنك إرسال طلبات المحتوى أو التبليغ عن أي ملف لا يعمل مباشرة من خلال أدوات المجلة، وسيتولى فريق إدارة مجلة الكامل معالجتها.',
+      'مرحباً بك في منصة «استراحة الكامل» المحلية.\n\n1. هذه المكتبة مقدّمة حصرياً لمشتركي الشبكة المحلية لتسهيل الوصول إلى الوسائط والبرامج والمقالات دون استهلاك رصيد الإنترنت.\n2. يُرجى احترام سرعة الشبكة وعدم تشغيل عدد مفرط من التنزيلات المتزامنة.\n3. يمكنك إرسال طلبات المحتوى أو التبليغ عن أي ملف لا يعمل مباشرة من خلال أدوات الاستراحة، وسيتولى فريق إدارة استراحة الكامل معالجتها.',
     team_text:
-      'فريق إدارة وتشغيل مجلة الكامل:\n• الإدارة العامة وتطوير المنصة: فريق مجلة الكامل\n• أرشفة وتنظيم الأقسام والمحتوى: قسم التحرير والمكتبة\n• الدعم الفني للشبكة المحلية: قسم السيرفر والشبكات'
+      'فريق إدارة وتشغيل استراحة الكامل:\n• الإدارة العامة وتطوير المنصة: فريق استراحة الكامل\n• أرشفة وتنظيم الأقسام والمحتوى: قسم التحرير والمكتبة\n• الدعم الفني للشبكة المحلية: قسم السيرفر والشبكات'
   };
 
   for (const [k, v] of Object.entries(defaults)) {
@@ -1585,6 +1593,7 @@ module.exports = {
   ROLE_PERMISSIONS,
   ALL_PERMISSION_KEYS,
   DEFAULT_USER_PREFERENCES,
+  isRootAdminRole,
   getRolePermissions,
   hasPermission,
   canAccessAdminPanel,

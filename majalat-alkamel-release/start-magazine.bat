@@ -85,9 +85,11 @@ echo   إدارة الأقسام  : http://%SERVER_HOST%%PORT_SUFFIX%/admin/sect
 echo.
 
 if exist "%~dp0Alkamel-Magazine.exe" (
-    "%~dp0Alkamel-Magazine.exe" --port %SELECTED_PORT%
+    start "" "%~dp0Alkamel-Magazine.exe" --port %SELECTED_PORT%
+    endlocal
+    exit /b 0
 ) else (
     node "%~dp0server.js" --port %SELECTED_PORT%
+    pause
 )
-pause
 endlocal

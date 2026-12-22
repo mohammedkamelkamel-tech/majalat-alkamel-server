@@ -74,6 +74,7 @@ jobs:
             "public\assets\js\admin-reports.js",
             "public\assets\js\status.js",
             "public\admin.html",
+            "windows-gui\AlkamelManager.cs",
             "scripts\build-windows-exe.js",
             "node_modules\sql.js\dist\sql-wasm.wasm"
           )
@@ -150,6 +151,9 @@ jobs:
           New-Item -ItemType Directory -Path "$bundleDir\docs" -Force | Out-Null
 
           Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
+          if (Test-Path "dist\Alkamel-Server.exe") {
+            Copy-Item "dist\Alkamel-Server.exe" -Destination "$bundleDir\Alkamel-Server.exe" -Force
+          }
           Copy-Item $manifestPath -Destination "$bundleDir\build-manifest.json" -Force
           Copy-Item "config\server.config.json" -Destination "$bundleDir\config\server.config.json" -Force
           Copy-Item "config\server.config.json" -Destination "$bundleDir\server.config.json" -Force

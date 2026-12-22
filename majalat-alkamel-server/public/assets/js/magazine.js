@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * مجلة الكامل — منطق الواجهة الرئيسية (المرحلة الثانية)
- * متصل فعلياً بخادم مجلة الكامل المحلي دون أي محتوى تجريبي وهمي.
+ * استراحة الكامل — منطق الواجهة الرئيسية
+ * متصل فعلياً بخادم استراحة الكامل المحلي دون أي محتوى تجريبي وهمي.
  */
 (() => {
   const THEME_STORAGE_KEY = 'alkamel_magazine_theme';
@@ -13,7 +13,7 @@
 
   const state = {
     config: {
-      siteName: 'مجلة الكامل',
+      siteName: 'استراحة الكامل',
       siteSubtitle: 'المكتبة المحلية',
       configuredUrl: 'http://10.10.10.10:8080',
       defaultTheme: 'dark',
@@ -360,9 +360,34 @@
   function toAbsoluteUrl(url) {
     if (!url) return '';
     try {
-      return new URL(url, window.location.origin).href;
+      const parsed = new URL(String(url), window.location.origin);
+      // Ensure non-ASCII / Arabic path segments are safely percent-encoded without double-encoding
+      parsed.pathname = parsed.pathname
+        .split('/')
+        .map((seg) => {
+          if (!seg) return '';
+          try {
+            return encodeURIComponent(decodeURIComponent(seg));
+          } catch (_e) {
+            return encodeURIComponent(seg);
+          }
+        })
+        .join('/');
+      return parsed.href;
     } catch (_e) {
-      return url;
+      return String(url);
+    }
+  }
+
+  function appendRetryParam(url) {
+    if (!url) return '';
+    try {
+      const parsed = new URL(toAbsoluteUrl(url));
+      parsed.searchParams.set('_r', String(Date.now()));
+      return parsed.href;
+    } catch (_e) {
+      const sep = String(url).includes('?') ? '&' : '?';
+      return `${url}${sep}_r=${Date.now()}`;
     }
   }
 
@@ -375,7 +400,7 @@
     const abs = toAbsoluteUrl(streamUrl);
     const scheme = abs.startsWith('https://') ? 'https' : 'http';
     const stripped = abs.replace(/^https?:\/\//i, '');
-    return `intent://${stripped}#Intent;package=com.mxtech.videoplayer.ad;scheme=${scheme};S.title=${encodeURIComponent(title || 'مجلة الكامل')};end`;
+    return `intent://${stripped}#Intent;type=video/*;package=com.mxtech.videoplayer.ad;scheme=${scheme};S.title=${encodeURIComponent(title || 'استراحة الكامل')};end`;
   }
 
   function resolveGradientClass(gradientStr) {
@@ -1893,7 +1918,17 @@
       }
       if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
         document.exitFullscreen().catch(() => {});
+      } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === 'function') {
+        try { document.webkitExitFullscreen(); } catch (_e) {}
+      } else if (document.msFullscreenElement && typeof document.msExitFullscreen === 'function') {
+        try { document.msExitFullscreen(); } catch (_e) {}
       }
+      document.documentElement.classList.remove('has-pseudo-fullscreen');
+      try {
+        if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+          screen.orientation.unlock();
+        }
+      } catch (_e) {}
       el.playerStage.replaceChildren();
       if (el.playerInfoCard) {
         el.playerInfoCard.replaceChildren();
@@ -2237,17 +2272,32 @@
           el.playerActions.appendChild(nextBtn);
         }
 
+        const onExternalPlayerHandoff = () => {
+          flushCurrentProgress(true, false, false);
+          if (mediaElement && !mediaElement.paused) {
+            try { mediaElement.pause(); } catch (_e) {}
+          }
+          if (playerShell && playerShell.classList.contains('is-pseudo-fullscreen')) {
+            playerShell.classList.remove('is-pseudo-fullscreen');
+            document.documentElement.classList.remove('has-pseudo-fullscreen');
+          }
+        };
+
         if (streamUrl) {
           const vlcLink = document.createElement('a');
           vlcLink.href = buildVlcUrl(streamUrl);
           vlcLink.className = 'btn btn-vlc';
+          vlcLink.rel = 'noopener';
           vlcLink.textContent = 'تشغيل في VLC';
+          vlcLink.addEventListener('click', onExternalPlayerHandoff);
           el.playerActions.appendChild(vlcLink);
 
           const mxLink = document.createElement('a');
           mxLink.href = buildMxPlayerUrl(streamUrl, item.title);
           mxLink.className = 'btn btn-mx';
+          mxLink.rel = 'noopener';
           mxLink.textContent = 'تشغيل في MX Player';
+          mxLink.addEventListener('click', onExternalPlayerHandoff);
           el.playerActions.appendChild(mxLink);
         }
 
@@ -2262,9 +2312,10 @@
             document.createTextNode(activeSizeLabel ? `تحميل مباشر (${activeSizeLabel})` : 'تحميل مباشر')
           );
           dlBtn.addEventListener('click', () => {
+            flushCurrentProgress(true, false, false);
             startManagedDownload({
               itemId: item.id,
-              url: downloadUrl,
+              url: toAbsoluteUrl(downloadUrl),
               fileName: (activeVideo && activeVideo.name) || `${item.title || 'video'}${item.extension || '.mp4'}`,
               totalBytes: activeSizeBytes,
               videoIndex: activeVideo ? activeVideo.index : null
@@ -2275,7 +2326,7 @@
 
         if (activeSubIdx >= 0 && movieSubtitles[activeSubIdx] && movieSubtitles[activeSubIdx].rawUrl) {
           const subDl = document.createElement('a');
-          subDl.href = movieSubtitles[activeSubIdx].rawUrl;
+          subDl.href = toAbsoluteUrl(movieSubtitles[activeSubIdx].rawUrl);
           subDl.className = 'btn btn-secondary';
           subDl.setAttribute('download', movieSubtitles[activeSubIdx].name || 'subtitle.srt');
           subDl.textContent = 'تنزيل ملف الترجمة';
@@ -2311,7 +2362,7 @@
         if (err.code === 2) {
           return {
             title: 'انقطع الاتصال بالسيرفر المحلي',
-            message: 'حدث خطأ شبكي أثناء جلب بيانات الفيديو (HTTP Range). تأكد من استقرار الشبكة وتشغيل سيرفر مجلة الكامل.'
+            message: 'حدث خطأ شبكي أثناء جلب بيانات الفيديو (HTTP Range). تأكد من استقرار الشبكة وتشغيل سيرفر استراحة الكامل.'
           };
         }
         if (err.code === 3) {
@@ -2389,10 +2440,20 @@
         const video = document.createElement('video');
         video.preload = 'metadata';
         video.setAttribute('playsinline', '');
+        video.setAttribute('webkit-playsinline', '');
+        video.setAttribute('x5-playsinline', '');
+        video.setAttribute('controlsList', 'nodownload');
         const poster = getCurrentPosterUrl();
-        if (poster) video.poster = poster;
-        video.src = activeVideo.streamUrl;
+        if (poster) video.poster = toAbsoluteUrl(poster);
+        const safeStreamUrl = toAbsoluteUrl(activeVideo.streamUrl);
+        video.src = safeStreamUrl;
         video.playbackRate = activeSpeed;
+
+        let stallTimer = null;
+        let loadWatchdogTimer = null;
+        let autoRetryCount = 0;
+        let pendingRetrySeekSec = null;
+        let isReconnecting = false;
 
         // Restore saved device volume & mute preference
         try {
@@ -2434,7 +2495,54 @@
         const errorOverlay = document.createElement('div');
         errorOverlay.className = 'vp-error-overlay hidden';
 
+        function clearPlaybackWatchdogs() {
+          clearTimeout(stallTimer);
+          clearTimeout(loadWatchdogTimer);
+          stallTimer = null;
+          loadWatchdogTimer = null;
+        }
+
+        function reloadVideoStreamCleanly(targetTimeSec = null, shouldPlay = true) {
+          if (closedFlag) return;
+          clearPlaybackWatchdogs();
+          isReconnecting = true;
+          const fallbackSec = Number.isFinite(video.currentTime) && video.currentTime > 1
+            ? video.currentTime
+            : (preserveTimeSec !== null && Number.isFinite(preserveTimeSec) ? preserveTimeSec : 0);
+          pendingRetrySeekSec = Number.isFinite(targetTimeSec) && targetTimeSec > 0 ? targetTimeSec : fallbackSec;
+          errorOverlay.classList.add('hidden');
+          loaderText.textContent = 'جارٍ إعادة الاتصال ببث الفيديو...';
+          loader.classList.remove('hidden');
+          try { video.pause(); } catch (_e) {}
+          video.src = appendRetryParam(activeVideo.streamUrl);
+          video.load();
+          startLoadWatchdog();
+          if (shouldPlay) {
+            video.play().catch(() => {
+              if (!closedFlag && video.readyState >= 2) {
+                loader.classList.add('hidden');
+                syncPlayButton();
+              }
+            });
+          }
+        }
+
+        function startLoadWatchdog() {
+          clearTimeout(loadWatchdogTimer);
+          loadWatchdogTimer = setTimeout(() => {
+            if (closedFlag || !errorOverlay.classList.contains('hidden')) return;
+            if (video.readyState < 2 && !video.ended) {
+              showPlayerError(
+                'استغرق تحميل الفيديو وقتاً أطول من المعتاد',
+                'قد يكون الاتصال بالشبكة المحلية بطيئاً أو انقطع طلب البث (HTTP Range). اضغط «إعادة المحاولة» أو افتح الفيديو في VLC / MX Player.'
+              );
+            }
+          }, 15000);
+        }
+
         function showPlayerError(titleText, msgText) {
+          clearPlaybackWatchdogs();
+          isReconnecting = false;
           loader.classList.add('hidden');
           errorOverlay.replaceChildren();
           const ico = document.createElement('div');
@@ -2454,11 +2562,10 @@
           retryBtn.type = 'button';
           retryBtn.className = 'btn btn-primary';
           retryBtn.textContent = 'إعادة المحاولة';
-          retryBtn.addEventListener('click', () => {
-            errorOverlay.classList.add('hidden');
-            loader.classList.remove('hidden');
-            video.load();
-            video.play().catch(() => {});
+          retryBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            autoRetryCount = 0;
+            reloadVideoStreamCleanly(null, true);
           });
           acts.appendChild(retryBtn);
 
@@ -2469,23 +2576,33 @@
             switchBtn.type = 'button';
             switchBtn.className = 'btn btn-secondary';
             switchBtn.textContent = `تجربة نسخة متوافقة (${movieVideos[compatIdx].qualityLabel})`;
-            switchBtn.addEventListener('click', () => {
+            switchBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
               activeVideoIdx = compatIdx;
               mountMediaSource(true, video.currentTime || 0);
             });
             acts.appendChild(switchBtn);
           }
 
+          const onErrExtClick = () => {
+            flushCurrentProgress(true, false, false);
+            try { video.pause(); } catch (_e) {}
+          };
+
           const vlcErr = document.createElement('a');
           vlcErr.href = buildVlcUrl(activeVideo.streamUrl);
           vlcErr.className = 'btn btn-vlc';
+          vlcErr.rel = 'noopener';
           vlcErr.textContent = 'فتح في VLC';
+          vlcErr.addEventListener('click', onErrExtClick);
           acts.appendChild(vlcErr);
 
           const mxErr = document.createElement('a');
           mxErr.href = buildMxPlayerUrl(activeVideo.streamUrl, item.title);
           mxErr.className = 'btn btn-mx';
+          mxErr.rel = 'noopener';
           mxErr.textContent = 'فتح في MX Player';
+          mxErr.addEventListener('click', onErrExtClick);
           acts.appendChild(mxErr);
 
           errorOverlay.append(ico, t, m, acts);
@@ -2796,10 +2913,80 @@
           volSlider.value = String(isMuted ? 0 : video.volume);
         }
 
+        function isAnyFullscreenActive() {
+          return (
+            document.fullscreenElement === shell ||
+            document.webkitFullscreenElement === shell ||
+            document.msFullscreenElement === shell ||
+            Boolean(video.webkitDisplayingFullscreen) ||
+            shell.classList.contains('is-pseudo-fullscreen')
+          );
+        }
+
+        function tryLockLandscape() {
+          try {
+            if (window.innerWidth <= 960 && screen.orientation && typeof screen.orientation.lock === 'function') {
+              screen.orientation.lock('landscape').catch(() => {});
+            }
+          } catch (_e) { /* unsupported */ }
+        }
+
+        function tryUnlockOrientation() {
+          try {
+            if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+              screen.orientation.unlock();
+            }
+          } catch (_e) { /* unsupported */ }
+        }
+
+        function enterPseudoFullscreen() {
+          shell.classList.add('is-pseudo-fullscreen');
+          document.documentElement.classList.add('has-pseudo-fullscreen');
+          tryLockLandscape();
+          syncFsIcon();
+          bumpIdleControls();
+        }
+
+        function exitPseudoFullscreen() {
+          if (!shell.classList.contains('is-pseudo-fullscreen')) return;
+          shell.classList.remove('is-pseudo-fullscreen');
+          document.documentElement.classList.remove('has-pseudo-fullscreen');
+          tryUnlockOrientation();
+          syncFsIcon();
+        }
+
+        function tryVideoWebkitFullscreen() {
+          if (typeof video.webkitEnterFullscreen === 'function') {
+            try {
+              video.webkitEnterFullscreen();
+              return true;
+            } catch (_e) {
+              return false;
+            }
+          }
+          if (typeof video.webkitEnterFullScreen === 'function') {
+            try {
+              video.webkitEnterFullScreen();
+              return true;
+            } catch (_e) {
+              return false;
+            }
+          }
+          return false;
+        }
+
         function syncFsIcon() {
-          const isFs = document.fullscreenElement === shell || document.webkitFullscreenElement === shell;
+          const isFs = isAnyFullscreenActive();
           fsBtn.replaceChildren(createPlayerSvg(isFs ? 'fullscreen-exit' : 'fullscreen'));
-          if (!isFs) shell.classList.remove('controls-idle');
+          fsBtn.title = isFs ? 'الخروج من ملء الشاشة (F)' : 'ملء الشاشة (F)';
+          fsBtn.setAttribute('aria-label', isFs ? 'الخروج من ملء الشاشة' : 'ملء الشاشة');
+          if (!isFs) {
+            shell.classList.remove('controls-idle');
+            document.documentElement.classList.remove('has-pseudo-fullscreen');
+            tryUnlockOrientation();
+          } else {
+            bumpIdleControls();
+          }
         }
 
         function togglePlay() {
@@ -2811,28 +2998,86 @@
         }
 
         function toggleFullscreen() {
-          const isFs = document.fullscreenElement === shell || document.webkitFullscreenElement === shell;
-          if (isFs) {
-            if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
-            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-          } else if (shell.requestFullscreen) {
-            shell.requestFullscreen().catch(() => {
-              if (typeof video.webkitEnterFullscreen === 'function') video.webkitEnterFullscreen();
-            });
-          } else if (shell.webkitRequestFullscreen) {
-            shell.webkitRequestFullscreen();
-          } else if (typeof video.webkitEnterFullscreen === 'function') {
-            video.webkitEnterFullscreen();
+          closeAllPopovers();
+          if (isAnyFullscreenActive()) {
+            if (shell.classList.contains('is-pseudo-fullscreen')) {
+              exitPseudoFullscreen();
+              return;
+            }
+            if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+              document.exitFullscreen().catch(() => exitPseudoFullscreen());
+            } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === 'function') {
+              try { document.webkitExitFullscreen(); } catch (_e) { exitPseudoFullscreen(); }
+            } else if (document.msFullscreenElement && typeof document.msExitFullscreen === 'function') {
+              try { document.msExitFullscreen(); } catch (_e) { exitPseudoFullscreen(); }
+            } else if (video.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === 'function') {
+              try { video.webkitExitFullscreen(); } catch (_e) {}
+            } else {
+              exitPseudoFullscreen();
+            }
+            tryUnlockOrientation();
+            return;
+          }
+
+          // Prefer shell Fullscreen API so custom Arabic controls & subtitles stay visible
+          if (typeof shell.requestFullscreen === 'function') {
+            try {
+              const reqPromise = shell.requestFullscreen();
+              if (reqPromise && typeof reqPromise.then === 'function') {
+                reqPromise
+                  .then(() => { tryLockLandscape(); syncFsIcon(); })
+                  .catch(() => {
+                    if (!tryVideoWebkitFullscreen()) enterPseudoFullscreen();
+                  });
+              } else {
+                tryLockLandscape();
+                syncFsIcon();
+              }
+              return;
+            } catch (_e) {
+              if (!tryVideoWebkitFullscreen()) enterPseudoFullscreen();
+              return;
+            }
+          }
+
+          if (typeof shell.webkitRequestFullscreen === 'function') {
+            try {
+              shell.webkitRequestFullscreen();
+              tryLockLandscape();
+              setTimeout(() => {
+                if (!closedFlag && !isAnyFullscreenActive()) {
+                  if (!tryVideoWebkitFullscreen()) enterPseudoFullscreen();
+                } else {
+                  syncFsIcon();
+                }
+              }, 180);
+              return;
+            } catch (_e) {
+              // fall through to native video fullscreen / pseudo-fullscreen
+            }
+          }
+
+          if (typeof shell.msRequestFullscreen === 'function') {
+            try {
+              shell.msRequestFullscreen();
+              syncFsIcon();
+              return;
+            } catch (_e) { /* fall through */ }
+          }
+
+          // iOS Safari & mobile WebViews: native video webkitEnterFullscreen, then pseudo-fullscreen
+          if (!tryVideoWebkitFullscreen()) {
+            enterPseudoFullscreen();
           }
         }
 
         function bumpIdleControls() {
           shell.classList.remove('controls-idle');
           clearTimeout(idleTimer);
-          if (document.fullscreenElement === shell && !video.paused) {
+          if (isAnyFullscreenActive() && !video.paused) {
             idleTimer = setTimeout(() => {
               shell.classList.add('controls-idle');
-            }, 3000);
+            }, 3200);
           }
         }
 
@@ -2841,10 +3086,20 @@
         syncFsIcon();
 
         // Bind Player Events
+        controls.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          bumpIdleControls();
+        });
         playBtn.addEventListener('click', togglePlay);
-        video.addEventListener('click', () => {
+        video.addEventListener('click', (ev) => {
+          ev.stopPropagation();
           closeAllPopovers();
+          if (isAnyFullscreenActive() && shell.classList.contains('controls-idle')) {
+            bumpIdleControls();
+            return;
+          }
           togglePlay();
+          bumpIdleControls();
         });
         video.addEventListener('dblclick', toggleFullscreen);
         shell.addEventListener('click', () => closeAllPopovers());
@@ -2897,15 +3152,26 @@
           flushCurrentProgress(true, false, false);
         });
 
-        fsBtn.addEventListener('click', toggleFullscreen);
+        fsBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          toggleFullscreen();
+        });
 
         video.addEventListener('loadedmetadata', () => {
+          clearTimeout(loadWatchdogTimer);
+          isReconnecting = false;
           const dur = Number(video.duration || 0);
           if (Number.isFinite(dur) && dur > 0) {
             durationTimeEl.textContent = formatPlayerTime(dur);
           }
-          // Preserve timestamp on quality switch OR resume from saved watch position
-          if (preserveTimeSec !== null && Number.isFinite(preserveTimeSec) && preserveTimeSec > 0) {
+          // Restore timestamp after clean reconnect retry
+          if (pendingRetrySeekSec !== null && Number.isFinite(pendingRetrySeekSec) && pendingRetrySeekSec > 0) {
+            const target = Number.isFinite(dur) && dur > 0 ? Math.min(pendingRetrySeekSec, Math.max(0, dur - 1)) : pendingRetrySeekSec;
+            pendingRetrySeekSec = null;
+            video.currentTime = target;
+            resumeApplied = true;
+          } else if (preserveTimeSec !== null && Number.isFinite(preserveTimeSec) && preserveTimeSec > 0) {
+            // Preserve timestamp on quality switch OR resume from saved watch position
             video.currentTime = Number.isFinite(dur) && dur > 0 ? Math.min(preserveTimeSec, Math.max(0, dur - 1)) : preserveTimeSec;
             resumeApplied = true;
           } else if (initialResume && !resumeApplied && Number(initialResume.positionSeconds) >= 5) {
@@ -2922,20 +3188,53 @@
           }
         });
 
-        video.addEventListener('canplay', () => {
+        const clearLoadingState = () => {
+          clearPlaybackWatchdogs();
+          isReconnecting = false;
           loader.classList.add('hidden');
+          loaderText.textContent = 'جارٍ تحميل الفيديو...';
           errorOverlay.classList.add('hidden');
-        });
+        };
+
+        video.addEventListener('loadeddata', clearLoadingState);
+        video.addEventListener('canplay', clearLoadingState);
         video.addEventListener('playing', () => {
-          loader.classList.add('hidden');
-          errorOverlay.classList.add('hidden');
+          clearLoadingState();
+          autoRetryCount = 0;
           syncPlayButton();
           bumpIdleControls();
         });
-        video.addEventListener('waiting', () => {
-          if (errorOverlay.classList.contains('hidden')) loader.classList.remove('hidden');
+
+        const handleBufferingOrStall = (isStallEvent) => {
+          if (closedFlag || !errorOverlay.classList.contains('hidden') || video.ended) return;
+          if (!video.paused) {
+            loaderText.textContent = isStallEvent ? 'انقطع التدفق مؤقتاً، جارٍ الاستئناف...' : 'جارٍ التخزين المؤقت...';
+            loader.classList.remove('hidden');
+            clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => {
+              if (closedFlag || video.paused || video.ended || !errorOverlay.classList.contains('hidden')) return;
+              if (autoRetryCount < 1) {
+                autoRetryCount += 1;
+                reloadVideoStreamCleanly(video.currentTime || 0, true);
+              } else {
+                showPlayerError(
+                  'توقف تدفق الفيديو بسبب الشبكة',
+                  'لم تصل بيانات جديدة من السيرفر المحلي (HTTP Range). اضغط «إعادة المحاولة» للاستئناف من نفس الثانية أو افتح الفيديو عبر VLC / MX Player.'
+                );
+              }
+            }, 12000);
+          }
+        };
+
+        video.addEventListener('waiting', () => handleBufferingOrStall(false));
+        video.addEventListener('stalled', () => handleBufferingOrStall(true));
+        video.addEventListener('abort', () => {
+          if (!closedFlag && !isReconnecting) {
+            loader.classList.add('hidden');
+          }
         });
         video.addEventListener('pause', () => {
+          clearTimeout(stallTimer);
           syncPlayButton();
           shell.classList.remove('controls-idle');
           flushCurrentProgress(true, false, false);
@@ -2944,6 +3243,10 @@
           flushCurrentProgress(true, false, false);
         });
         video.addEventListener('timeupdate', () => {
+          clearTimeout(stallTimer);
+          if (!loader.classList.contains('hidden') && !video.paused) {
+            loader.classList.add('hidden');
+          }
           const cur = Number(video.currentTime || 0);
           const dur = Number(video.duration || 0);
           if (!isScrubbing) {
@@ -2955,13 +3258,25 @@
           flushCurrentProgress(false, false, false);
         });
         video.addEventListener('ended', () => {
+          clearPlaybackWatchdogs();
           syncPlayButton();
           flushCurrentProgress(true, false, true);
         });
         video.addEventListener('error', () => {
+          if (closedFlag) return;
+          const mediaErr = video.error;
+          // Auto-retry once on transient network/Range drops before showing error overlay
+          if (mediaErr && mediaErr.code === 2 && autoRetryCount < 1) {
+            autoRetryCount += 1;
+            reloadVideoStreamCleanly(video.currentTime || 0, !video.paused);
+            return;
+          }
           const errInfo = describeVideoError(video, activeVideo);
           showPlayerError(errInfo.title, errInfo.message);
         });
+
+        video.addEventListener('webkitbeginfullscreen', syncFsIcon);
+        video.addEventListener('webkitendfullscreen', syncFsIcon);
 
         applySubtitleTrack();
 
@@ -2969,6 +3284,12 @@
         const onPlayerKeyDown = (ev) => {
           if (el.playerModal.classList.contains('hidden')) return;
           if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
+            return;
+          }
+          if (ev.key === 'Escape' && shell.classList.contains('is-pseudo-fullscreen')) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            exitPseudoFullscreen();
             return;
           }
           if (ev.code === 'Space' || ev.key === 'k' || ev.key === 'K') {
@@ -2992,26 +3313,39 @@
         const onPageHide = () => flushCurrentProgress(true, true, false);
         document.addEventListener('keydown', onPlayerKeyDown);
         document.addEventListener('fullscreenchange', syncFsIcon);
+        document.addEventListener('webkitfullscreenchange', syncFsIcon);
+        document.addEventListener('msfullscreenchange', syncFsIcon);
         window.addEventListener('pagehide', onPageHide);
 
         state.activePlayerCleanup = (shouldFlush) => {
           closedFlag = true;
           clearTimeout(idleTimer);
+          clearPlaybackWatchdogs();
+          exitPseudoFullscreen();
           if (shouldFlush) flushCurrentProgress(true, false, false);
           document.removeEventListener('keydown', onPlayerKeyDown);
           document.removeEventListener('fullscreenchange', syncFsIcon);
+          document.removeEventListener('webkitfullscreenchange', syncFsIcon);
+          document.removeEventListener('msfullscreenchange', syncFsIcon);
           window.removeEventListener('pagehide', onPageHide);
-          try { video.pause(); } catch (_e) {}
+          try {
+            video.pause();
+            video.removeAttribute('src');
+            video.load();
+          } catch (_e) {}
           renderCardsGrid();
         };
 
+        startLoadWatchdog();
         if (autoplay) {
           video.play().catch(() => {
             // Autoplay blocked by browser policy — hide spinner so user can click Play cleanly
+            clearTimeout(loadWatchdogTimer);
             loader.classList.add('hidden');
             syncPlayButton();
           });
         } else {
+          clearTimeout(loadWatchdogTimer);
           loader.classList.add('hidden');
         }
       }
@@ -4123,7 +4457,7 @@
           })
         });
         closeModal('utilityModal');
-        showToast('تم إرسال طلبك بنجاح إلى إدارة مجلة الكامل');
+        showToast('تم إرسال طلبك بنجاح إلى إدارة استراحة الكامل');
       } catch (err) {
         showToast(err.message || 'تعذر إرسال الطلب');
       } finally {
@@ -4208,7 +4542,7 @@
   }
 
   function openMessageModal() {
-    el.utilityModalTitle.textContent = 'مراسلة إدارة مجلة الكامل';
+    el.utilityModalTitle.textContent = 'مراسلة إدارة استراحة الكامل';
     el.utilityModalBody.replaceChildren();
 
     const form = document.createElement('form');
@@ -4282,7 +4616,7 @@
     box.className = 'article-body';
     box.textContent =
       state.config.termsText ||
-      'مجلة الكامل منصة محلية مخصصة للشبكة الداخلية فقط. يرجى احترام حقوق الاستخدام والالتزام بضوابط الشبكة.';
+      'استراحة الكامل منصة محلية مخصصة للشبكة الداخلية فقط. يرجى احترام حقوق الاستخدام والالتزام بضوابط الشبكة.';
     el.utilityModalBody.appendChild(box);
     openModal('utilityModal');
   }
@@ -5257,6 +5591,12 @@
     // Keyboard shortcuts: "/" focuses search, Escape closes modals/drawer
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        const pseudoFs = document.querySelector('.alkamel-player.is-pseudo-fullscreen');
+        if (pseudoFs) {
+          pseudoFs.classList.remove('is-pseudo-fullscreen');
+          document.documentElement.classList.remove('has-pseudo-fullscreen');
+          return;
+        }
         closeAllModals();
         setDrawerOpen(false);
         return;
@@ -5321,7 +5661,7 @@
             clearInterval(probeTimer);
             probeTimer = null;
           }
-          showBanner('تمت استعادة الاتصال بسيرفر مجلة الكامل بنجاح ✓', true);
+          showBanner('تمت استعادة الاتصال بسيرفر استراحة الكامل بنجاح ✓', true);
           loadCurrentRoute(false).catch(() => {});
           setTimeout(() => {
             if (banner && !isDisconnected) banner.style.display = 'none';
@@ -5383,7 +5723,7 @@
       const cfg = cfgResult.value;
       state.config = { ...state.config, ...cfg };
 
-      const siteName = cfg.siteName || 'مجلة الكامل';
+      const siteName = cfg.siteName || 'استراحة الكامل';
       const subtitle = cfg.siteSubtitle || 'المكتبة المحلية';
       const serverUrl = cfg.configuredUrl || cfg.primaryLanUrl || 'http://10.10.10.10:8080';
 

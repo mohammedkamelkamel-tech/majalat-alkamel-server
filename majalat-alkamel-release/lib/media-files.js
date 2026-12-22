@@ -348,6 +348,7 @@ function evaluateIfRange(ifRangeHeader, etag, lastModifiedStr) {
 function parseSingleByteRange(rangeHeader, totalSize) {
   const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader || '').trim());
   if (!m) return { ok: false };
+  if (!m[1] && !m[2]) return { ok: false };
   if (totalSize <= 0) return { ok: false };
 
   let start = m[1] ? Number.parseInt(m[1], 10) : 0;

@@ -20,6 +20,7 @@ const {
 const {
   ROLE_PERMISSIONS,
   ALL_PERMISSION_KEYS,
+  isRootAdminRole,
   getRolePermissions,
   hasPermission,
   canAccessAdminPanel,
@@ -2122,7 +2123,7 @@ function getOptionalAuthUser(req) {
 
 function isSectionAllowedForUser(user, sectionRowOrId) {
   if (!user) return true;
-  if (user.role === 'admin') return true;
+  if (isRootAdminRole(user.role)) return true;
   const allowed = Array.isArray(user.allowedSectionIds) ? user.allowedSectionIds : [];
   if (allowed.length === 0) return true;
 
@@ -2339,7 +2340,7 @@ app.get('/api/public/config', (_req, res) => {
   const primaryLanUrl = getPrimaryServerUrl();
   const news = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 5').all();
   res.json({
-    siteName: getSetting(db, 'site_name', 'مجلة الكامل'),
+    siteName: getSetting(db, 'site_name', 'استراحة الكامل'),
     siteSubtitle: getSetting(db, 'site_subtitle', 'المكتبة'),
     language: APP_CONFIG.app.language,
     direction: APP_CONFIG.app.direction,
@@ -3387,63 +3388,121 @@ app.head('/api/image/:id', handleItemImage);
 // ============================================================================
 // 9. HTTP Range Streaming, Resumable Downloads & File Previews (Zero RAM Copy)
 // ============================================================================
+function resolveExistingDiskFile(rawPath) {
+  if (!rawPath) return '';
+  const str = String(rawPath);
+  if (fs.existsSync(str)) return str;
+  const nfc = str.normalize('NFC');
+  if (nfc !== str && fs.existsSync(nfc)) return nfc;
+  const nfd = str.normalize('NFD');
+  if (nfd !== str && fs.existsSync(nfd)) return nfd;
+  return '';
+}
+
+function buildSafeContentDisposition(dispositionType, filePath) {
+  const fileName = path.basename(String(filePath || 'media'));
+  const ext = path.extname(fileName) || '';
+  const asciiFallback = fileName
+    .replace(/[^\x20-\x7E]/g, '_')
+    .replace(/["\\\r\n;]/g, '_')
+    .trim() || `file${ext}`;
+  const encodedUtf8 = encodeURIComponent(fileName).replace(/[!'()*]/g, (ch) =>
+    `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `${dispositionType}; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`;
+}
+
 function resolveStreamItem(itemId, videoIndex = null) {
   const item = db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId);
   if (!item || item.item_type === 'folder') return null;
   const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
   if (!sec || isSectionEffectivelyHidden(sec)) return null;
 
-  let filePath = item.full_path;
+  const candidatePaths = [];
   if (item.item_type === 'movie') {
     const assets = parseMovieAssetsJson(item.media_assets_json);
     if (videoIndex !== null) {
       if (!Number.isInteger(videoIndex) || videoIndex < 0 || videoIndex >= assets.videos.length) {
         return null;
       }
-      filePath = assets.videos[videoIndex].path;
-    } else if (item.selected_video_path) {
-      filePath = item.selected_video_path;
-    } else if (assets.videos.length > 0) {
-      filePath = assets.videos[0].path;
+      candidatePaths.push(assets.videos[videoIndex].path);
+    } else {
+      if (item.selected_video_path) candidatePaths.push(item.selected_video_path);
+      for (const v of assets.videos) {
+        if (v && v.path && !candidatePaths.includes(v.path)) candidatePaths.push(v.path);
+      }
+      if (item.full_path && !candidatePaths.includes(item.full_path)) candidatePaths.push(item.full_path);
     }
-  } else if (videoIndex !== null && videoIndex !== 0) {
-    return null;
+  } else {
+    if (videoIndex !== null && videoIndex !== 0) return null;
+    if (item.full_path) candidatePaths.push(item.full_path);
   }
 
-  if (!filePath || !isDiskPathAuthorized(filePath) || !fs.existsSync(filePath)) return null;
-  const stat = fs.statSync(filePath);
+  let filePath = '';
+  for (const cand of candidatePaths) {
+    const existing = resolveExistingDiskFile(cand);
+    if (existing && isDiskPathAuthorized(existing)) {
+      filePath = existing;
+      break;
+    }
+  }
+  if (!filePath) return null;
+
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (_e) {
+    return null;
+  }
   if (!stat.isFile()) return null;
   return { item, sec, stat, filePath, mimeType: getMimeType(filePath) };
 }
 
+const MAX_SAFE_SPEED_KBPS = 1048576; // 1 GB/s upper safety bound
+
+function clampSpeedKbps(rawValue) {
+  const parsed = Number.parseInt(rawValue || '0', 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.min(MAX_SAFE_SPEED_KBPS, parsed);
+}
+
 function getEffectiveRateKbps(sec, mode) {
-  if (getSetting(db, 'enable_speed_limit', '0') !== '1') return 0;
-  const secRate = mode === 'download' ? Number(sec.download_speed_kbps || 0) : Number(sec.view_speed_kbps || 0);
+  // Per-section speed limits configured in /admin/sections take effect immediately
+  const secRate = clampSpeedKbps(mode === 'download' ? sec?.download_speed_kbps : sec?.view_speed_kbps);
   if (secRate > 0) return secRate;
+  // Global fallback limits apply only when global speed limiting is enabled
+  if (getSetting(db, 'enable_speed_limit', '0') !== '1') return 0;
   const globalKey = mode === 'download' ? 'global_download_speed_kbps' : 'global_view_speed_kbps';
-  return Number.parseInt(getSetting(db, globalKey, '0'), 10) || 0;
+  return clampSpeedKbps(getSetting(db, globalKey, '0'));
 }
 
 function pipeWithOptionalThrottle(readStream, res, req, rateKbps) {
   serverRuntime.activeStreams += 1;
   let cleaned = false;
+  let limiter = null;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     serverRuntime.activeStreams = Math.max(0, serverRuntime.activeStreams - 1);
-    readStream.destroy();
+    try { readStream.destroy(); } catch (_e) {}
+    if (limiter) {
+      try { limiter.destroy(); } catch (_e) {}
+    }
   };
   req.on('close', cleanup);
+  req.on('aborted', cleanup);
   res.on('close', cleanup);
   res.on('finish', cleanup);
+  res.on('error', cleanup);
   readStream.on('error', () => {
     cleanup();
     if (!res.headersSent) res.status(500).end();
-    else res.end();
+    else if (!res.writableEnded) res.end();
   });
 
   if (rateKbps > 0) {
-    const limiter = new RateLimitStream(rateKbps);
+    limiter = new RateLimitStream(rateKbps);
+    limiter.on('error', cleanup);
     readStream.pipe(limiter).pipe(res);
   } else {
     readStream.pipe(res);
@@ -3468,6 +3527,9 @@ function handleItemStream(req, res, videoIndex = null) {
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
+  if (!res.getHeader('Content-Disposition')) {
+    res.setHeader('Content-Disposition', buildSafeContentDisposition('inline', filePath));
+  }
   res.setHeader('ETag', etag);
   res.setHeader('Last-Modified', lastModified);
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -3495,7 +3557,7 @@ function handleItemStream(req, res, videoIndex = null) {
 
   res.status(200);
   res.setHeader('Content-Length', totalSize);
-  if (req.method === 'HEAD') return res.end();
+  if (req.method === 'HEAD' || totalSize === 0) return res.end();
   return pipeWithOptionalThrottle(
     fs.createReadStream(filePath, { highWaterMark: 64 * 1024 }),
     res,
@@ -4643,7 +4705,7 @@ app.post('/api/admin/port/check', requireAdminAuth, requirePermission('settings'
 function resolveChatContext(req) {
   const authUser = getOptionalAuthUser(req);
   const cfg = chatEngine.getChatSettings();
-  if (!cfg.enabled && (!authUser || authUser.role !== 'admin')) {
+  if (!cfg.enabled && (!authUser || !isRootAdminRole(authUser.role))) {
     return { ok: false, status: 503, error: 'CHAT_DISABLED', message: 'الدردشة معطلة حالياً من قبل الإدارة.' };
   }
   if (!authUser && !cfg.allowGuests) {
@@ -4934,7 +4996,7 @@ app.get('/api/announcements/active', (req, res) => {
   const authUser = getOptionalAuthUser(req);
   const viewerKey = resolveNotificationViewerKey(req, authUser);
   const nowParam = req.query.nowMs ? Number.parseInt(req.query.nowMs, 10) : Date.now();
-  const effectiveNow = Number.isFinite(nowParam) && nowParam > 0 && authUser?.role === 'admin' ? nowParam : Date.now();
+  const effectiveNow = Number.isFinite(nowParam) && nowParam > 0 && isRootAdminRole(authUser?.role) ? nowParam : Date.now();
   const activeAnnouncements = notificationsService.listActiveAnnouncementsForViewer(viewerKey, effectiveNow);
   return res.json({ ok: true, announcements: activeAnnouncements, activeAnnouncements });
 });
@@ -5623,11 +5685,11 @@ app.post('/api/admin/sections', requireAdminAuth, requirePermission('sections'),
   const scanPaths = rawScanPaths.map((p) => normalizeDiskPath(p)).filter((p) => p && !isBlockedSystemPath(p));
   const autoScanEnabled = req.body?.autoScanEnabled !== false ? 1 : 0;
   const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : 'both';
-  const viewSpeedKbps = Math.max(0, Number.parseInt(req.body?.viewSpeedKbps || '0', 10) || 0);
-  const downloadSpeedKbps = Math.max(0, Number.parseInt(req.body?.downloadSpeedKbps || '0', 10) || 0);
+  const viewSpeedKbps = clampSpeedKbps(req.body?.viewSpeedKbps);
+  const downloadSpeedKbps = clampSpeedKbps(req.body?.downloadSpeedKbps);
   const allowDownloads = req.body?.allowDownloads !== false ? 1 : 0;
   const isHidden = req.body?.isHidden ? 1 : 0;
-  const canSetAcl = req.adminUser.role === 'admin' || hasPermission(req.adminUser, 'users');
+  const canSetAcl = isRootAdminRole(req.adminUser.role) || hasPermission(req.adminUser, 'users');
   const allowedPublishers = canSetAcl ? sanitizeAclList(req.body?.allowedPublishers) : [];
   const allowedEditors = canSetAcl ? sanitizeAclList(req.body?.allowedEditors) : [];
 
@@ -5722,12 +5784,12 @@ app.put('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections
     : parseScanPaths(sec.scan_paths_json);
   const autoScanEnabled = req.body?.autoScanEnabled !== undefined ? (req.body.autoScanEnabled ? 1 : 0) : sec.auto_scan_enabled;
   const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : sec.content_mode;
-  const viewSpeedKbps = req.body?.viewSpeedKbps !== undefined ? Math.max(0, Number.parseInt(req.body.viewSpeedKbps || '0', 10) || 0) : sec.view_speed_kbps;
-  const downloadSpeedKbps = req.body?.downloadSpeedKbps !== undefined ? Math.max(0, Number.parseInt(req.body.downloadSpeedKbps || '0', 10) || 0) : sec.download_speed_kbps;
+  const viewSpeedKbps = req.body?.viewSpeedKbps !== undefined ? clampSpeedKbps(req.body.viewSpeedKbps) : clampSpeedKbps(sec.view_speed_kbps);
+  const downloadSpeedKbps = req.body?.downloadSpeedKbps !== undefined ? clampSpeedKbps(req.body.downloadSpeedKbps) : clampSpeedKbps(sec.download_speed_kbps);
   const allowDownloads = req.body?.allowDownloads !== undefined ? (req.body.allowDownloads ? 1 : 0) : sec.allow_downloads;
   const isHidden = req.body?.isHidden !== undefined ? (req.body.isHidden ? 1 : 0) : sec.is_hidden;
 
-  const canSetAcl = req.adminUser.role === 'admin' || hasPermission(req.adminUser, 'users');
+  const canSetAcl = isRootAdminRole(req.adminUser.role) || hasPermission(req.adminUser, 'users');
   const allowedPublishers = (canSetAcl && Array.isArray(req.body?.allowedPublishers))
     ? sanitizeAclList(req.body.allowedPublishers)
     : parseSectionAcl(sec.allowed_publishers_json);
@@ -5948,7 +6010,7 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
     return res.status(400).json({ error: 'يرجى إدخال رابط صالح يبدأ بـ http:// أو https://' });
   }
 
-  const canPin = req.adminUser.role === 'admin' || hasPermission(req.adminUser, 'pin');
+  const canPin = isRootAdminRole(req.adminUser.role) || hasPermission(req.adminUser, 'pin');
   const isFeatured = canPin && req.body?.isFeatured ? 1 : 0;
   const featuredOrder = canPin ? Math.max(0, Number.parseInt(req.body?.featuredOrder || '0', 10) || 0) : 0;
   const isExclusive = canPin && req.body?.isExclusive ? 1 : 0;
@@ -6101,7 +6163,7 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
     }
   }
 
-  const canPin = req.adminUser.role === 'admin' || hasPermission(req.adminUser, 'pin');
+  const canPin = isRootAdminRole(req.adminUser.role) || hasPermission(req.adminUser, 'pin');
   const isFeatured = req.body?.isFeatured !== undefined
     ? (canPin ? (req.body.isFeatured ? 1 : 0) : item.is_featured)
     : item.is_featured;
@@ -6243,7 +6305,7 @@ app.delete('/api/admin/items/:id', requireAdminAuth, (req, res) => {
   if (!item) return res.status(404).json({ error: 'العنصر غير موجود.' });
   const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(item.section_id);
   const isOwnerContributor = hasPermission(req.adminUser, 'publish') && Number(item.created_by_user_id || 0) === Number(req.adminUser.id || -1);
-  const canDelete = req.adminUser.role === 'admin'
+  const canDelete = isRootAdminRole(req.adminUser.role)
     || ((hasPermission(req.adminUser, 'delete') || isOwnerContributor) && canUserEditInSection(req.adminUser, sec, item));
   if (!canDelete) {
     return res.status(403).json({ error: 'ليس لديك صلاحية حذف هذا العنصر.' });

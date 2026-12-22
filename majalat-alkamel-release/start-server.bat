@@ -20,7 +20,11 @@ echo ====================================================================
 echo.
 
 if exist "%~dp0Alkamel-Magazine.exe" (
-    "%~dp0Alkamel-Magazine.exe"
+    if /i "%~1"=="--background" (
+        "%~dp0Alkamel-Magazine.exe" --headless
+    ) else (
+        start "" "%~dp0Alkamel-Magazine.exe"
+    )
 ) else (
     where node >nul 2>&1
     if errorlevel 1 (

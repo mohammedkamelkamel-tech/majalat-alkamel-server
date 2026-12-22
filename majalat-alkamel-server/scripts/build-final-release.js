@@ -52,7 +52,8 @@ const DIRS_TO_COPY = [
   'database',
   'lib',
   'server',
-  'public'
+  'public',
+  'windows-gui'
 ];
 
 const DOC_FILES_TO_COPY = [

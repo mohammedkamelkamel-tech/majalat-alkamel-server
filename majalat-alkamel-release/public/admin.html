@@ -3,30 +3,68 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>مجلة الكامل — لوحة الإدارة المستقلة</title>
+  <title>استراحة الكامل — لوحة الإدارة المستقلة</title>
+  <script>
+    (function () {
+      window.isAdminUser = function isAdminUser(userObj) {
+        try {
+          var u = userObj || window.__alkamelAdminUser || null;
+          if (!u || typeof u !== 'object') return false;
+          var role = String(u.role || '').trim().toLowerCase();
+          return role === 'admin' || role === 'superadmin' || role === 'root' || u.isAdmin === true || u.isRoot === true;
+        } catch (_e) {
+          return false;
+        }
+      };
+      window.hasPerm = function hasPerm(perm) {
+        try {
+          var u = window.__alkamelAdminUser || null;
+          if (!u || typeof u !== 'object') return false;
+          if (window.isAdminUser(u)) return true;
+          if (!perm) return false;
+          var target = String(perm).trim().toLowerCase();
+          if (!target) return false;
+          var rawPerms = Array.isArray(u.permissions)
+            ? u.permissions
+            : (typeof u.permissions === 'string' ? u.permissions.split(',') : []);
+          var normalized = rawPerms.map(function (p) { return String(p || '').trim().toLowerCase(); }).filter(Boolean);
+          return normalized.indexOf('*') !== -1 || normalized.indexOf('all') !== -1 || normalized.indexOf(target) !== -1;
+        } catch (_e) {
+          return false;
+        }
+      };
+      window.hasAnyPerm = function hasAnyPerm(perms) {
+        if (!Array.isArray(perms) || perms.length === 0) return window.isAdminUser();
+        return perms.some(function (p) { return window.hasPerm(p); });
+      };
+      window.canAccess = window.hasPerm;
+    })();
+  </script>
   <style>
     :root {
-      --bg: #121725;
-      --bg-deep: #0e1320;
-      --sidebar: #1a2133;
-      --card: #1e263b;
-      --card-2: #242e47;
-      --input: #111624;
+      --bg: #111827;
+      --bg-deep: #0b101d;
+      --sidebar: #171f32;
+      --card: #1c253b;
+      --card-2: #232e48;
+      --panel: #192237;
+      --input: #0e1422;
       --border: rgba(148, 163, 184, 0.14);
-      --border-strong: rgba(148, 163, 184, 0.28);
+      --border-strong: rgba(148, 163, 184, 0.26);
       --text: #f1f5f9;
       --muted: #94a3b8;
       --dim: #64748b;
-      --primary: #6b72ff;
-      --primary-hover: #585ff5;
+      --primary: #6366f1;
+      --primary-hover: #5256e8;
       --green: #22c55e;
       --green-dark: #16a34a;
+      --lime: #7cb305;
       --red: #ef4444;
       --red-dark: #dc2626;
       --sky: #0ea5e9;
       --amber: #f59e0b;
       --purple: #8b5cf6;
-      --shadow: 0 18px 42px rgba(2, 6, 23, 0.55);
+      --shadow: 0 20px 48px rgba(2, 6, 23, 0.62);
       --radius: 16px;
       --sidebar-w: 272px;
     }
@@ -58,43 +96,53 @@
       justify-content: center;
       padding: 24px 16px;
       background:
-        radial-gradient(circle at 20% 20%, rgba(107, 114, 255, 0.16), transparent 45%),
-        radial-gradient(circle at 80% 80%, rgba(14, 165, 233, 0.12), transparent 45%),
+        radial-gradient(circle at 50% 0%, rgba(99, 102, 241, 0.14), transparent 52%),
+        radial-gradient(circle at 82% 88%, rgba(14, 165, 233, 0.08), transparent 45%),
         var(--bg);
     }
     .auth-card {
       width: 100%;
-      max-width: 410px;
-      background: #1d2437;
-      border: 1px solid var(--border);
-      border-radius: 22px;
-      padding: 32px 26px 26px;
+      max-width: 400px;
+      background: #1a2236;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 20px;
+      padding: 34px 28px 26px;
       box-shadow: var(--shadow);
     }
     .auth-avatar {
-      width: 72px;
-      height: 72px;
-      border-radius: 50%;
-      margin: 0 auto 14px;
-      background: linear-gradient(135deg, rgba(107, 114, 255, 0.25), rgba(14, 165, 233, 0.2));
-      border: 2px solid rgba(107, 114, 255, 0.5);
+      width: 68px;
+      height: 68px;
+      margin: 0 auto 12px;
       display: flex;
       align-items: center;
       justify-content: center;
-      color: #a5b4fc;
+      color: #64748b;
     }
     .auth-brand {
       text-align: center;
-      font-size: 24px;
+      font-size: 22px;
       font-weight: 800;
-      letter-spacing: -0.3px;
+      letter-spacing: -0.2px;
       margin-bottom: 4px;
+      color: #f8fafc;
     }
     .auth-sub {
       text-align: center;
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--muted);
       margin-bottom: 24px;
+    }
+    .auth-submit-wrap {
+      display: flex;
+      justify-content: center;
+      margin-top: 8px;
+    }
+    .auth-submit-btn {
+      min-width: 178px;
+      border-radius: 999px;
+      padding: 11px 28px;
+      font-size: 15px;
+      font-weight: 800;
     }
     .field { margin-bottom: 14px; }
     .field label {
@@ -211,35 +259,40 @@
       transition: transform 0.25s ease;
     }
     .sidebar-brand {
-      padding: 18px 20px 14px;
+      padding: 20px 18px 16px;
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: center;
+      position: relative;
       gap: 10px;
     }
     .brand-mark {
       display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .brand-logo {
-      width: 38px;
-      height: 38px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, #6b72ff, #0ea5e9);
-      display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      font-weight: 900;
-      font-size: 18px;
-      color: #fff;
-      box-shadow: 0 6px 16px rgba(107, 114, 255, 0.35);
+      text-align: center;
+      gap: 3px;
     }
-    .brand-title { font-size: 17px; font-weight: 800; line-height: 1.15; }
-    .brand-sub { font-size: 11px; color: var(--muted); }
+    .brand-wordmark {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--primary);
+      box-shadow: 0 0 12px rgba(99, 102, 241, 0.85);
+    }
+    .brand-title { font-size: 22px; font-weight: 900; letter-spacing: -0.3px; color: #fff; line-height: 1.15; }
+    .brand-sub { font-size: 11px; color: var(--muted); letter-spacing: 0.2px; }
     .sidebar-close {
       display: none;
+      position: absolute;
+      left: 14px;
       width: 34px;
       height: 34px;
       border-radius: 10px;
@@ -758,35 +811,48 @@
     }
     .thumb-sm img { width: 100%; height: 100%; object-fit: cover; }
 
-    /* Toggle Switch */
+    /* Toggle Switch (Lime Green ✓ / Slate ✕ matching reference design) */
     .switch-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 10px 12px;
-      background: rgba(17, 22, 36, 0.65);
+      padding: 10px 14px;
+      background: rgba(14, 20, 34, 0.72);
       border: 1px solid var(--border);
       border-radius: 12px;
       margin-bottom: 10px;
     }
-    .switch-label { font-size: 13.5px; font-weight: 700; }
+    .switch-label { font-size: 13.5px; font-weight: 700; color: #e2e8f0; }
     .switch-hint { font-size: 11.5px; color: var(--muted); }
     .switch {
       position: relative;
       display: inline-block;
-      width: 48px;
-      height: 26px;
+      width: 58px;
+      height: 28px;
       flex-shrink: 0;
     }
     .switch input { opacity: 0; width: 0; height: 0; }
     .slider {
       position: absolute;
       inset: 0;
-      background: #334155;
+      background: #27324a;
+      border: 1px solid rgba(148, 163, 184, 0.25);
       border-radius: 99px;
-      transition: 0.2s;
+      transition: 0.22s ease;
       cursor: pointer;
+    }
+    .slider::after {
+      content: "✕";
+      position: absolute;
+      left: 9px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 11px;
+      font-weight: 900;
+      color: #94a3b8;
+      transition: 0.2s ease;
+      pointer-events: none;
     }
     .slider::before {
       content: "";
@@ -795,19 +861,29 @@
       height: 20px;
       right: 3px;
       top: 3px;
-      background: #fff;
+      background: #f8fafc;
       border-radius: 50%;
-      transition: 0.2s;
+      transition: 0.22s ease;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
     }
-    .switch input:checked + .slider { background: #65a30d; }
-    .switch input:checked + .slider::before { transform: translateX(-22px); }
+    .switch input:checked + .slider {
+      background: #7cb305;
+      border-color: #84cc16;
+    }
+    .switch input:checked + .slider::after {
+      content: "✓";
+      left: auto;
+      right: 9px;
+      color: #fff;
+    }
+    .switch input:checked + .slider::before { transform: translateX(-30px); }
 
     /* ============ MODALS ============ */
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(2, 6, 23, 0.78);
-      backdrop-filter: blur(4px);
+      background: rgba(2, 6, 23, 0.8);
+      backdrop-filter: blur(5px);
       z-index: 100;
       display: none;
       align-items: center;
@@ -821,12 +897,97 @@
       max-width: 540px;
       max-height: 92vh;
       overflow-y: auto;
-      background: #1e263b;
+      background: #1a2236;
       border: 1px solid var(--border-strong);
       border-radius: 22px;
       padding: 22px;
       box-shadow: var(--shadow);
       position: relative;
+    }
+    .modal-card.sec-modal-card {
+      padding: 0;
+      overflow-x: hidden;
+      max-width: 510px;
+    }
+    .sec-modal-hero {
+      position: relative;
+      min-height: 116px;
+      padding: 18px 22px 16px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(135deg, #273255 0%, #161d31 100%);
+    }
+    .sec-modal-hero-bg {
+      position: absolute;
+      inset: 0;
+      background-size: cover;
+      background-position: center;
+      opacity: 0.42;
+      filter: saturate(1.15);
+      transition: opacity 0.25s ease;
+    }
+    .sec-modal-hero-scrim {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(17, 24, 39, 0.35) 0%, rgba(26, 34, 54, 0.96) 100%);
+    }
+    .sec-modal-hero-inner {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .sec-modal-body {
+      padding: 18px 22px 22px;
+    }
+    .input-icon-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .input-icon-wrap .input,
+    .input-icon-wrap .select {
+      padding-left: 42px;
+    }
+    .input-inline-ico {
+      position: absolute;
+      left: 13px;
+      color: var(--muted);
+      pointer-events: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .sec-advanced-details {
+      margin: 12px 0 14px;
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      background: rgba(14, 20, 34, 0.5);
+      overflow: hidden;
+    }
+    .sec-advanced-details summary {
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #cbd5e1;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sec-advanced-details summary::-webkit-details-marker { display: none; }
+    .sec-advanced-details summary::after { content: "▾"; color: var(--muted); font-size: 13px; }
+    .sec-advanced-details[open] summary::after { content: "▴"; }
+    .sec-advanced-body {
+      padding: 12px 14px 4px;
+      border-top: 1px solid var(--border);
     }
     .modal-head {
       display: flex;
@@ -839,43 +1000,47 @@
     }
     .modal-head-title { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 800; }
     .modal-badge {
-      width: 38px;
-      height: 38px;
+      width: 40px;
+      height: 40px;
       border-radius: 50%;
       background: var(--primary);
       color: #fff;
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      box-shadow: 0 6px 18px rgba(99, 102, 241, 0.45);
+      flex-shrink: 0;
     }
     .modal-close {
       width: 34px;
       height: 34px;
-      border-radius: 10px;
-      background: rgba(148, 163, 184, 0.14);
+      border-radius: 50%;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.16);
       color: #e2e8f0;
       display: inline-flex;
       align-items: center;
       justify-content: center;
     }
-    .modal-close:hover { background: var(--red); color: #fff; }
+    .modal-close:hover { background: var(--red); color: #fff; border-color: var(--red); }
 
     /* Multi-path box inside Section Modal */
     .paths-box {
       background: var(--input);
       border: 1px solid var(--border);
-      border-radius: 14px;
+      border-radius: 13px;
       padding: 10px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
     .path-chip-row {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       margin-bottom: 8px;
     }
-    .path-chip-row .input { padding: 8px 11px; font-size: 13px; }
-    .path-toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    .path-chip-row:last-child { margin-bottom: 0; }
+    .path-chip-row .input { padding: 8px 11px; font-size: 13px; background: #141c2e; }
+    .path-toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; justify-content: space-between; align-items: center; }
 
     /* Disk Browser */
     .fs-entry {
@@ -1040,13 +1205,176 @@
     }
 
     @media (max-width: 960px) {
-      .sidebar { transform: translateX(100%); }
-      .sidebar.open { transform: translateX(0); }
+      .sidebar {
+        width: min(84vw, 290px);
+        max-width: 100vw;
+        transform: translateX(100%);
+        box-shadow: none;
+      }
+      .sidebar.open {
+        transform: translateX(0);
+        box-shadow: -14px 0 36px rgba(2, 6, 23, 0.72);
+      }
       .sidebar-close { display: inline-flex; }
-      .main-area { margin-right: 0; }
-      .menu-toggle { display: inline-flex; }
+      .main-area { margin-right: 0; width: 100%; max-width: 100vw; }
+      .menu-toggle { display: inline-flex; flex-shrink: 0; }
       .grid-2, .grid-3 { grid-template-columns: 1fr; }
       .sections-grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 768px) {
+      .topbar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 10px 12px;
+      }
+      .topbar-right {
+        width: 100%;
+        gap: 8px;
+      }
+      .menu-toggle {
+        width: 42px;
+        height: 42px;
+      }
+      .top-search {
+        flex: 1;
+        width: auto;
+        max-width: none;
+        min-width: 0;
+        padding: 4px 6px 4px 10px;
+      }
+      .top-search input {
+        min-width: 0;
+        font-size: 13.5px;
+      }
+      .topbar-actions {
+        width: 100%;
+        justify-content: flex-start;
+        gap: 8px;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+      }
+      .topbar-actions::-webkit-scrollbar { display: none; }
+      .topbar-actions > * { flex-shrink: 0; }
+      .topbar-actions .btn {
+        min-height: 38px;
+        padding: 7px 13px;
+      }
+      .topbar-actions .icon-btn {
+        width: 40px;
+        height: 40px;
+      }
+      .content-wrap {
+        padding: 14px 12px 52px;
+      }
+      .page-head {
+        margin-bottom: 14px;
+        gap: 8px;
+      }
+      .page-title { font-size: 20px; }
+      .page-desc { font-size: 12.5px; }
+      .panel, .sections-shell, .sections-port-panel {
+        padding: 14px 12px;
+        border-radius: 16px;
+      }
+      .sections-port-row {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .sections-port-row > div:last-child {
+        width: 100%;
+      }
+      .sections-port-row .select,
+      .sections-port-row .input {
+        flex: 1 1 120px;
+        min-width: 0 !important;
+        width: auto !important;
+      }
+      .port-urls-grid {
+        grid-template-columns: 1fr;
+      }
+      .port-url-item {
+        min-width: 0;
+      }
+      .sec-card {
+        height: auto;
+        min-height: 174px;
+        padding: 14px 14px 14px 56px;
+      }
+      .sec-title { font-size: 17.5px; }
+      .sections-footer-actions .btn {
+        flex: 1 1 100%;
+        justify-content: center;
+      }
+      .kpi-grid, .p13-kpi-grid {
+        grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+        gap: 10px;
+      }
+      .modal-backdrop {
+        padding: 10px;
+        align-items: flex-start;
+      }
+      .modal-card, .modal-card.sec-modal-card {
+        width: 100%;
+        max-width: 100%;
+        max-height: calc(100dvh - 20px);
+        border-radius: 18px;
+        padding: 16px 14px;
+        margin: auto 0;
+      }
+      .modal-card.sec-modal-card {
+        padding: 0;
+      }
+      .sec-modal-hero {
+        min-height: 98px;
+        padding: 14px 16px 12px;
+      }
+      .sec-modal-body {
+        padding: 14px 14px 18px;
+      }
+      .path-chip-row {
+        min-width: 0;
+      }
+      .path-chip-row .input {
+        min-width: 0;
+        flex: 1;
+      }
+      .switch-row {
+        padding: 10px 11px;
+        gap: 10px;
+      }
+      .filter-bar .input, .filter-bar .select {
+        min-width: 100%;
+      }
+      .toast-wrap {
+        left: 12px;
+        right: 12px;
+        bottom: 14px;
+      }
+      .toast { max-width: 100%; }
+    }
+
+    @media (max-width: 480px) {
+      .auth-card {
+        padding: 26px 18px 22px;
+        border-radius: 18px;
+      }
+      .sec-actions-float {
+        left: 8px;
+        top: 9px;
+        bottom: 9px;
+      }
+      .fab-circle {
+        width: 30px;
+        height: 30px;
+      }
+      .crumb-pill {
+        padding: 5px 10px;
+        font-size: 12.5px;
+      }
     }
 
     /* Phase 13: Executive Dashboard, Charts & Reports */
@@ -1130,12 +1458,12 @@
 <div id="authScreen" class="auth-screen">
   <div class="auth-card">
     <div class="auth-avatar">
-      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
         <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
       </svg>
     </div>
     <div class="auth-brand" id="authHeading">دخول لوحة التحكم</div>
-    <div class="auth-sub" id="authSub">مجلة الكامل — لوحة الإدارة المستقلة</div>
+    <div class="auth-sub" id="authSub">استراحة الكامل — لوحة الإدارة المستقلة</div>
 
     <div id="authError" class="alert-err"></div>
 
@@ -1160,12 +1488,14 @@
         <input id="authRemember" type="checkbox" checked />
         <span>حفظ جلسة الدخول على هذا الجهاز</span>
       </label>
-      <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-block">دخول</button>
+      <div class="auth-submit-wrap">
+        <button id="authSubmitBtn" type="submit" class="btn btn-primary auth-submit-btn">دخول</button>
+      </div>
     </form>
 
     <a href="/" class="auth-back">← العودة إلى واجهة مكتبة المشتركين</a>
   </div>
-  <div class="auth-footer">مجلة الكامل — منصة المكتبة المحلية وإدارة المحتوى • الإصدار <span id="authVersion">2.0.0</span></div>
+  <div class="auth-footer">جميع الحقوق محفوظة لـ استراحة الكامل • الإصدار <span id="authVersion">2.0.0</span></div>
 </div>
 
 <!-- ==================== ADMIN WORKSPACE ==================== -->
@@ -1175,11 +1505,11 @@
   <aside id="sidebar" class="sidebar">
     <div class="sidebar-brand">
       <div class="brand-mark">
-        <div class="brand-logo">ك</div>
-        <div>
-          <div class="brand-title">مجلة الكامل</div>
-          <div class="brand-sub">لوحة الإدارة المستقلة</div>
+        <div class="brand-wordmark">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div class="brand-title">استراحة الكامل</div>
         </div>
+        <div class="brand-sub">لوحة الإدارة المستقلة</div>
       </div>
       <button class="sidebar-close" onclick="toggleSidebar(false)" aria-label="إغلاق القائمة">✕</button>
     </div>
@@ -1198,7 +1528,7 @@
           <button class="btn btn-sm btn-ghost" onclick="logout()">خروج</button>
         </div>
       </div>
-      <div class="sidebar-copy">مجلة الكامل • جميع الحقوق محفوظة • الإصدار <span id="sidebarVersion">2.1.0</span></div>
+      <div class="sidebar-copy">استراحة الكامل • جميع الحقوق محفوظة • الإصدار <span id="sidebarVersion">2.1.0</span></div>
     </div>
   </aside>
 
@@ -1237,167 +1567,201 @@
 
 <!-- ==================== SECTION EDITOR MODAL ==================== -->
 <div id="sectionModal" class="modal-backdrop">
-  <div class="modal-card">
-    <div class="modal-head">
-      <div class="modal-head-title">
-        <span class="modal-badge">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-        </span>
-        <span id="secModalTitle">إضافة قسم جديد</span>
+  <div class="modal-card sec-modal-card">
+    <div class="sec-modal-hero">
+      <div id="secModalHeroBg" class="sec-modal-hero-bg"></div>
+      <div class="sec-modal-hero-scrim"></div>
+      <div class="sec-modal-hero-inner">
+        <div class="modal-head-title">
+          <span class="modal-badge">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          </span>
+          <span id="secModalTitle">إضافة قسم جديد</span>
+        </div>
+        <button type="button" class="modal-close" onclick="closeModal('sectionModal')" aria-label="إغلاق">✕</button>
       </div>
-      <button class="modal-close" onclick="closeModal('sectionModal')">✕</button>
     </div>
 
-    <form id="sectionForm" onsubmit="saveSectionForm(event)">
-      <input type="hidden" id="secId" />
-      <input type="hidden" id="secIcon" value="folder" />
+    <div class="sec-modal-body">
+      <form id="sectionForm" onsubmit="saveSectionForm(event)">
+        <input type="hidden" id="secId" />
+        <input type="hidden" id="secIcon" value="folder" />
 
-      <div class="grid-2">
         <div class="field">
           <label for="secName">اسم القسم</label>
-          <input id="secName" class="input" type="text" placeholder="مثال: مسلسلات عربية أو أفلام 2026" required />
-        </div>
-        <div class="field">
-          <label for="secParentSelect">موقع القسم (رئيسي أو فرعي)</label>
-          <select id="secParentSelect" class="select">
-            <option value="">— قسم رئيسي (في المستوى الأعلى) —</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="secSubtitle">وصف مختصر للقسم (اختياري)</label>
-        <input id="secSubtitle" class="input" type="text" placeholder="مثال: أحدث الأفلام والمسلسلات أو مقالات التقنية" />
-      </div>
-
-      <div class="grid-3">
-        <div class="field">
-          <label for="secType">نوع القسم</label>
-          <select id="secType" class="select">
-            <option value="main">رئيسي (يحتوي أقسام فرعية)</option>
-            <option value="movies">أفلام</option>
-            <option value="series">مسلسلات</option>
-            <option value="apps">برامج وألعاب</option>
-            <option value="audio">صوتيات وإسلاميات</option>
-            <option value="articles">مقالات وتقارير</option>
-            <option value="gallery">صور ومعارض</option>
-            <option value="links">روابط ومراجع</option>
-            <option value="files">ملفات ومستندات</option>
-            <option value="video">مرئيات</option>
-            <option value="mixed">منوعات</option>
-          </select>
-        </div>
-
-        <div class="field">
-          <label for="secContentMode">وضع إضافة المحتوى</label>
-          <select id="secContentMode" class="select">
-            <option value="both">كلاهما معاً (فحص تلقائي + يدوي)</option>
-            <option value="auto">تلقائي عبر الفحص فقط (Auto-Scan)</option>
-            <option value="manual">يدوي فقط (بدون فحص تلقائي)</option>
-          </select>
-        </div>
-
-        <div class="field">
-          <label for="secGradient">لون خلفية القسم</label>
-          <select id="secGradient" class="select">
-            <option value="from-sky-700 via-slate-900 to-slate-950">أزرق سماوي</option>
-            <option value="from-amber-700 via-indigo-950 to-slate-950">ذهبي دافئ</option>
-            <option value="from-emerald-700 via-cyan-950 to-slate-950">زمردي أخضر</option>
-            <option value="from-rose-700 via-slate-900 to-slate-950">وردي قرمزي</option>
-            <option value="from-purple-700 via-slate-900 to-slate-950">بنفسجي عصري</option>
-            <option value="from-orange-700 via-amber-950 to-slate-950">برتقالي غامق</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="field">
-        <label>أيقونة القسم</label>
-        <div id="secIconGrid" class="icon-picker-grid"></div>
-      </div>
-
-      <div class="field">
-        <label>
-          <span>مسارات القسم على القرص (Auto-Scan)</span>
-          <button type="button" class="btn btn-sm btn-ghost" onclick="openDiskPicker('sectionPath')">📁 تصفح الأقراص</button>
-        </label>
-        <div class="paths-box">
-          <div id="secPathsList"></div>
-          <div class="path-toolbar">
-            <button type="button" class="btn btn-sm btn-sky" onclick="addSectionPathRow('')">+ إضافة مسار آخر</button>
+          <div class="input-icon-wrap">
+            <input id="secName" class="input" type="text" placeholder="مثال: أفلام عربي أو مسلسلات 2026" required />
+            <span class="input-inline-ico" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </span>
           </div>
         </div>
-      </div>
 
-      <div class="switch-row">
-        <div>
-          <div class="switch-label">تفعيل الفحص التلقائي لهذا القسم</div>
-          <div class="switch-hint">يكتشف المجلدات والملفات الجديدة تلقائياً دون حذف العناصر اليدوية</div>
-        </div>
-        <label class="switch">
-          <input id="secAutoScan" type="checkbox" checked />
-          <span class="slider"></span>
-        </label>
-      </div>
-
-      <div class="field">
-        <label for="secPosterInput">صورة القسم (الغلاف / البوستر)</label>
-        <input id="secPosterInput" class="input" type="file" accept="image/*" onchange="handleFilePreview(this, 'secPosterPreview', 'sec')" />
-        <div id="secPosterPreview" class="poster-preview-box"></div>
-      </div>
-
-      <div id="secAclPanel" class="acl-box" style="display:none;">
-        <div style="font-size:13.5px; font-weight:800; margin-bottom:4px;">صلاحيات النشر والتعديل داخل هذا القسم</div>
-        <div style="font-size:11.5px; color:var(--muted); margin-bottom:10px;">
-          اترك الاختيارات فارغة للسماح لجميع المصرح لهم حسب أدوارهم، أو اختر أدواراً/مستخدمين محددين لتقييد النشر أو التعديل في هذا القسم (المدير العام يملك الصلاحية دائماً).
-        </div>
-        <div class="field" style="margin-bottom:10px;">
-          <label style="margin-bottom:4px;">من يستطيع النشر في هذا القسم:</label>
-          <div id="secAclPublishers" class="acl-chips"></div>
-        </div>
-        <div class="field" style="margin-bottom:0;">
-          <label style="margin-bottom:4px;">من يستطيع تعديل هذا القسم ومحتواه:</label>
-          <div id="secAclEditors" class="acl-chips"></div>
-        </div>
-      </div>
-
-      <div class="grid-2">
         <div class="field">
-          <label for="secViewSpeed">سرعة المشاهدة للقسم KB/s</label>
-          <input id="secViewSpeed" class="input ltr" type="number" min="0" placeholder="0 = غير محدود" />
+          <label for="secType">نوع القسم</label>
+          <div class="input-icon-wrap">
+            <select id="secType" class="select">
+              <option value="main">رئيسي (يحتوي أقسام فرعية)</option>
+              <option value="movies">أفلام</option>
+              <option value="series">مسلسلات</option>
+              <option value="apps">برامج وألعاب</option>
+              <option value="audio">صوتيات وإسلاميات</option>
+              <option value="articles">مقالات وتقارير</option>
+              <option value="gallery">صور ومعارض</option>
+              <option value="links">روابط ومراجع</option>
+              <option value="files">ملفات ومستندات</option>
+              <option value="video">مرئيات</option>
+              <option value="mixed">منوعات</option>
+            </select>
+            <span class="input-inline-ico" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            </span>
+          </div>
         </div>
+
         <div class="field">
-          <label for="secDlSpeed">سرعة التنزيل للقسم KB/s</label>
-          <input id="secDlSpeed" class="input ltr" type="number" min="0" placeholder="0 = غير محدود" />
+          <label>
+            <span>مسارات القسم</span>
+            <span style="display:inline-flex; gap:6px; align-items:center;">
+              <button type="button" class="btn btn-sm btn-ghost" onclick="openDiskPicker('sectionPath')" title="استعراض مجلدات الأقراص">📁 استعراض</button>
+              <button type="button" class="btn btn-sm btn-sky" onclick="addSectionPathRow('')" title="إضافة مسار جديد">+</button>
+            </span>
+          </label>
+          <div class="paths-box">
+            <div id="secPathsList"></div>
+            <div class="path-toolbar">
+              <span style="font-size:11.5px; color:var(--muted);">مثال: <code class="ltr">H:\افلام\افلام عربي\2025 عربي</code></span>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="addSectionPathRow('')">+ إضافة مسار آخر</button>
+            </div>
+          </div>
         </div>
-      </div>
 
-      <div class="switch-row">
-        <div>
-          <div class="switch-label">تفعيل التنزيلات ؟</div>
-          <div class="switch-hint">السماح للمشتركين بتحميل الملفات داخل هذا القسم</div>
+        <div class="field">
+          <label for="secPosterInput">صورة القسم</label>
+          <input id="secPosterInput" class="input" type="file" accept="image/*" onchange="handleFilePreview(this, 'secPosterPreview', 'sec')" />
+          <div id="secPosterPreview" class="poster-preview-box"></div>
         </div>
-        <label class="switch">
-          <input id="secAllowDl" type="checkbox" checked />
-          <span class="slider"></span>
-        </label>
-      </div>
 
-      <div class="switch-row">
-        <div>
-          <div class="switch-label">إخفاء القسم ؟</div>
-          <div class="switch-hint">إخفاء القسم (وأقسامه الفرعية ومحتواه) مؤقتاً عن واجهة المشتركين</div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="secViewSpeed">سرعة المشاهدة للقسم KB/s</label>
+            <div class="input-icon-wrap">
+              <input id="secViewSpeed" class="input ltr" type="number" min="0" placeholder="0 = غير محدود" />
+              <span class="input-inline-ico" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="secDlSpeed">سرعة التنزيل للقسم KB/s</label>
+            <div class="input-icon-wrap">
+              <input id="secDlSpeed" class="input ltr" type="number" min="0" placeholder="0 = غير محدود" />
+              <span class="input-inline-ico" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              </span>
+            </div>
+          </div>
         </div>
-        <label class="switch">
-          <input id="secIsHidden" type="checkbox" />
-          <span class="slider"></span>
-        </label>
-      </div>
 
-      <div style="display:flex; gap:10px; margin-top:16px; flex-wrap:wrap;">
-        <button type="submit" class="btn btn-green" style="flex:1;">حفظ القسم</button>
-        <button type="button" id="secSyncNowBtn" class="btn btn-sky" style="display:none;" onclick="syncEditedSectionNow()">↻ فحص/مزامنة الآن</button>
-      </div>
-    </form>
+        <div class="switch-row">
+          <div>
+            <div class="switch-label">تفعيل التنزيلات ؟</div>
+            <div class="switch-hint">السماح للمشتركين بتحميل الملفات داخل هذا القسم</div>
+          </div>
+          <label class="switch">
+            <input id="secAllowDl" type="checkbox" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <div class="switch-label">إخفاء القسم ؟</div>
+            <div class="switch-hint">إخفاء القسم ومحتواه مؤقتاً عن واجهة المشتركين</div>
+          </div>
+          <label class="switch">
+            <input id="secIsHidden" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <div class="switch-label">تفعيل الفحص التلقائي لهذا القسم</div>
+            <div class="switch-hint">اكتشاف المجلدات والملفات الجديدة تلقائياً دون حذف العناصر اليدوية</div>
+          </div>
+          <label class="switch">
+            <input id="secAutoScan" type="checkbox" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <details class="sec-advanced-details">
+          <summary>خيارات متقدمة (القسم الأب، وضع الإضافة، الأيقونة، اللون، والصلاحيات)</summary>
+          <div class="sec-advanced-body">
+            <div class="grid-2">
+              <div class="field">
+                <label for="secParentSelect">موقع القسم (رئيسي أو فرعي)</label>
+                <select id="secParentSelect" class="select">
+                  <option value="">— قسم رئيسي (في المستوى الأعلى) —</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="secContentMode">وضع إضافة المحتوى</label>
+                <select id="secContentMode" class="select">
+                  <option value="both">كلاهما معاً (فحص تلقائي + يدوي)</option>
+                  <option value="auto">تلقائي عبر الفحص فقط (Auto-Scan)</option>
+                  <option value="manual">يدوي فقط (بدون فحص تلقائي)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="field">
+                <label for="secSubtitle">وصف مختصر للقسم (اختياري)</label>
+                <input id="secSubtitle" class="input" type="text" placeholder="مثال: أحدث الأفلام والمسلسلات" />
+              </div>
+              <div class="field">
+                <label for="secGradient">لون خلفية القسم</label>
+                <select id="secGradient" class="select">
+                  <option value="from-sky-700 via-slate-900 to-slate-950">أزرق سماوي</option>
+                  <option value="from-amber-700 via-indigo-950 to-slate-950">ذهبي دافئ</option>
+                  <option value="from-emerald-700 via-cyan-950 to-slate-950">زمردي أخضر</option>
+                  <option value="from-rose-700 via-slate-900 to-slate-950">وردي قرمزي</option>
+                  <option value="from-purple-700 via-slate-900 to-slate-950">بنفسجي عصري</option>
+                  <option value="from-orange-700 via-amber-950 to-slate-950">برتقالي غامق</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>أيقونة القسم</label>
+              <div id="secIconGrid" class="icon-picker-grid"></div>
+            </div>
+
+            <div id="secAclPanel" class="acl-box" style="display:none;">
+              <div style="font-size:13.5px; font-weight:800; margin-bottom:4px;">صلاحيات النشر والتعديل داخل هذا القسم</div>
+              <div style="font-size:11.5px; color:var(--muted); margin-bottom:10px;">
+                اترك الاختيارات فارغة للسماح لجميع المصرح لهم حسب أدوارهم، أو اختر أدواراً/مستخدمين محددين لتقييد النشر أو التعديل في هذا القسم (المدير العام يملك الصلاحية دائماً).
+              </div>
+              <div class="field" style="margin-bottom:10px;">
+                <label style="margin-bottom:4px;">من يستطيع النشر في هذا القسم:</label>
+                <div id="secAclPublishers" class="acl-chips"></div>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label style="margin-bottom:4px;">من يستطيع تعديل هذا القسم ومحتواه:</label>
+                <div id="secAclEditors" class="acl-chips"></div>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div style="display:flex; gap:10px; margin-top:14px; flex-wrap:wrap;">
+          <button type="submit" class="btn btn-green" style="flex:1; padding:12px 18px; font-size:15px;">حفظ</button>
+          <button type="button" id="secSyncNowBtn" class="btn btn-sky" style="display:none;" onclick="syncEditedSectionNow()">↻ فحص/مزامنة الآن</button>
+        </div>
+      </form>
+    </div>
   </div>
 </div>
 
@@ -1545,7 +1909,7 @@
           <select id="upRole" class="select" onchange="applyRoleDefaultPermsToModal()">
             <option value="admin">مدير عام (كامل الصلاحيات)</option>
             <option value="moderator">مشرف (إدارة الأقسام والمحتوى والطلبات)</option>
-            <option value="user">مستخدم (تصفح المجلة فقط — بدون لوحة إدارة)</option>
+            <option value="user">مستخدم (تصفح الاستراحة فقط — بدون لوحة إدارة)</option>
             <option value="editor">محرر (إدارة الأقسام والنشر والتعديل)</option>
             <option value="contributor">كاتب / ناشر (نشر محتوى وتعديل منشوراته)</option>
             <option value="viewer">مشاهد إداري (قراءة التقارير والإحصاءات)</option>
@@ -1702,6 +2066,47 @@
     searchQuery: ''
   };
 
+  function setCurrentUser(userObj) {
+    state.user = userObj && typeof userObj === 'object' ? userObj : null;
+    window.__alkamelAdminUser = state.user;
+  }
+
+  function isAdminUser(userObj) {
+    const u = userObj || state.user || window.__alkamelAdminUser || null;
+    if (!u || typeof u !== 'object') return false;
+    const role = String(u.role || '').trim().toLowerCase();
+    return role === 'admin' || role === 'superadmin' || role === 'root' || u.isAdmin === true || u.isRoot === true;
+  }
+
+  function hasPerm(perm) {
+    try {
+      const u = state.user || window.__alkamelAdminUser || null;
+      if (!u || typeof u !== 'object') return false;
+      if (isAdminUser(u)) return true;
+      if (!perm) return false;
+      const target = String(perm).trim().toLowerCase();
+      if (!target) return false;
+      const rawPerms = Array.isArray(u.permissions)
+        ? u.permissions
+        : (typeof u.permissions === 'string' ? u.permissions.split(',') : []);
+      const normalized = rawPerms.map((p) => String(p || '').trim().toLowerCase()).filter(Boolean);
+      return normalized.includes('*') || normalized.includes('all') || normalized.includes(target);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function hasAnyPerm(perms) {
+    if (!Array.isArray(perms) || perms.length === 0) return isAdminUser();
+    return perms.some((p) => hasPerm(p));
+  }
+
+  window.setCurrentUser = setCurrentUser;
+  window.isAdminUser = isAdminUser;
+  window.hasPerm = hasPerm;
+  window.hasAnyPerm = hasAnyPerm;
+  window.canAccess = hasPerm;
+
   const SECTION_ICONS = [
     { key: 'folder', label: 'مجلد', path: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>' },
     { key: 'film', label: 'أفلام', path: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 10h5M17 10h5M2 14h5M17 14h5"/>' },
@@ -1735,7 +2140,7 @@
     requests: 'طلبات وتبليغات المشتركين',
     messages: 'الرسائل',
     paths: 'مسارات المكتبات',
-    settings: 'إعدادات المجلة والسيرفر',
+    settings: 'إعدادات الاستراحة والسيرفر',
     users: 'إدارة المستخدمين والصلاحيات',
     database: 'النسخ الاحتياطي والاستعادة',
     server: 'التحكم بالسيرفر',
@@ -1834,7 +2239,7 @@
 
   function clearSession() {
     state.token = '';
-    state.user = null;
+    setCurrentUser(null);
   }
 
   // ==========================================================================
@@ -1845,13 +2250,13 @@
       label: 'الرئيسية',
       items: [
         { id: 'dashboard', title: 'لوحة القيادة', icon: 'gauge' },
-        { id: 'analytics', title: 'التقارير والتحليلات', icon: 'chart' },
         { id: 'events', title: 'الأحداث', icon: 'zap' },
         { id: 'settings', title: 'الإعدادات الرئيسية', icon: 'sliders' },
         { id: 'live', title: 'البث المباشر', icon: 'tv' },
         { id: 'files', title: 'الملفات والأقراص', icon: 'harddrive' },
         { id: 'server', title: 'التحكم بالسيرفر', icon: 'cpu' },
-        { id: 'appearance', title: 'تغيير الواجهة', icon: 'monitor' }
+        { id: 'appearance', title: 'تغيير الواجهة', icon: 'monitor' },
+        { id: 'analytics', title: 'التقارير والتحليلات', icon: 'chart' }
       ]
     },
     {
@@ -1884,12 +2289,12 @@
     {
       label: 'النظام',
       items: [
-        { id: 'help', title: 'التعليمات والمساعدة', icon: 'help' },
         { id: 'database', title: 'قاعدة البيانات', icon: 'db' },
         { id: 'update', title: 'تحديث النظام', icon: 'upload' },
         { id: 'keys', title: 'مفاتيح وإصدار النظام', icon: 'key' },
         { id: 'terms', title: 'الشروط والأحكام', icon: 'file' },
-        { id: 'team', title: 'فريق العمل', icon: 'team' }
+        { id: 'team', title: 'فريق العمل', icon: 'team' },
+        { id: 'help', title: 'التعليمات والمساعدة', icon: 'help' }
       ]
     }
   ];
@@ -2004,8 +2409,8 @@
     const isSetup = !state.configured;
     document.getElementById('authHeading').textContent = isSetup ? 'إنشاء حساب المدير الأول' : 'دخول لوحة التحكم';
     document.getElementById('authSub').textContent = isSetup
-      ? 'مرحباً بك في مجلة الكامل — قم بإعداد بيانات المدير للبدء'
-      : 'مجلة الكامل — لوحة الإدارة المستقلة';
+      ? 'مرحباً بك في استراحة الكامل — قم بإعداد بيانات المدير للبدء'
+      : 'استراحة الكامل — لوحة الإدارة المستقلة';
     document.getElementById('authDisplayWrap').style.display = isSetup ? 'block' : 'none';
     document.getElementById('authConfirmWrap').style.display = isSetup ? 'block' : 'none';
     document.getElementById('authSubmitBtn').textContent = isSetup ? 'إنشاء الحساب والدخول' : 'دخول';
@@ -2059,7 +2464,7 @@
         });
       }
       saveSession(data.token, remember);
-      state.user = data.user;
+      setCurrentUser(data.user);
       toast(`أهلاً بك ${data.user.displayName || data.user.username}`);
       showWorkspace();
     } catch (err) {
@@ -2092,7 +2497,7 @@
         body: { currentPassword, newPassword }
       });
       if (res.token) saveSession(res.token);
-      if (res.user) state.user = res.user;
+      if (res.user) setCurrentUser(res.user);
       closeModal('changePasswordModal');
       toast('تم تغيير كلمة المرور وإنهاء الجلسات السابقة بنجاح');
     } catch (err) {
@@ -2112,20 +2517,20 @@
       state.configured = status.configured;
       state.version = status.version || '2.1.0';
       if (status.authenticated && status.user) {
-        state.user = status.user;
+        setCurrentUser(status.user);
         showWorkspace();
       } else {
         showAuthScreen();
         if (status.adminDenied && status.signedInAs) {
           const errEl = document.getElementById('authError');
-          errEl.textContent = `الحساب الحالي (@${status.signedInAs.username} — ${roleLabel(status.signedInAs.role)}) لا يملك صلاحية الدخول إلى لوحة الإدارة. يمكنك العودة للمجلة أو تسجيل الدخول بحساب مدير أو مشرف.`;
+          errEl.textContent = `الحساب الحالي (@${status.signedInAs.username} — ${roleLabel(status.signedInAs.role)}) لا يملك صلاحية الدخول إلى لوحة الإدارة. يمكنك العودة للاستراحة أو تسجيل الدخول بحساب مدير أو مشرف.`;
           errEl.classList.add('show');
         }
       }
     } catch (err) {
       showAuthScreen();
       const errEl = document.getElementById('authError');
-      errEl.textContent = 'تعذر الاتصال بخادم مجلة الكامل: ' + err.message;
+      errEl.textContent = 'تعذر الاتصال بخادم استراحة الكامل: ' + err.message;
       errEl.classList.add('show');
     }
   }
@@ -2163,7 +2568,7 @@
         case 'update': return await renderUpdateView(container);
         case 'keys': return await renderKeysView(container);
         case 'terms': return await renderTextSettingView(container, 'terms_text', 'الشروط والأحكام', 'تظهر هذه الشروط في واجهة المشتركين ضمن نافذة الشروط والأحكام.');
-        case 'team': return await renderTextSettingView(container, 'team_text', 'فريق العمل', 'تعريف بإدارة وفريق تشغيل مجلة الكامل.');
+        case 'team': return await renderTextSettingView(container, 'team_text', 'فريق العمل', 'تعريف بإدارة وفريق تشغيل استراحة الكامل.');
         default: return await renderDashboard(container);
       }
     } catch (err) {
@@ -2194,7 +2599,7 @@
     el.innerHTML = `
       <div class="page-head">
         <div>
-          <div class="page-title">لوحة القيادة — مجلة الكامل</div>
+          <div class="page-title">لوحة القيادة — استراحة الكامل</div>
           <div class="page-desc">نظرة شاملة على الأقسام والمحتوى وحالة السيرفر المحلي</div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -2204,7 +2609,7 @@
       </div>
 
       <div class="news-banner">
-        <h4>آخر الأخبار 📰 : ${latestNews ? esc(latestNews.title) : 'مجلة الكامل جاهزة'}</h4>
+        <h4>آخر الأخبار 📰 : ${latestNews ? esc(latestNews.title) : 'استراحة الكامل جاهزة'}</h4>
         <p>${latestNews ? esc(latestNews.body || latestNews.title) : 'لا توجد أخبار منشورة حالياً — يمكنك إضافة إعلان جديد من قسم الأخبار.'}</p>
       </div>
 
@@ -2337,7 +2742,7 @@
       <div class="page-head">
         <div>
           <div class="page-title">إنشاء وترتيب الأقسام</div>
-          <div class="page-desc">تعمل مجلة الكامل بنظام تقسيم المحتوى إلى أقسام ومجلدات هرمية متداخلة مع دعم الفحص التلقائي والإضافة اليدوية</div>
+          <div class="page-desc">تعمل استراحة الكامل بنظام تقسيم المحتوى إلى أقسام ومجلدات هرمية متداخلة مع دعم الفحص التلقائي والإضافة اليدوية</div>
         </div>
       </div>
 
@@ -2463,7 +2868,7 @@
                   <div class="sec-card-top">
                     <div class="sec-views">
                       <span class="sec-drag-hint" title="اسحب للترتيب">⋮⋮ ترتيب</span>
-                      <span>المشاهدات ${sec.views}</span>
+                      <span>عدد المشاهدات ${sec.views}</span>
                       ${sec.isHidden ? '<span class="pill pill-amber">مخفي</span>' : ''}
                       ${hasAclRestriction ? '<span class="pill pill-slate">صلاحيات مخصصة</span>' : ''}
                     </div>
@@ -2482,6 +2887,9 @@
                     <div class="sec-badges">
                       <span class="pill ${isMainBadge ? 'pill-red' : 'pill-blue'}">${esc(sec.sectionTypeLabel)}</span>
                       <span class="pill pill-slate">${contentModeLabel(sec.contentMode)}</span>
+                      ${Number(sec.viewSpeedKbps) > 0 ? `<span class="pill pill-slate">عرض ${Number(sec.viewSpeedKbps)} KB/s</span>` : ''}
+                      ${Number(sec.downloadSpeedKbps) > 0 ? `<span class="pill pill-slate">تحميل ${Number(sec.downloadSpeedKbps)} KB/s</span>` : ''}
+                      ${sec.allowDownloads === false ? '<span class="pill pill-amber">التنزيل معطّل</span>' : ''}
                       ${sec.contentMode !== 'auto' ? `<button type="button" class="pill pill-green" style="cursor:pointer;" onclick="event.stopPropagation(); openItemModal(null, ${sec.id})">+ محتوى</button>` : ''}
                     </div>
                     ${sec.scanPaths && sec.scanPaths.length > 0 ? `<div class="sec-path-line">${esc(sec.scanPaths.join(' , '))}</div>` : ''}
@@ -2676,7 +3084,7 @@
 
     renderIconPicker(sec ? sec.icon : 'folder');
 
-    const canManageAcl = state.user && (state.user.role === 'admin' || (state.user.permissions || []).includes('users'));
+    const canManageAcl = hasPerm('users');
     const aclPanel = document.getElementById('secAclPanel');
     if (canManageAcl) {
       aclPanel.style.display = 'block';
@@ -2692,10 +3100,13 @@
     paths.forEach((p) => addSectionPathRow(p));
 
     const prevEl = document.getElementById('secPosterPreview');
+    const heroBg = document.getElementById('secModalHeroBg');
     if (sec && sec.hasPoster && sec.posterUrl) {
       prevEl.innerHTML = `<img src="${esc(sec.posterUrl)}" alt="poster" /><button type="button" class="btn btn-sm btn-red" onclick="clearSectionPoster()">إزالة البوستر</button>`;
+      if (heroBg) heroBg.style.backgroundImage = `url('${String(sec.posterUrl).replace(/'/g, '%27')}')`;
     } else {
       prevEl.innerHTML = '';
+      if (heroBg) heroBg.style.backgroundImage = '';
     }
 
     document.getElementById('secSyncNowBtn').style.display = sec ? 'inline-flex' : 'none';
@@ -2717,6 +3128,8 @@
     state.pendingPoster.sec = '';
     state.clearPoster.sec = true;
     document.getElementById('secPosterPreview').innerHTML = '<span style="font-size:12px; color:#fca5a5;">سيتم مسح البوستر عند الحفظ.</span>';
+    const heroBg = document.getElementById('secModalHeroBg');
+    if (heroBg) heroBg.style.backgroundImage = '';
   }
 
   async function saveSectionForm(e) {
@@ -3218,7 +3631,7 @@
   }
 
   async function deleteItem(id, title) {
-    if (!confirm(`حذف «${title}» من فهرس مجلة الكامل؟ (لن يتم حذف الملف الأصلي من القرص)`)) return;
+    if (!confirm(`حذف «${title}» من فهرس استراحة الكامل؟ (لن يتم حذف الملف الأصلي من القرص)`)) return;
     try {
       await api(`/api/admin/items/${id}`, { method: 'DELETE' });
       toast('تم حذف العنصر من الفهرس');
@@ -3366,7 +3779,7 @@
       : null;
 
     const items = [
-      { label: 'الرابط الرئيسي للمجلة', url: mainUrl },
+      { label: 'الرابط الرئيسي للاستراحة', url: mainUrl },
       { label: 'لوحة الإدارة (/admin)', url: adminUrl },
       { label: 'إدارة الأقسام (/admin/sections)', url: sectionsUrl },
       { label: 'صفحة حالة السيرفر (/status)', url: statusUrl }
@@ -3566,7 +3979,7 @@
         <div class="grid-2">
           <div class="field">
             <label for="stName">اسم المنصة</label>
-            <input id="stName" class="input" value="${esc(settings.site_name || 'مجلة الكامل')}" />
+            <input id="stName" class="input" value="${esc(settings.site_name || 'استراحة الكامل')}" />
           </div>
           <div class="field">
             <label for="stSub">العنوان الفرعي في الهيدر</label>
@@ -3654,7 +4067,7 @@
       const res = await api('/api/admin/settings', {
         method: 'PUT',
         body: {
-          site_name: document.getElementById('stName').value.trim() || 'مجلة الكامل',
+          site_name: document.getElementById('stName').value.trim() || 'استراحة الكامل',
           site_subtitle: document.getElementById('stSub').value.trim() || 'المكتبة',
           new_badge_days: document.getElementById('stNewDays').value || '7',
           auto_scan_interval_minutes: document.getElementById('stAutoMins').value || '0',
@@ -4068,7 +4481,7 @@
               <div class="field"><label>الاسم الظاهر</label><input id="nuName" class="input" required placeholder="الاسم الكامل" /></div>
               <div class="field"><label>الدور والصلاحية</label>
                 <select id="nuRole" class="select" onchange="toggleNewUserSectionsVisibility()">
-                  <option value="user" selected>مستخدم (تصفح المجلة فقط — بدون لوحة إدارة)</option>
+                  <option value="user" selected>مستخدم (تصفح الاستراحة فقط — بدون لوحة إدارة)</option>
                   <option value="moderator">مشرف (إدارة الأقسام والمحتوى والطلبات)</option>
                   <option value="admin">مدير عام (كامل الصلاحيات)</option>
                   <option value="editor">محرر (إدارة الأقسام والنشر والتعديل)</option>
@@ -4346,8 +4759,8 @@
     if (nextPass) payload.password = nextPass;
     try {
       const res = await api(`/api/admin/users/${id}`, { method: 'PUT', body: payload });
-      if (id === state.user.id && res.user) {
-        state.user = res.user;
+      if (state.user && id === state.user.id && res.user) {
+        setCurrentUser(res.user);
         const av = document.getElementById('sidebarUserAvatar');
         const name = state.user.displayName || state.user.username;
         document.getElementById('sidebarUserName').textContent = name;
@@ -4793,7 +5206,7 @@
     el.innerHTML = `
       <div class="page-head"><div class="page-title">التعليمات والمساعدة</div></div>
       <div class="panel">
-        <div class="panel-title"><span>دليل إدارة مجلة الكامل</span></div>
+        <div class="panel-title"><span>دليل إدارة استراحة الكامل</span></div>
         <ul style="padding-right:20px; display:flex; flex-direction:column; gap:10px; color:#cbd5e1;">
           <li><strong>ربط الأقسام بالأقراص:</strong> افتح «ترتيب الأقسام» واضغط تعديل على أي قسم لإضافة مسار واحد أو أكثر من قرص Windows (مثل <code class="ltr">H:\افلام\عربي</code>).</li>
           <li><strong>حماية العناصر اليدوية:</strong> عند ضبط القسم على «كلاهما معاً» أو «يدوي»، يحافظ الفحص التلقائي على جميع المواد والمقالات والروابط المضافة يدوياً ولا يحذفها أبداً.</li>
@@ -4820,7 +5233,7 @@
     el.innerHTML = `
       <div class="page-head"><div class="page-title">مفاتيح وإصدار النظام</div></div>
       <div class="panel">
-        <div class="fs-entry"><span>إصدار مجلة الكامل</span><strong>v${esc(d.version)}</strong></div>
+        <div class="fs-entry"><span>إصدار استراحة الكامل</span><strong>v${esc(d.version)}</strong></div>
         <div class="fs-entry"><span>معرّف النسخة (Instance Key)</span><strong class="ltr">${esc(d.instanceKey)}</strong></div>
         <div class="fs-entry"><span>محرك قاعدة البيانات</span><strong>sql.js (Pure-JS SQLite WASM — Zero Native Addons)</strong></div>
         <div class="fs-entry"><span>وضع التشغيل</span><strong>${d.isPkg ? 'Standalone Windows EXE' : 'Node.js Server'}</strong></div>
@@ -4939,6 +5352,10 @@
         note.textContent = 'جاهز للحفظ';
         box.appendChild(img);
         box.appendChild(note);
+      }
+      if (key === 'sec') {
+        const heroBg = document.getElementById('secModalHeroBg');
+        if (heroBg) heroBg.style.backgroundImage = `url("${dataUrl}")`;
       }
     };
     reader.readAsDataURL(file);
@@ -5199,7 +5616,7 @@
       <div class="panel" style="margin-bottom:18px;">
         <h3 style="margin-top:0;">إعدادات التحكم العامة بالإشعارات والإعلانات</h3>
         <div class="form-grid">
-          <label class="checkbox-row"><input type="checkbox" id="notifCfgEnabled" ${settings.notificationsEnabled !== false ? 'checked' : ''} /> <span>تفعيل نظام الإشعارات داخل المجلة</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="notifCfgEnabled" ${settings.notificationsEnabled !== false ? 'checked' : ''} /> <span>تفعيل نظام الإشعارات داخل الاستراحة</span></label>
           <label class="checkbox-row"><input type="checkbox" id="notifCfgNewContent" ${settings.notifyOnNewContent !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند نشر محتوى جديد</span></label>
           <label class="checkbox-row"><input type="checkbox" id="notifCfgAutoScan" ${settings.notifyOnAutoScan !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند اكتشاف أفلام جديدة بالماسح</span></label>
           <label class="checkbox-row"><input type="checkbox" id="notifCfgPopups" ${settings.popupsEnabled !== false ? 'checked' : ''} /> <span>تفعيل النوافذ الإعلانية المنبثقة</span></label>
