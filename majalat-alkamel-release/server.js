@@ -2391,6 +2391,11 @@ app.get('/api/status', (_req, res) => {
   });
 });
 
+app.get('/favicon.ico', (_req, res) => {
+  res.setHeader('Content-Type', 'image/x-icon');
+  res.sendFile(path.join(PUBLIC_DIR, 'assets', 'favicon.ico'));
+});
+
 app.get('/status', (_req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'status.html'));
 });

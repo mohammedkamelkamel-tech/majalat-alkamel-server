@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>استراحة الكامل — وضع الصيانة</title>
+  <link rel="icon" type="image/x-icon" href="/assets/favicon.ico" />
+  <link rel="apple-touch-icon" href="/assets/straha-logo.png" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-glow: #13203d;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: rgba(148, 163, 184, 0.2);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-strong: #0284c7;
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.16);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      min-height: 100dvh;
+      font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+      background:
+        radial-gradient(circle at 18% 18%, rgba(56, 189, 248, 0.16), transparent 42%),
+        radial-gradient(circle at 82% 82%, rgba(245, 158, 11, 0.14), transparent 44%),
+        linear-gradient(160deg, var(--bg) 0%, #0f172a 55%, #090e1a 100%);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 560px;
+      background: rgba(17, 24, 39, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 34px 28px 28px;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(2, 6, 23, 0.65);
+    }
+
+    .logo-hero {
+      width: 96px;
+      height: 96px;
+      margin: 0 auto 16px;
+      border-radius: 22px;
+      overflow: hidden;
+      background: #0f172a;
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      box-shadow: 0 14px 34px rgba(2, 6, 23, 0.58);
+    }
+
+    .logo-hero img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .brand-row {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 6px 16px;
+      border-radius: 12px;
+      background: rgba(30, 41, 59, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      margin-bottom: 16px;
+    }
+
+    .brand-name {
+      font-size: 1.15rem;
+      font-weight: 800;
+      letter-spacing: -0.2px;
+      color: #ffffff;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: var(--amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.42);
+      color: #fcd34d;
+      font-size: 0.84rem;
+      font-weight: 800;
+      margin-bottom: 18px;
+    }
+
+    .status-pill.is-online {
+      background: var(--green-soft);
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #86efac;
+    }
+
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--amber);
+      box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.65);
+      animation: pulse 1.8s ease-out infinite;
+    }
+
+    .status-pill.is-online .pulse-dot {
+      background: var(--green);
+      animation: none;
+    }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.65); }
+      70% { box-shadow: 0 0 0 10px rgba(245, 158, 11, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    }
+
+    h1 {
+      font-size: 1.48rem;
+      font-weight: 800;
+      line-height: 1.5;
+      color: #ffffff;
+      margin-bottom: 12px;
+    }
+
+    .desc {
+      font-size: 0.94rem;
+      line-height: 1.75;
+      color: var(--muted);
+      margin-bottom: 22px;
+    }
+
+    .meta-box {
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 14px;
+      padding: 12px 16px;
+      margin-bottom: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.84rem;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .meta-label {
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    .meta-value {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-family: Consolas, "Courier New", monospace;
+      color: #7dd3fc;
+      font-weight: 700;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 46px;
+      padding: 0 24px;
+      border-radius: 12px;
+      border: none;
+      font-family: inherit;
+      font-size: 0.96rem;
+      font-weight: 800;
+      cursor: pointer;
+      transition: transform 140ms ease, background-color 160ms ease, opacity 160ms ease;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      color: #ffffff;
+      box-shadow: 0 10px 24px rgba(14, 165, 233, 0.28);
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #38bdf8, #3b82f6);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.7;
+      cursor: wait;
+    }
+
+    .check-status {
+      min-height: 22px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .check-status.ok {
+      color: #86efac;
+    }
+
+    .check-status.warn {
+      color: #fcd34d;
+    }
+
+    .footer-note {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 0.78rem;
+      color: #64748b;
+    }
+
+    @media (max-width: 480px) {
+      .card {
+        padding: 26px 18px 22px;
+        border-radius: 18px;
+      }
+      h1 {
+        font-size: 1.24rem;
+      }
+      .btn {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="card" role="main">
+    <div class="logo-hero">
+      <img
+        id="maintenanceLogoImg"
+        src="/assets/straha-logo.png"
+        alt="شعار استراحة الكامل"
+        width="96"
+        height="96"
+      />
+    </div>
+    <div class="brand-row">
+      <span class="brand-name">استراحة الكامل</span>
+    </div>
+
+    <div>
+      <span id="statusPill" class="status-pill">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span id="statusPillText">وضع الصيانة</span>
+      </span>
+    </div>
+
+    <h1>الاستراحة في وضع الصيانة وسيتم فتحها قريباً</h1>
+    <p class="desc">
+      سيرفر استراحة الكامل متوقف حالياً لإجراء التحديثات أو الصيانة.
+      بمجرد إعادة تشغيل السيرفر سيتم توجيهك تلقائياً إلى واجهة الاستراحة.
+    </p>
+
+    <div class="meta-box">
+      <div class="meta-row">
+        <span class="meta-label">عنوان الاستراحة المستهدف</span>
+        <span id="targetUrlLabel" class="meta-value">http://127.0.0.1:3000</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-label">المنفذ المحدد</span>
+        <span id="targetPortLabel" class="meta-value">3000</span>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="recheckBtn" type="button" class="btn btn-primary">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+        </svg>
+        <span>إعادة التحقق</span>
+      </button>
+    </div>
+
+    <div id="checkStatus" class="check-status">يتم التحقق تلقائياً من جاهزية السيرفر كل بضع ثوانٍ...</div>
+
+    <div class="footer-note">استراحة الكامل — صفحة صيانة محلية (تعمل بدون إنترنت)</div>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /*__ALKAMEL_CONFIG_START__*/
+      window.ALKAMEL_MAINTENANCE_CONFIG = {
+        targetUrl: 'http://127.0.0.1:3000',
+        fallbackUrl: 'http://127.0.0.1:3000',
+        port: 3000
+      };
+      /*__ALKAMEL_CONFIG_END__*/
+
+      function sanitizePort(raw, fallback) {
+        var n = parseInt(String(raw || ''), 10);
+        if (n === 80 || (n >= 1024 && n <= 65535)) return n;
+        return fallback || 3000;
+      }
+
+      function sanitizeHttpUrl(raw) {
+        var str = String(raw || '').trim();
+        if (!/^https?:\/\/[a-zA-Z0-9._:-]+(\/.*)?$/i.test(str)) return '';
+        return str.replace(/\/+$/, '');
+      }
+
+      var params = new URLSearchParams(window.location.search || '');
+      var cfg = window.ALKAMEL_MAINTENANCE_CONFIG || {};
+      var port = sanitizePort(params.get('port') || cfg.port, 3000);
+      var portSuffix = port === 80 ? '' : (':' + port);
+      var defaultLocal = 'http://127.0.0.1' + portSuffix;
+      var targetUrl = sanitizeHttpUrl(params.get('target')) || sanitizeHttpUrl(cfg.targetUrl) || defaultLocal;
+      var fallbackUrl = sanitizeHttpUrl(cfg.fallbackUrl) || defaultLocal;
+
+      var targetUrlLabel = document.getElementById('targetUrlLabel');
+      var targetPortLabel = document.getElementById('targetPortLabel');
+      var statusPill = document.getElementById('statusPill');
+      var statusPillText = document.getElementById('statusPillText');
+      var checkStatus = document.getElementById('checkStatus');
+      var recheckBtn = document.getElementById('recheckBtn');
+      var logoImg = document.getElementById('maintenanceLogoImg');
+
+      if (logoImg) {
+        var logoFallbacks = [];
+        if (cfg.logoSrc) logoFallbacks.push(String(cfg.logoSrc));
+        if (window.location.protocol === 'file:') {
+          logoFallbacks.push('assets/straha-logo.png', 'public/assets/straha-logo.png', './assets/straha-logo.png');
+        } else {
+          logoFallbacks.push('/assets/straha-logo.png', 'assets/straha-logo.png');
+        }
+        var fbIdx = 0;
+        logoImg.onerror = function () {
+          if (fbIdx < logoFallbacks.length) {
+            logoImg.src = logoFallbacks[fbIdx++];
+          } else {
+            logoImg.onerror = null;
+          }
+        };
+        if (cfg.logoSrc) {
+          logoImg.src = String(cfg.logoSrc);
+        } else if (window.location.protocol === 'file:') {
+          logoImg.src = 'assets/straha-logo.png';
+        }
+      }
+
+      targetUrlLabel.textContent = targetUrl;
+      targetPortLabel.textContent = String(port);
+
+      var checking = false;
+      var redirected = false;
+
+      function probeEndpoint(baseUrl) {
+        return new Promise(function (resolve) {
+          var done = false;
+          var controller = typeof AbortController === 'function' ? new AbortController() : null;
+          var timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            if (controller) {
+              try { controller.abort(); } catch (_e) {}
+            }
+            resolve(false);
+          }, 2400);
+
+          var probeUrl = baseUrl + '/api/health?_chk=' + Date.now();
+          fetch(probeUrl, {
+            method: 'GET',
+            mode: 'no-cors',
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined
+          })
+            .then(function () {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              resolve(true);
+            })
+            .catch(function () {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              resolve(false);
+            });
+        });
+      }
+
+      async function checkServerNow(isManual) {
+        if (checking || redirected) return;
+        checking = true;
+        recheckBtn.disabled = true;
+        checkStatus.className = 'check-status';
+        checkStatus.textContent = 'جارٍ فحص المنفذ ' + port + '...';
+
+        var reachableUrl = '';
+        if (await probeEndpoint(targetUrl)) {
+          reachableUrl = targetUrl;
+        } else if (fallbackUrl !== targetUrl && (await probeEndpoint(fallbackUrl))) {
+          reachableUrl = fallbackUrl;
+        }
+
+        checking = false;
+        recheckBtn.disabled = false;
+
+        if (reachableUrl) {
+          redirected = true;
+          statusPill.classList.add('is-online');
+          statusPillText.textContent = 'السيرفر يعمل الآن';
+          checkStatus.className = 'check-status ok';
+          checkStatus.textContent = 'تم تشغيل استراحة الكامل! جارٍ التوجيه التلقائي...';
+          setTimeout(function () {
+            window.location.href = reachableUrl;
+          }, 450);
+          return;
+        }
+
+        checkStatus.className = 'check-status warn';
+        checkStatus.textContent = isManual
+          ? 'السيرفر ما زال متوقفاً على المنفذ ' + port + ' — شغّل السيرفر من مدير استراحة الكامل ثم أعد المحاولة.'
+          : 'السيرفر متوقف حالياً على المنفذ ' + port + ' — ستتم إعادة التحقق تلقائياً.';
+      }
+
+      recheckBtn.addEventListener('click', function () {
+        checkServerNow(true);
+      });
+
+      checkServerNow(false);
+      setInterval(function () {
+        checkServerNow(false);
+      }, 4500);
+    })();
+  </script>
+</body>
+</html>

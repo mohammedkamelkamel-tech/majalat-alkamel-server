@@ -42,12 +42,14 @@ const ROOT_FILES_TO_COPY = [
   'backup-now.bat',
   'setup-and-run.bat',
   'start-magazine.bat',
-  'firewall-setup.bat'
+  'firewall-setup.bat',
+  'maintenance.html'
 ];
 
 const OPTIONAL_ROOT_FILES = ['.env.example'];
 
 const DIRS_TO_COPY = [
+  'assets',
   'config',
   'database',
   'lib',

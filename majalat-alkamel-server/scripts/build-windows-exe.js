@@ -27,9 +27,12 @@ const { pipeline } = require('stream/promises');
 const ROOT_DIR = path.resolve(__dirname, '..');
 const WORKSPACE_DIR = path.resolve(ROOT_DIR, '..');
 const DEFAULT_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Magazine.exe');
+const STRAHA_OUTPUT = path.join(ROOT_DIR, 'dist', 'Alkamel-Straha.exe');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const SERVER_ENGINE_OUTPUT = path.join(DIST_DIR, 'Alkamel-Server.exe');
 const GUI_SOURCE_PATH = path.join(ROOT_DIR, 'windows-gui', 'AlkamelManager.cs');
+const MANAGER_ICON_PATH = path.join(ROOT_DIR, 'assets', 'straha.ico');
+const MANAGER_LOGO_PATH = path.join(ROOT_DIR, 'assets', 'straha-logo.png');
 const CACHE_DIR = path.join(ROOT_DIR, '.pkg-cache');
 const MANIFEST_PATH = path.join(DIST_DIR, 'build-manifest.json');
 const PORTABLE_PAYLOAD_DIR = path.join(DIST_DIR, 'portable-payload');
@@ -517,23 +520,32 @@ function compileDesktopManagerExe(outputPath) {
   }
 
   console.log(`[GUI]   Compiling native dark-mode Windows Manager GUI -> ${outputPath}`);
-  execFileSync(
-    cscExe,
-    [
-      '/nologo',
-      '/target:winexe',
-      '/platform:x64',
-      '/optimize+',
-      '/codepage:65001',
-      '/utf8output',
-      '/r:System.dll',
-      '/r:System.Drawing.dll',
-      '/r:System.Windows.Forms.dll',
-      `/out:${outputPath}`,
-      GUI_SOURCE_PATH
-    ],
-    { cwd: DIST_DIR, stdio: 'inherit' }
-  );
+  const cscArgs = [
+    '/nologo',
+    '/target:winexe',
+    '/platform:x64',
+    '/optimize+',
+    '/codepage:65001',
+    '/utf8output',
+    '/r:System.dll',
+    '/r:System.Drawing.dll',
+    '/r:System.Windows.Forms.dll'
+  ];
+
+  if (fs.existsSync(MANAGER_ICON_PATH)) {
+    cscArgs.push(`/win32icon:${MANAGER_ICON_PATH}`);
+    cscArgs.push(`/resource:${MANAGER_ICON_PATH},straha.ico`);
+    console.log(`[GUI]   Embedding Windows icon: ${path.relative(ROOT_DIR, MANAGER_ICON_PATH)}`);
+  }
+  if (fs.existsSync(MANAGER_LOGO_PATH)) {
+    cscArgs.push(`/resource:${MANAGER_LOGO_PATH},straha-logo.png`);
+    console.log(`[GUI]   Embedding Manager logo: ${path.relative(ROOT_DIR, MANAGER_LOGO_PATH)}`);
+  }
+
+  cscArgs.push(`/out:${outputPath}`);
+  cscArgs.push(GUI_SOURCE_PATH);
+
+  execFileSync(cscExe, cscArgs, { cwd: DIST_DIR, stdio: 'inherit' });
 
   if (!fs.existsSync(outputPath)) {
     throw new Error(`csc.exe did not produce desktop manager at ${outputPath}`);
@@ -544,8 +556,14 @@ function compileDesktopManagerExe(outputPath) {
     throw new Error(`Compiled desktop manager EXE is unexpectedly small (${exeStat.size} bytes).`);
   }
 
-  console.log(`[GUI]   Compiled Alkamel-Magazine.exe desktop manager (${(exeStat.size / 1024).toFixed(1)} KB)`);
-  return { compiled: true, bytes: exeStat.size };
+  // Also emit branded Alkamel-Straha.exe right next to outputPath with the exact same embedded icon & resources
+  const brandedStrahaPath = path.join(path.dirname(outputPath), 'Alkamel-Straha.exe');
+  if (path.resolve(outputPath) !== path.resolve(brandedStrahaPath)) {
+    fs.copyFileSync(outputPath, brandedStrahaPath);
+  }
+
+  console.log(`[GUI]   Compiled Alkamel-Straha.exe & Alkamel-Magazine.exe desktop manager (${(exeStat.size / 1024).toFixed(1)} KB)`);
+  return { compiled: true, bytes: exeStat.size, iconEmbedded: fs.existsSync(MANAGER_ICON_PATH), logoEmbedded: fs.existsSync(MANAGER_LOGO_PATH) };
 }
 
 function buildPortableLauncherFallback(outputPath) {
@@ -574,7 +592,9 @@ function buildPortableLauncherFallback(outputPath) {
   // Copy core app runtime directories & files from the clean offline release
   const payloadItems = [
     'server.js',
+    'maintenance.html',
     'package.json',
+    'assets',
     'config',
     'database',
     'server',
@@ -610,11 +630,12 @@ function buildPortableLauncherFallback(outputPath) {
     throw new Error(guiResult.reason || 'Failed to compile Windows desktop manager GUI.');
   }
 
-  // Keep Alkamel-Magazine.exe paired right next to server.js and runtime\node.exe inside portable-payload too
+  // Keep Alkamel-Straha.exe & Alkamel-Magazine.exe paired right next to server.js and runtime\node.exe inside portable-payload too
   const pairedGuiInPayload = path.join(PORTABLE_PAYLOAD_DIR, path.basename(outputPath));
   fs.copyFileSync(outputPath, pairedGuiInPayload);
+  fs.copyFileSync(outputPath, path.join(PORTABLE_PAYLOAD_DIR, 'Alkamel-Straha.exe'));
   if (!fs.existsSync(path.join(PORTABLE_PAYLOAD_DIR, 'server.js')) || !fs.existsSync(bundledNodeExe)) {
-    throw new Error('Portable payload verification failed: missing server.js or runtime\\node.exe beside Alkamel-Magazine.exe.');
+    throw new Error('Portable payload verification failed: missing server.js or runtime\\node.exe beside Alkamel-Straha.exe.');
   }
 
   return {

@@ -7,6 +7,7 @@ using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -142,9 +143,10 @@ namespace AlkamelMagazineManager
             if (IsSameFilePath(filePath, selfExePath)) return false;
 
             string fileName = Path.GetFileName(filePath) ?? "";
-            if (fileName.Equals("Alkamel-Magazine.exe", StringComparison.OrdinalIgnoreCase))
+            if (fileName.Equals("Alkamel-Magazine.exe", StringComparison.OrdinalIgnoreCase) ||
+                fileName.Equals("Alkamel-Straha.exe", StringComparison.OrdinalIgnoreCase))
             {
-                // Only treat another Alkamel-Magazine.exe as a server engine if it is a real standalone pkg binary
+                // Only treat another Alkamel-Magazine.exe / Alkamel-Straha.exe as a server engine if it is a real standalone pkg binary
                 try
                 {
                     FileInfo fi = new FileInfo(filePath);
@@ -622,12 +624,14 @@ namespace AlkamelMagazineManager
         public Color BaseColor { get; set; }
         public Color IconStripColor { get; set; }
         public string IconGlyph { get; set; }
+        public string SubBadgeText { get; set; }
 
         public SplitActionButton()
         {
             BaseColor = Color.FromArgb(201, 42, 42);
             IconStripColor = Color.FromArgb(174, 34, 34);
             IconGlyph = "\u25B6";
+            SubBadgeText = "";
             ForeColor = Color.White;
             Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             Cursor = Cursors.Hand;
@@ -674,15 +678,43 @@ namespace AlkamelMagazineManager
                 g.ResetClip();
             }
 
-            Rectangle textRect = new Rectangle(6, 0, Width - stripW - 12, Height);
-            TextRenderer.DrawText(
-                g,
-                Text,
-                Font,
-                textRect,
-                ForeColor,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis
-            );
+            if (!string.IsNullOrEmpty(SubBadgeText))
+            {
+                Rectangle titleRect = new Rectangle(6, 2, Width - stripW - 12, 22);
+                Rectangle badgeRect = new Rectangle(6, 22, Width - stripW - 12, 18);
+                using (Font compactTitle = new Font("Segoe UI", 9.5f, FontStyle.Bold))
+                using (Font badgeFont = new Font("Segoe UI", 7.8f, FontStyle.Bold))
+                {
+                    TextRenderer.DrawText(
+                        g,
+                        Text,
+                        compactTitle,
+                        titleRect,
+                        ForeColor,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis
+                    );
+                    TextRenderer.DrawText(
+                        g,
+                        SubBadgeText,
+                        badgeFont,
+                        badgeRect,
+                        Color.FromArgb(254, 243, 199),
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis
+                    );
+                }
+            }
+            else
+            {
+                Rectangle textRect = new Rectangle(6, 0, Width - stripW - 12, Height);
+                TextRenderer.DrawText(
+                    g,
+                    Text,
+                    Font,
+                    textRect,
+                    ForeColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis
+                );
+            }
 
             Rectangle iconRect = new Rectangle(Width - stripW, 0, stripW, Height);
             using (Font iconFont = new Font("Segoe UI Symbol", 12f, FontStyle.Bold))
@@ -723,6 +755,9 @@ namespace AlkamelMagazineManager
         private readonly SplitActionButton _btnOpenAdmin;
         private readonly Label _urlFooterLabel;
         private readonly Timer _healthTimer;
+        private readonly ToolTip _toolTip;
+        private Bitmap _brandLogoBitmap;
+        private Icon _managerIcon;
 
         public ManagerForm(string baseDir, int? cliPort)
         {
@@ -742,38 +777,84 @@ namespace AlkamelMagazineManager
             ForeColor = Color.FromArgb(238, 242, 247);
             Font = new Font("Segoe UI", 10f, FontStyle.Regular);
 
+            _managerIcon = LoadManagerWindowIcon();
+            if (_managerIcon != null)
+            {
+                Icon = _managerIcon;
+            }
+
             LoadSavedNetworkConfig();
             if (cliPort.HasValue && IsValidUserPort(cliPort.Value))
             {
                 _activePort = cliPort.Value;
             }
 
-            // 1. Top Centered Logo Card (Independent Alkamel Branding)
+            // 1. Top Centered Logo Card (Unified استراحة الكامل Branding with straha-logo.png)
+            _brandLogoBitmap = LoadBrandLogoBitmap();
             RoundedPanel logoCard = new RoundedPanel
             {
-                Size = new Size(216, 68),
-                Location = new Point((ClientSize.Width - 216) / 2, 18),
-                CornerRadius = 10,
-                FillColor = Color.FromArgb(39, 44, 54),
-                BorderColor = Color.FromArgb(58, 66, 82)
+                Size = new Size(276, 74),
+                Location = new Point((ClientSize.Width - 276) / 2, 14),
+                CornerRadius = 12,
+                FillColor = Color.FromArgb(24, 30, 42),
+                BorderColor = Color.FromArgb(64, 78, 102)
             };
-            Label logoTitle = new Label
+            if (_brandLogoBitmap != null)
             {
-                Text = "استراحة الكامل",
-                Font = new Font("Segoe UI", 18f, FontStyle.Bold),
-                ForeColor = Color.White,
-                TextAlign = ContentAlignment.MiddleCenter,
-                Dock = DockStyle.Fill,
-                BackColor = Color.Transparent
-            };
-            Panel accentDot = new Panel
+                PictureBox logoPic = new PictureBox
+                {
+                    Image = _brandLogoBitmap,
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    Size = new Size(58, 58),
+                    Location = new Point(206, 8),
+                    BackColor = Color.Transparent
+                };
+                Label logoTitle = new Label
+                {
+                    Text = "استراحة الكامل",
+                    Font = new Font("Segoe UI", 16f, FontStyle.Bold),
+                    ForeColor = Color.White,
+                    AutoSize = false,
+                    Size = new Size(188, 34),
+                    Location = new Point(10, 10),
+                    TextAlign = ContentAlignment.MiddleRight,
+                    BackColor = Color.Transparent
+                };
+                Label logoSub = new Label
+                {
+                    Text = "مدير السيرفر المحلي",
+                    Font = new Font("Segoe UI", 8.8f, FontStyle.Regular),
+                    ForeColor = Color.FromArgb(148, 163, 184),
+                    AutoSize = false,
+                    Size = new Size(188, 20),
+                    Location = new Point(10, 44),
+                    TextAlign = ContentAlignment.MiddleRight,
+                    BackColor = Color.Transparent
+                };
+                logoCard.Controls.Add(logoPic);
+                logoCard.Controls.Add(logoTitle);
+                logoCard.Controls.Add(logoSub);
+            }
+            else
             {
-                Size = new Size(10, 10),
-                Location = new Point(16, 29),
-                BackColor = Color.FromArgb(99, 102, 241)
-            };
-            logoCard.Controls.Add(accentDot);
-            logoCard.Controls.Add(logoTitle);
+                Label logoTitle = new Label
+                {
+                    Text = "استراحة الكامل",
+                    Font = new Font("Segoe UI", 18f, FontStyle.Bold),
+                    ForeColor = Color.White,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Fill,
+                    BackColor = Color.Transparent
+                };
+                Panel accentDot = new Panel
+                {
+                    Size = new Size(10, 10),
+                    Location = new Point(16, 32),
+                    BackColor = Color.FromArgb(99, 102, 241)
+                };
+                logoCard.Controls.Add(accentDot);
+                logoCard.Controls.Add(logoTitle);
+            }
             Controls.Add(logoCard);
 
             // 2. Status Row (RTL Right-Aligned: الحالة : [Green/Red Badge] + Manual Browse Button on Left)
@@ -985,7 +1066,7 @@ namespace AlkamelMagazineManager
             _btnOpenAdmin.Click += (s, e) => OpenUrlInBrowser("/admin");
             Controls.Add(_btnOpenAdmin);
 
-            // Center: واجهة الاستراحة (Crimson Red)
+            // Center: واجهة الاستراحة (Crimson Red when running / Amber Maintenance when stopped)
             _btnOpenMagazine = new SplitActionButton
             {
                 Text = "واجهة الاستراحة",
@@ -995,7 +1076,7 @@ namespace AlkamelMagazineManager
                 Size = new Size(btnW, 42),
                 Location = new Point(startX + btnW + btnGap, btnY)
             };
-            _btnOpenMagazine.Click += (s, e) => OpenUrlInBrowser("");
+            _btnOpenMagazine.Click += (s, e) => OpenMagazineOrMaintenance();
             Controls.Add(_btnOpenMagazine);
 
             // Right: إيقاف السيرفر / تشغيل السيرفر (Coral Red / Green)
@@ -1014,6 +1095,11 @@ namespace AlkamelMagazineManager
                 else ApplyNetworkSettingsAndRestart();
             };
             Controls.Add(_btnToggleServer);
+
+            _toolTip = new ToolTip();
+            _toolTip.SetToolTip(_btnOpenAdmin, "فتح لوحة التحكم (تشغّل السيرفر تلقائياً عند الحاجة)");
+            _toolTip.SetToolTip(_btnOpenMagazine, "فتح واجهة استراحة الكامل (أو صفحة الصيانة عند توقف السيرفر)");
+            _toolTip.SetToolTip(_btnToggleServer, "تشغيل أو إيقاف خادم استراحة الكامل");
 
             // 6. Active URL Strip at Bottom
             _urlFooterLabel = new Label
@@ -1040,7 +1126,150 @@ namespace AlkamelMagazineManager
             {
                 _healthTimer.Stop();
                 StopServerProcess();
+                if (_brandLogoBitmap != null)
+                {
+                    try { _brandLogoBitmap.Dispose(); } catch { }
+                    _brandLogoBitmap = null;
+                }
+                if (_managerIcon != null)
+                {
+                    try { _managerIcon.Dispose(); } catch { }
+                    _managerIcon = null;
+                }
             };
+        }
+
+        private Icon LoadManagerWindowIcon()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream rs = asm.GetManifestResourceStream("straha.ico"))
+                {
+                    if (rs != null) return new Icon(rs);
+                }
+            }
+            catch { }
+
+            try
+            {
+                Icon assoc = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (assoc != null) return assoc;
+            }
+            catch { }
+
+            List<string> candidates = new List<string>();
+            candidates.Add(Path.Combine(_baseDir, "assets", "straha.ico"));
+            candidates.Add(Path.Combine(_baseDir, "public", "assets", "favicon.ico"));
+            candidates.Add(Path.Combine(_baseDir, "straha.ico"));
+            if (_resolvedEngine != null && !string.IsNullOrEmpty(_resolvedEngine.WorkingDirectory))
+            {
+                candidates.Add(Path.Combine(_resolvedEngine.WorkingDirectory, "assets", "straha.ico"));
+                candidates.Add(Path.Combine(_resolvedEngine.WorkingDirectory, "public", "assets", "favicon.ico"));
+            }
+
+            foreach (string p in candidates)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                    {
+                        return new Icon(p);
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private byte[] LoadBrandLogoBytes()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream rs = asm.GetManifestResourceStream("straha-logo.png"))
+                {
+                    if (rs != null)
+                    {
+                        using (MemoryStream ms = new MemoryStream())
+                        {
+                            rs.CopyTo(ms);
+                            return ms.ToArray();
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            List<string> candidates = new List<string>();
+            candidates.Add(Path.Combine(_baseDir, "assets", "straha-logo.png"));
+            candidates.Add(Path.Combine(_baseDir, "public", "assets", "straha-logo.png"));
+            candidates.Add(Path.Combine(_baseDir, "straha-logo.png"));
+            if (_resolvedEngine != null && !string.IsNullOrEmpty(_resolvedEngine.WorkingDirectory))
+            {
+                candidates.Add(Path.Combine(_resolvedEngine.WorkingDirectory, "assets", "straha-logo.png"));
+                candidates.Add(Path.Combine(_resolvedEngine.WorkingDirectory, "public", "assets", "straha-logo.png"));
+            }
+
+            foreach (string p in candidates)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                    {
+                        return File.ReadAllBytes(p);
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private Bitmap LoadBrandLogoBitmap()
+        {
+            byte[] bytes = LoadBrandLogoBytes();
+            if (bytes == null || bytes.Length == 0) return null;
+            try
+            {
+                using (MemoryStream ms = new MemoryStream(bytes))
+                using (Image img = Image.FromStream(ms))
+                {
+                    return new Bitmap(img);
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private string ResolveLocalLogoUriForMaintenance()
+        {
+            List<string> candidates = new List<string>();
+            candidates.Add(Path.Combine(_baseDir, "assets", "straha-logo.png"));
+            candidates.Add(Path.Combine(_baseDir, "public", "assets", "straha-logo.png"));
+            if (_resolvedEngine != null && !string.IsNullOrEmpty(_resolvedEngine.WorkingDirectory))
+            {
+                candidates.Add(Path.Combine(_resolvedEngine.WorkingDirectory, "assets", "straha-logo.png"));
+                candidates.Add(Path.Combine(_resolvedEngine.WorkingDirectory, "public", "assets", "straha-logo.png"));
+            }
+            foreach (string p in candidates)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                    {
+                        return new Uri(Path.GetFullPath(p)).AbsoluteUri;
+                    }
+                }
+                catch { }
+            }
+            byte[] embedded = LoadBrandLogoBytes();
+            if (embedded != null && embedded.Length > 0)
+            {
+                return "data:image/png;base64," + Convert.ToBase64String(embedded);
+            }
+            return "/assets/straha-logo.png";
         }
 
         private static bool IsValidUserPort(int port)
@@ -1596,6 +1825,14 @@ namespace AlkamelMagazineManager
         {
             _statusBadge.Text = "استراحة الكامل مفعلة وتعمل جيداً";
             _statusBadge.BackColor = Color.FromArgb(72, 199, 116);
+            _btnOpenMagazine.Text = "واجهة الاستراحة";
+            _btnOpenMagazine.SubBadgeText = "";
+            _btnOpenMagazine.IconGlyph = "\u25A3";
+            _btnOpenMagazine.BaseColor = Color.FromArgb(199, 44, 44);
+            _btnOpenMagazine.IconStripColor = Color.FromArgb(172, 34, 34);
+            _btnOpenMagazine.Invalidate();
+            _toolTip.SetToolTip(_btnOpenMagazine, "فتح واجهة استراحة الكامل مباشرة في المتصفح");
+
             _btnToggleServer.Text = "إيقاف السيرفر";
             _btnToggleServer.IconGlyph = "\u23FB";
             _btnToggleServer.BaseColor = Color.FromArgb(217, 83, 79);
@@ -1608,6 +1845,14 @@ namespace AlkamelMagazineManager
         {
             _statusBadge.Text = statusText;
             _statusBadge.BackColor = Color.FromArgb(201, 42, 42);
+            _btnOpenMagazine.Text = "واجهة الاستراحة";
+            _btnOpenMagazine.SubBadgeText = "وضع الصيانة";
+            _btnOpenMagazine.IconGlyph = "\u26A0";
+            _btnOpenMagazine.BaseColor = Color.FromArgb(146, 64, 14);
+            _btnOpenMagazine.IconStripColor = Color.FromArgb(120, 53, 15);
+            _btnOpenMagazine.Invalidate();
+            _toolTip.SetToolTip(_btnOpenMagazine, "وضع الصيانة — السيرفر متوقف حالياً، سيتم فتح صفحة الصيانة المحلية بدلاً من الرابط المتوقف");
+
             _btnToggleServer.Text = "تشغيل السيرفر";
             _btnToggleServer.IconGlyph = "\u25B6";
             _btnToggleServer.BaseColor = Color.FromArgb(34, 197, 94);
@@ -1616,16 +1861,277 @@ namespace AlkamelMagazineManager
             UpdateFooterUrl();
         }
 
+        private int GetEffectivePort()
+        {
+            int parsed;
+            string err;
+            if (_portCombo != null && TryParseSelectedPort(out parsed, out err))
+            {
+                return parsed;
+            }
+            return IsValidUserPort(_activePort) ? _activePort : 3000;
+        }
+
+        private string BuildAccessUrlForPort(string hostValue, int port, string suffix)
+        {
+            string host = string.IsNullOrEmpty(hostValue) || hostValue == "0.0.0.0" ? "localhost" : hostValue;
+            string portPart = port == 80 ? "" : (":" + port);
+            return "http://" + host + portPart + suffix;
+        }
+
         private string BuildAccessUrl(string suffix)
         {
-            string host = string.IsNullOrEmpty(_activeHost) || _activeHost == "0.0.0.0" ? "localhost" : _activeHost;
-            string portPart = _activePort == 80 ? "" : (":" + _activePort);
-            return "http://" + host + portPart + suffix;
+            return BuildAccessUrlForPort(_activeHost, _activePort, suffix);
         }
 
         private void UpdateFooterUrl()
         {
-            _urlFooterLabel.Text = BuildAccessUrl("") + "   |   " + BuildAccessUrl("/admin");
+            if (_isRunning)
+            {
+                _urlFooterLabel.ForeColor = Color.FromArgb(125, 211, 252);
+                _urlFooterLabel.Text = BuildAccessUrl("") + "   |   " + BuildAccessUrl("/admin");
+            }
+            else
+            {
+                _urlFooterLabel.ForeColor = Color.FromArgb(252, 211, 77);
+                _urlFooterLabel.Text = "وضع الصيانة — السيرفر متوقف حالياً (اضغط تشغيل السيرفر بالأخضر أو لوحة التحكم)";
+            }
+        }
+
+        private void OpenMagazineOrMaintenance()
+        {
+            if (_isRunning)
+            {
+                OpenUrlInBrowser("");
+                return;
+            }
+            OpenLocalMaintenancePage();
+        }
+
+        private static string EscapeJsSingleQuoted(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            return value
+                .Replace("\\", "\\\\")
+                .Replace("'", "\\'")
+                .Replace("\r", "")
+                .Replace("\n", "");
+        }
+
+        private string FindExistingMaintenanceTemplatePath()
+        {
+            List<string> candidates = new List<string>();
+            candidates.Add(Path.Combine(_baseDir, "maintenance.html"));
+            candidates.Add(Path.Combine(_baseDir, "public", "maintenance.html"));
+            if (_resolvedEngine != null && !string.IsNullOrEmpty(_resolvedEngine.WorkingDirectory))
+            {
+                candidates.Add(Path.Combine(_resolvedEngine.WorkingDirectory, "maintenance.html"));
+                candidates.Add(Path.Combine(_resolvedEngine.WorkingDirectory, "public", "maintenance.html"));
+            }
+
+            foreach (string path in candidates)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    {
+                        return Path.GetFullPath(path);
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static string BuildEmbeddedMaintenanceHtml(string targetUrl, string fallbackUrl, int port, string logoSrc)
+        {
+            string safeTarget = EscapeJsSingleQuoted(targetUrl);
+            string safeFallback = EscapeJsSingleQuoted(fallbackUrl);
+            string safeLogo = EscapeJsSingleQuoted(string.IsNullOrEmpty(logoSrc) ? "/assets/straha-logo.png" : logoSrc);
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("<!DOCTYPE html>");
+            sb.AppendLine("<html lang=\"ar\" dir=\"rtl\">");
+            sb.AppendLine("<head>");
+            sb.AppendLine("  <meta charset=\"UTF-8\">");
+            sb.AppendLine("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">");
+            sb.AppendLine("  <link rel=\"icon\" type=\"image/x-icon\" href=\"/assets/favicon.ico\">");
+            sb.AppendLine("  <link rel=\"apple-touch-icon\" href=\"/assets/straha-logo.png\">");
+            sb.AppendLine("  <title>استراحة الكامل — وضع الصيانة</title>");
+            sb.AppendLine("  <style>");
+            sb.AppendLine("    *{box-sizing:border-box;margin:0;padding:0}");
+            sb.AppendLine("    body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:radial-gradient(circle at top,#1c2540 0%,#0b0f19 60%,#070a12 100%);color:#f8fafc}");
+            sb.AppendLine("    .card{width:100%;max-width:560px;background:rgba(19,26,42,.95);border:1px solid rgba(148,163,184,.22);border-radius:20px;padding:34px 28px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.55)}");
+            sb.AppendLine("    .logo-wrap{width:96px;height:96px;margin:0 auto 16px;border-radius:20px;overflow:hidden;border:1px solid rgba(148,163,184,.26);box-shadow:0 12px 30px rgba(0,0,0,.45)}");
+            sb.AppendLine("    .logo-wrap img{width:100%;height:100%;object-fit:cover;display:block}");
+            sb.AppendLine("    .badge{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.45);color:#fcd34d;font-size:13px;font-weight:700;margin-bottom:14px}");
+            sb.AppendLine("    .dot{width:9px;height:9px;border-radius:50%;background:#f59e0b}");
+            sb.AppendLine("    .brand{font-size:14px;font-weight:700;color:#818cf8;margin-bottom:8px}");
+            sb.AppendLine("    h1{font-size:24px;line-height:1.5;font-weight:800;margin-bottom:12px}");
+            sb.AppendLine("    p{color:#94a3b8;font-size:14.5px;line-height:1.8;margin-bottom:20px}");
+            sb.AppendLine("    .info{background:rgba(11,15,25,.85);border:1px solid rgba(148,163,184,.18);border-radius:12px;padding:12px 14px;margin-bottom:22px;font-family:Consolas,monospace;font-size:13px;color:#7dd3fc;direction:ltr;word-break:break-all}");
+            sb.AppendLine("    button{border:none;border-radius:12px;padding:13px 28px;min-height:48px;background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 10px 24px rgba(79,70,229,.35)}");
+            sb.AppendLine("    button:disabled{opacity:.65;cursor:wait}");
+            sb.AppendLine("    .status{margin-top:16px;min-height:22px;font-size:13.5px;color:#cbd5e1}");
+            sb.AppendLine("    .status.ok{color:#4ade80;font-weight:700}");
+            sb.AppendLine("    .status.wait{color:#fcd34d}");
+            sb.AppendLine("  </style>");
+            sb.AppendLine("</head>");
+            sb.AppendLine("<body>");
+            sb.AppendLine("  <main class=\"card\">");
+            sb.AppendLine("    <div class=\"logo-wrap\"><img id=\"brandLogoImg\" src=\"/assets/straha-logo.png\" alt=\"شعار استراحة الكامل\"></div>");
+            sb.AppendLine("    <div class=\"badge\"><span class=\"dot\"></span><span>وضع الصيانة</span></div>");
+            sb.AppendLine("    <div class=\"brand\">استراحة الكامل</div>");
+            sb.AppendLine("    <h1>الاستراحة في وضع الصيانة وسيتم فتحها قريباً</h1>");
+            sb.AppendLine("    <p>الخادم متوقف حالياً لأعمال الصيانة أو التحديث. سيتم إعادة توجيهك تلقائياً فور تشغيل السيرفر على المنفذ المختار.</p>");
+            sb.AppendLine("    <div class=\"info\" id=\"targetInfo\"></div>");
+            sb.AppendLine("    <button type=\"button\" id=\"retryBtn\">إعادة التحقق</button>");
+            sb.AppendLine("    <div class=\"status wait\" id=\"statusText\">جاري مراقبة الخادم تلقائياً...</div>");
+            sb.AppendLine("  </main>");
+            sb.AppendLine("  <script>");
+            sb.AppendLine("    /*__ALKAMEL_CONFIG_START__*/");
+            sb.AppendLine("    window.ALKAMEL_MAINTENANCE_CONFIG = { targetUrl: '" + safeTarget + "', fallbackUrl: '" + safeFallback + "', port: " + port + ", logoSrc: '" + safeLogo + "' };");
+            sb.AppendLine("    /*__ALKAMEL_CONFIG_END__*/");
+            sb.AppendLine("    (function(){");
+            sb.AppendLine("      var cfg = window.ALKAMEL_MAINTENANCE_CONFIG || {};");
+            sb.AppendLine("      var logoEl = document.getElementById('brandLogoImg');");
+            sb.AppendLine("      if(logoEl && cfg.logoSrc){ logoEl.src = cfg.logoSrc; }");
+            sb.AppendLine("      var target = String(cfg.targetUrl || 'http://127.0.0.1:3000').replace(/\\/+$/, '');");
+            sb.AppendLine("      var fallback = String(cfg.fallbackUrl || 'http://127.0.0.1:3000').replace(/\\/+$/, '');");
+            sb.AppendLine("      var port = cfg.port || 3000;");
+            sb.AppendLine("      var info = document.getElementById('targetInfo');");
+            sb.AppendLine("      var btn = document.getElementById('retryBtn');");
+            sb.AppendLine("      var status = document.getElementById('statusText');");
+            sb.AppendLine("      var checking = false;");
+            sb.AppendLine("      var redirected = false;");
+            sb.AppendLine("      info.textContent = target + '  (Port: ' + port + ')';");
+            sb.AppendLine("      function probe(base){");
+            sb.AppendLine("        return new Promise(function(resolve){");
+            sb.AppendLine("          var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;");
+            sb.AppendLine("          var t = setTimeout(function(){ if(ctrl){try{ctrl.abort();}catch(e){}} resolve(false); }, 2500);");
+            sb.AppendLine("          fetch(base + '/api/health?_t=' + Date.now(), { mode:'no-cors', cache:'no-store', signal: ctrl ? ctrl.signal : undefined })");
+            sb.AppendLine("            .then(function(){ clearTimeout(t); resolve(true); })");
+            sb.AppendLine("            .catch(function(){ clearTimeout(t); resolve(false); });");
+            sb.AppendLine("        });");
+            sb.AppendLine("      }");
+            sb.AppendLine("      function checkNow(manual){");
+            sb.AppendLine("        if(checking || redirected) return;");
+            sb.AppendLine("        checking = true; btn.disabled = true;");
+            sb.AppendLine("        status.className = 'status wait';");
+            sb.AppendLine("        status.textContent = manual ? 'جاري التحقق من المنفذ ' + port + '...' : 'جاري الفحص التلقائي للمنفذ ' + port + '...';");
+            sb.AppendLine("        probe(target).then(function(ok){");
+            sb.AppendLine("          if(ok) return target;");
+            sb.AppendLine("          if(fallback && fallback !== target){ return probe(fallback).then(function(ok2){ return ok2 ? fallback : null; }); }");
+            sb.AppendLine("          return null;");
+            sb.AppendLine("        }).then(function(live){");
+            sb.AppendLine("          if(live){");
+            sb.AppendLine("            redirected = true;");
+            sb.AppendLine("            status.className = 'status ok';");
+            sb.AppendLine("            status.textContent = 'تم تشغيل السيرفر! جاري فتح استراحة الكامل...';");
+            sb.AppendLine("            setTimeout(function(){ window.location.href = live + '/'; }, 350);");
+            sb.AppendLine("            return;");
+            sb.AppendLine("          }");
+            sb.AppendLine("          status.className = 'status wait';");
+            sb.AppendLine("          status.textContent = 'السيرفر ما زال متوقفاً على المنفذ ' + port + ' — ستُعاد المحاولة تلقائياً.';");
+            sb.AppendLine("        }).finally(function(){ checking = false; if(!redirected) btn.disabled = false; });");
+            sb.AppendLine("      }");
+            sb.AppendLine("      btn.addEventListener('click', function(){ checkNow(true); });");
+            sb.AppendLine("      setInterval(function(){ checkNow(false); }, 4500);");
+            sb.AppendLine("      setTimeout(function(){ checkNow(false); }, 800);");
+            sb.AppendLine("    })();");
+            sb.AppendLine("  </script>");
+            sb.AppendLine("</body>");
+            sb.AppendLine("</html>");
+            return sb.ToString();
+        }
+
+        private void OpenLocalMaintenancePage()
+        {
+            int port = GetEffectivePort();
+            string targetUrl = BuildAccessUrlForPort(_activeHost, port, "");
+            string fallbackUrl = BuildAccessUrlForPort("127.0.0.1", port, "");
+            string logoSrc = ResolveLocalLogoUriForMaintenance();
+
+            string configBlock =
+                "/*__ALKAMEL_CONFIG_START__*/\r\n" +
+                "    window.ALKAMEL_MAINTENANCE_CONFIG = { targetUrl: '" + EscapeJsSingleQuoted(targetUrl) + "', fallbackUrl: '" + EscapeJsSingleQuoted(fallbackUrl) + "', port: " + port + ", logoSrc: '" + EscapeJsSingleQuoted(logoSrc) + "' };\r\n" +
+                "    /*__ALKAMEL_CONFIG_END__*/";
+
+            string htmlContent = null;
+            string templatePath = FindExistingMaintenanceTemplatePath();
+            if (!string.IsNullOrEmpty(templatePath))
+            {
+                try
+                {
+                    string raw = File.ReadAllText(templatePath, Encoding.UTF8);
+                    string pattern = "/\\*__ALKAMEL_CONFIG_START__\\*/[\\s\\S]*?/\\*__ALKAMEL_CONFIG_END__\\*/";
+                    if (Regex.IsMatch(raw, pattern))
+                    {
+                        htmlContent = Regex.Replace(raw, pattern, configBlock.Replace("$", "$$"));
+                    }
+                    else if (raw.IndexOf("</head>", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        string injectedScript = "<script>\r\n    " + configBlock + "\r\n  </script>\r\n</head>";
+                        htmlContent = Regex.Replace(raw, "</head>", injectedScript.Replace("$", "$$"), RegexOptions.IgnoreCase);
+                    }
+                }
+                catch
+                {
+                    htmlContent = null;
+                }
+            }
+
+            if (string.IsNullOrEmpty(htmlContent))
+            {
+                htmlContent = BuildEmbeddedMaintenanceHtml(targetUrl, fallbackUrl, port, logoSrc);
+            }
+
+            string launchPath = null;
+            string[] writeTargets =
+            {
+                Path.Combine(_baseDir, "maintenance.html"),
+                Path.Combine(Path.GetTempPath(), "alkamel-maintenance.html")
+            };
+
+            foreach (string outPath in writeTargets)
+            {
+                try
+                {
+                    File.WriteAllText(outPath, htmlContent, new UTF8Encoding(false));
+                    launchPath = outPath;
+                    break;
+                }
+                catch { }
+            }
+
+            if (string.IsNullOrEmpty(launchPath))
+            {
+                launchPath = templatePath;
+            }
+
+            if (string.IsNullOrEmpty(launchPath) || !File.Exists(launchPath))
+            {
+                MessageBox.Show(
+                    "الاستراحة في وضع الصيانة حالياً. اضغط «تشغيل السيرفر» بالزر الأخضر لإعادة تشغيلها.",
+                    "استراحة الكامل — وضع الصيانة",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information
+                );
+                return;
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = launchPath, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "تعذر فتح صفحة الصيانة المحلية: " + launchPath + "\n" + ex.Message,
+                    "تنبيه",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
+            }
         }
 
         private void OpenUrlInBrowser(string suffix)

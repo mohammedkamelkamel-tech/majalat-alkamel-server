@@ -16,7 +16,7 @@ if not errorlevel 1 (
 )
 
 echo ============================================================
-echo   مجلة الكامل - إنشاء اختصارات سطح المكتب
+echo   استراحة الكامل - إنشاء اختصارات سطح المكتب
 echo ============================================================
 echo.
 
@@ -25,24 +25,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$Wsh = New-Object -ComObject WScript.Shell;" ^
   "$Desktop = [Environment]::GetFolderPath('Desktop');" ^
   "$AppDir = '%~dp0'.TrimEnd('\');" ^
-  "$s1 = $Wsh.CreateShortcut((Join-Path $Desktop 'تشغيل مجلة الكامل.lnk'));" ^
-  "$s1.TargetPath = (Join-Path $AppDir 'start-server.bat');" ^
+  "$IconIco = Join-Path $AppDir 'assets\straha.ico';" ^
+  "if (-not (Test-Path $IconIco)) { $IconIco = Join-Path $AppDir 'public\assets\favicon.ico'; }" ^
+  "$IconLoc = if (Test-Path $IconIco) { $IconIco } else { 'shell32.dll,137' };" ^
+  "$ManagerExe = Join-Path $AppDir 'Alkamel-Straha.exe';" ^
+  "if (-not (Test-Path $ManagerExe)) { $ManagerExe = Join-Path $AppDir 'Alkamel-Magazine.exe'; }" ^
+  "$MainTarget = if (Test-Path $ManagerExe) { $ManagerExe } else { Join-Path $AppDir 'start-server.bat' };" ^
+  "$s1 = $Wsh.CreateShortcut((Join-Path $Desktop 'استراحة الكامل.lnk'));" ^
+  "$s1.TargetPath = $MainTarget;" ^
   "$s1.WorkingDirectory = $AppDir;" ^
-  "$s1.Description = 'تشغيل سيرفر مجلة الكامل على الشبكة المحلية';" ^
-  "$s1.IconLocation = 'shell32.dll,137';" ^
+  "$s1.Description = 'تشغيل مدير وسيرفر استراحة الكامل على الشبكة المحلية';" ^
+  "$s1.IconLocation = $IconLoc;" ^
   "$s1.Save();" ^
-  "$s2 = $Wsh.CreateShortcut((Join-Path $Desktop 'إيقاف مجلة الكامل.lnk'));" ^
+  "$s2 = $Wsh.CreateShortcut((Join-Path $Desktop 'إيقاف استراحة الكامل.lnk'));" ^
   "$s2.TargetPath = (Join-Path $AppDir 'stop-server.bat');" ^
   "$s2.WorkingDirectory = $AppDir;" ^
-  "$s2.Description = 'إيقاف سيرفر مجلة الكامل بشكل آمن';" ^
-  "$s2.IconLocation = 'shell32.dll,131';" ^
+  "$s2.Description = 'إيقاف سيرفر استراحة الكامل بشكل آمن';" ^
+  "$s2.IconLocation = if (Test-Path $IconIco) { $IconIco } else { 'shell32.dll,131' };" ^
   "$s2.Save();" ^
-  "$s3 = $Wsh.CreateShortcut((Join-Path $Desktop 'حالة سيرفر مجلة الكامل.lnk'));" ^
+  "$s3 = $Wsh.CreateShortcut((Join-Path $Desktop 'حالة سيرفر استراحة الكامل.lnk'));" ^
   "$s3.TargetPath = 'http://%HOST_IP%:%PORT_NUM%/status';" ^
-  "$s3.Description = 'فتح صفحة حالة سيرفر مجلة الكامل';" ^
-  "$s3.IconLocation = 'shell32.dll,14';" ^
+  "$s3.Description = 'فتح صفحة حالة سيرفر استراحة الكامل';" ^
+  "$s3.IconLocation = if (Test-Path $IconIco) { $IconIco } else { 'shell32.dll,14' };" ^
   "$s3.Save();" ^
-  "Write-Host '[OK] تم إنشاء 3 اختصارات على سطح المكتب بنجاح.'"
+  "Write-Host '[OK] تم إنشاء 3 اختصارات على سطح المكتب بأيقونة استراحة الكامل بنجاح.'"
 
 if errorlevel 1 (
   echo [خطأ] تعذر إنشاء اختصارات سطح المكتب.
@@ -52,9 +58,9 @@ if errorlevel 1 (
 
 echo.
 echo الاختصارات المنشأة على سطح المكتب:
-echo   1. تشغيل مجلة الكامل
-echo   2. إيقاف مجلة الكامل
-echo   3. حالة سيرفر مجلة الكامل ^(http://%HOST_IP%:%PORT_NUM%/status^)
+echo   1. استراحة الكامل
+echo   2. إيقاف استراحة الكامل
+echo   3. حالة سيرفر استراحة الكامل ^(http://%HOST_IP%:%PORT_NUM%/status^)
 echo.
 if "%NO_PAUSE%"=="0" pause
 exit /b 0

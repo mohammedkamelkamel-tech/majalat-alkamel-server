@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>استراحة الكامل — لوحة الإدارة المستقلة</title>
+  <link rel="icon" type="image/x-icon" href="/assets/favicon.ico" />
+  <link rel="apple-touch-icon" href="/assets/straha-logo.png" />
   <script>
     (function () {
       window.isAdminUser = function isAdminUser(userObj) {
@@ -110,13 +112,23 @@
       box-shadow: var(--shadow);
     }
     .auth-avatar {
-      width: 68px;
-      height: 68px;
-      margin: 0 auto 12px;
+      width: 88px;
+      height: 88px;
+      margin: 0 auto 14px;
+      border-radius: 20px;
+      overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 12px 28px rgba(2, 6, 23, 0.55);
+      background: #0f172a;
       display: flex;
       align-items: center;
       justify-content: center;
-      color: #64748b;
+    }
+    .auth-logo-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
     .auth-brand {
       text-align: center;
@@ -278,7 +290,17 @@
     .brand-wordmark {
       display: inline-flex;
       align-items: center;
-      gap: 9px;
+      gap: 10px;
+    }
+    .sidebar-logo-img {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      object-fit: cover;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 6px 14px rgba(2, 6, 23, 0.45);
+      flex-shrink: 0;
+      display: block;
     }
     .brand-dot {
       width: 9px;
@@ -287,7 +309,7 @@
       background: var(--primary);
       box-shadow: 0 0 12px rgba(99, 102, 241, 0.85);
     }
-    .brand-title { font-size: 22px; font-weight: 900; letter-spacing: -0.3px; color: #fff; line-height: 1.15; }
+    .brand-title { font-size: 20px; font-weight: 900; letter-spacing: -0.3px; color: #fff; line-height: 1.15; }
     .brand-sub { font-size: 11px; color: var(--muted); letter-spacing: 0.2px; }
     .sidebar-close {
       display: none;
@@ -1458,9 +1480,7 @@
 <div id="authScreen" class="auth-screen">
   <div class="auth-card">
     <div class="auth-avatar">
-      <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
-      </svg>
+      <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="auth-logo-img" width="88" height="88" />
     </div>
     <div class="auth-brand" id="authHeading">دخول لوحة التحكم</div>
     <div class="auth-sub" id="authSub">استراحة الكامل — لوحة الإدارة المستقلة</div>
@@ -1506,10 +1526,12 @@
     <div class="sidebar-brand">
       <div class="brand-mark">
         <div class="brand-wordmark">
-          <span class="brand-dot" aria-hidden="true"></span>
-          <div class="brand-title">استراحة الكامل</div>
+          <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="sidebar-logo-img" width="42" height="42" />
+          <div style="text-align:right;">
+            <div class="brand-title">استراحة الكامل</div>
+            <div class="brand-sub">لوحة الإدارة المستقلة</div>
+          </div>
         </div>
-        <div class="brand-sub">لوحة الإدارة المستقلة</div>
       </div>
       <button class="sidebar-close" onclick="toggleSidebar(false)" aria-label="إغلاق القائمة">✕</button>
     </div>

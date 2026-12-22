@@ -66,7 +66,13 @@ jobs:
             "lib\notifications.js",
             "lib\reports.js",
             "public\index.html",
+            "public\maintenance.html",
+            "maintenance.html",
             "public\status.html",
+            "assets\straha.ico",
+            "assets\straha-logo.png",
+            "public\assets\straha-logo.png",
+            "public\assets\favicon.ico",
             "public\assets\css\magazine.css",
             "public\assets\js\magazine.js",
             "public\assets\js\chat.js",
@@ -147,6 +153,7 @@ jobs:
           $serverCoreItems = @(
             "server.js",
             "package.json",
+            "assets",
             "config",
             "database",
             "server",
@@ -178,8 +185,13 @@ jobs:
           New-Item -ItemType Directory -Path "$bundleDir\scripts" -Force | Out-Null
           New-Item -ItemType Directory -Path "$bundleDir\docs" -Force | Out-Null
 
-          # 3. Place Alkamel Manager (Alkamel-Magazine.exe) and compiled Server Engine (Alkamel-Server.exe) in the same folder
+          # 3. Place Alkamel Manager (Alkamel-Straha.exe + Alkamel-Magazine.exe) and compiled Server Engine (Alkamel-Server.exe) in the same folder
           Copy-Item $exePath -Destination "$bundleDir\Alkamel-Magazine.exe" -Force
+          if (Test-Path "dist\Alkamel-Straha.exe") {
+            Copy-Item "dist\Alkamel-Straha.exe" -Destination "$bundleDir\Alkamel-Straha.exe" -Force
+          } else {
+            Copy-Item $exePath -Destination "$bundleDir\Alkamel-Straha.exe" -Force
+          }
           if (Test-Path "dist\Alkamel-Server.exe") {
             Copy-Item "dist\Alkamel-Server.exe" -Destination "$bundleDir\Alkamel-Server.exe" -Force
           }
@@ -200,6 +212,7 @@ jobs:
             "setup-and-run.bat",
             "start-magazine.bat",
             "firewall-setup.bat",
+            "maintenance.html",
             ".env.example",
             "README-AR.md",
             "README.md"
@@ -244,15 +257,22 @@ jobs:
           $manifest = Get-Content -Path "$bundleDir\build-manifest.json" -Raw | ConvertFrom-Json
 
           $mustExistInBundle = @(
+            "Alkamel-Straha.exe",
             "Alkamel-Magazine.exe",
             "server.js",
             "package.json",
+            "assets\straha.ico",
+            "assets\straha-logo.png",
+            "public\assets\straha-logo.png",
+            "public\assets\favicon.ico",
             "config\server.config.json",
             "database\index.js",
             "lib\db.js",
             "server\network.js",
             "public\index.html",
             "public\admin.html",
+            "public\maintenance.html",
+            "maintenance.html",
             "node_modules\sql.js\dist\sql-wasm.wasm",
             "sql-wasm.wasm",
             "setup-and-run.bat",

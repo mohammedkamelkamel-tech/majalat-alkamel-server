@@ -125,7 +125,13 @@ async function run() {
     'docs/04-تقرير-الاختبارات-النهائية.md',
     'node_modules/express/package.json',
     'node_modules/mime-types/package.json',
-    'node_modules/sql.js/dist/sql-wasm.wasm'
+    'node_modules/sql.js/dist/sql-wasm.wasm',
+    'maintenance.html',
+    'public/maintenance.html',
+    'assets/straha.ico',
+    'assets/straha-logo.png',
+    'public/assets/straha-logo.png',
+    'public/assets/favicon.ico'
   ];
 
   for (const rel of requiredFiles) {
@@ -136,7 +142,50 @@ async function run() {
     !fs.existsSync(path.join(RELEASE_DIR, 'node_modules', '@yao-pkg')),
     'Dev dependency @yao-pkg must NOT be bundled inside final release node_modules'
   );
-  console.log('✓ 1. Release layout, Windows 10 scripts, Arabic guides & lean bundled prod node_modules verified');
+
+  // Verify ICO header & PNG header signatures for unified branding assets
+  const icoBuf = fs.readFileSync(path.join(RELEASE_DIR, 'assets', 'straha.ico'));
+  const favBuf = fs.readFileSync(path.join(RELEASE_DIR, 'public', 'assets', 'favicon.ico'));
+  assert.strictEqual(icoBuf.readUInt16LE(0), 0, 'straha.ico reserved bytes must be 0');
+  assert.strictEqual(icoBuf.readUInt16LE(2), 1, 'straha.ico type must be 1 (ICO)');
+  assert.ok(icoBuf.readUInt16LE(4) >= 4, 'straha.ico must contain 4 embedded icon sizes (16/32/48/256)');
+  assert.strictEqual(favBuf.readUInt16LE(2), 1, 'favicon.ico must be a valid ICO file');
+  const logoPng = fs.readFileSync(path.join(RELEASE_DIR, 'public', 'assets', 'straha-logo.png'));
+  assert.strictEqual(logoPng.slice(0, 8).toString('hex'), '89504e470d0a1a0a', 'straha-logo.png must be a valid PNG file');
+
+  // Verify favicon & straha-logo.png references across index.html, admin.html & maintenance.html
+  for (const pageRel of ['public/index.html', 'public/admin.html', 'public/maintenance.html', 'maintenance.html']) {
+    const html = fs.readFileSync(path.join(RELEASE_DIR, pageRel), 'utf8');
+    assert.ok(html.includes('href="/assets/favicon.ico"'), `${pageRel} must include /assets/favicon.ico link`);
+    assert.ok(html.includes('href="/assets/straha-logo.png"'), `${pageRel} must include apple-touch-icon /assets/straha-logo.png`);
+    assert.ok(html.includes('/assets/straha-logo.png'), `${pageRel} must display /assets/straha-logo.png`);
+  }
+
+  // Verify offline Arabic maintenance page & Alkamel Manager offline/branding behavior
+  const maintRootHtml = fs.readFileSync(path.join(RELEASE_DIR, 'maintenance.html'), 'utf8');
+  const maintPublicHtml = fs.readFileSync(path.join(RELEASE_DIR, 'public', 'maintenance.html'), 'utf8');
+  for (const [label, html] of [['maintenance.html', maintRootHtml], ['public/maintenance.html', maintPublicHtml]]) {
+    assert.ok(
+      html.includes('الاستراحة في وضع الصيانة وسيتم فتحها قريباً'),
+      `${label} must display required Arabic maintenance headline`
+    );
+    assert.ok(html.includes('إعادة التحقق'), `${label} must include Arabic retry check button`);
+    assert.ok(html.includes('__ALKAMEL_CONFIG_START__'), `${label} must expose config injection marker`);
+    assert.ok(html.includes('/api/health'), `${label} must probe server health endpoint for auto-redirect`);
+  }
+  const managerCs = fs.readFileSync(path.join(SERVER_SRC_DIR, 'windows-gui', 'AlkamelManager.cs'), 'utf8');
+  assert.ok(managerCs.includes('OpenMagazineOrMaintenance'), 'AlkamelManager.cs must route magazine click through OpenMagazineOrMaintenance');
+  assert.ok(managerCs.includes('OpenLocalMaintenancePage'), 'AlkamelManager.cs must open local maintenance.html when server is stopped');
+  assert.ok(managerCs.includes('وضع الصيانة'), 'AlkamelManager.cs must display maintenance badge/status when stopped');
+  assert.ok(managerCs.includes('الاستراحة في وضع الصيانة وسيتم فتحها قريباً'), 'AlkamelManager.cs must embed Arabic maintenance fallback HTML');
+  assert.ok(managerCs.includes('straha.ico'), 'AlkamelManager.cs must load straha.ico for Manager window/taskbar icon');
+  assert.ok(managerCs.includes('straha-logo.png'), 'AlkamelManager.cs must display straha-logo.png in Manager top branding card');
+  assert.ok(
+    !/(?:^|[\s(=,+?:{\[])\$"/.test(managerCs),
+    'AlkamelManager.cs must stay strictly C# 5 compatible (no $"" string interpolation)'
+  );
+
+  console.log('✓ 1. Release layout, Windows 10 scripts, unified logo/ICO, offline maintenance page & lean prod node_modules verified');
 
   // 2. Check config defaults (10.10.10.10, editable port 3000, H:\افلام)
   const releaseCfg = JSON.parse(fs.readFileSync(path.join(RELEASE_DIR, 'config', 'server.config.json'), 'utf8'));
