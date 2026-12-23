@@ -1,54 +1,30 @@
 (() => {
   'use strict';
 
-  const DEFAULT_SHELVES = [
-    {
-      key: 'turkish',
-      title: 'الأحدث قسم المسلسلات التركية',
-      matchKeywords: ['تركي', 'تركية', 'turkish'],
-      icon: '🎬',
-      previewCards: [
-        { title: 'نصف الأم', year: '2026', views: 124 },
-        { title: 'المدينة البعيدة', year: '2026', views: 198 },
-        { title: 'محمد الفاتح سلطان', year: '2026', views: 265 },
-        { title: 'عاصفة الشرق', year: '2026', views: 94 }
-      ]
-    },
-    {
-      key: 'arabic',
-      title: 'الأحدث المسلسلات العربية',
-      matchKeywords: ['عربي', 'عربية', 'رمضان', 'مسلسلات', 'arabic'],
-      icon: '📺',
-      previewCards: [
-        { title: 'سكرة الحب', year: '2026', views: 176 },
-        { title: 'بيت بابا', year: '2026', views: 212 },
-        { title: 'حب أسود', year: '2026', views: 151 },
-        { title: 'دروب الأمل', year: '2026', views: 88 }
-      ]
-    },
+  const SHELF_PREFERENCES = [
     {
       key: 'movies',
-      title: 'الأحدث (قسم الأفلام)',
+      matchTypes: ['movies', 'video'],
       matchKeywords: ['أفلام', 'افلام', 'فيلم', 'movie', 'cinema'],
-      icon: '🎞️',
-      previewCards: [
-        { title: 'Permafrost', year: '2026', views: 310 },
-        { title: 'After the Silence', year: '2026', views: 224 },
-        { title: 'فيلم حدوتة', year: '2026', views: 185 },
-        { title: 'ليلة العبور', year: '2026', views: 132 }
-      ]
+      icon: '🎞️'
+    },
+    {
+      key: 'series',
+      matchTypes: ['series'],
+      matchKeywords: ['مسلسلات', 'مسلسل', 'رمضان', 'series'],
+      icon: '📺'
+    },
+    {
+      key: 'turkish',
+      matchTypes: ['series'],
+      matchKeywords: ['تركي', 'تركية', 'turkish'],
+      icon: '🎬'
     },
     {
       key: 'foreign',
-      title: 'الأحدث المسلسلات الأجنبية',
-      matchKeywords: ['أجنبي', 'اجنبي', 'أجنبية', 'اجنبية', 'foreign', 'series'],
-      icon: '🌍',
-      previewCards: [
-        { title: 'Final Table', year: '2026', views: 162 },
-        { title: 'Gift', year: '2026', views: 141 },
-        { title: 'Oh! My Guard', year: '2026', views: 193 },
-        { title: 'Night Watch', year: '2026', views: 118 }
-      ]
+      matchTypes: ['series', 'movies'],
+      matchKeywords: ['أجنبي', 'اجنبي', 'أجنبية', 'اجنبية', 'foreign'],
+      icon: '🌍'
     }
   ];
 
@@ -192,10 +168,31 @@
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
-  function matchSectionForShelf(shelf, sections, usedIds) {
-    const candidates = sections.filter((s) => !usedIds.has(s.id));
-    for (const kw of shelf.matchKeywords) {
-      const found = candidates.find((s) => getSectionTitle(s).toLowerCase().includes(kw.toLowerCase()));
+  function getRootSections(sections) {
+    const list = Array.isArray(sections) ? sections : [];
+    const roots = list.filter((s) => Number(s.depth || 0) === 0 && !s.parentId);
+    return roots.length > 0 ? roots : list;
+  }
+
+  function sectionIconFor(sec) {
+    const t = String((sec && (sec.sectionType || sec.type)) || '').toLowerCase();
+    if (t === 'movies' || t === 'video') return '🎞️';
+    if (t === 'series') return '📺';
+    if (t === 'audio') return '🎵';
+    if (t === 'apps') return '📦';
+    if (t === 'gallery') return '🖼️';
+    return '📂';
+  }
+
+  function matchSectionForShelf(pref, sections, usedIds) {
+    const candidates = sections.filter((s) => s && !usedIds.has(s.id));
+    for (const kw of pref.matchKeywords || []) {
+      const kwLower = kw.toLowerCase();
+      const found = candidates.find((s) => getSectionTitle(s).toLowerCase().includes(kwLower));
+      if (found) return found;
+    }
+    for (const tp of pref.matchTypes || []) {
+      const found = candidates.find((s) => String(s.sectionType || s.type || '').toLowerCase() === tp);
       if (found) return found;
     }
     return null;
@@ -204,27 +201,52 @@
   function renderPosterCard(item, fallbackIcon) {
     const imgSrc = item.posterUrl || item.mobileImageUrl || item.imageUrl || item.thumbUrl || '';
     const title = item.title || item.name || 'محتوى';
-    const year = item.releaseYear || item.year || (item.createdAt ? String(item.createdAt).slice(0, 4) : '2026');
+    const isSection = item.kind === 'section';
+    const kind = isSection ? 'section' : (item.type || 'item');
+    const itemsCount = Number(item.itemsCount ?? item.childCount ?? 0);
+    const metaRight = isSection
+      ? (itemsCount > 0 ? `${itemsCount} عنصر` : 'قسم')
+      : (item.releaseYear || item.year || (item.createdAt ? String(item.createdAt).slice(0, 4) : ''));
     const viewsText = formatViews(item.totalViews ?? item.views ?? 0);
-    const isPreview = Boolean(item._previewOnly);
-    const kind = item.kind === 'section' ? 'section' : (item.type || 'item');
     return `
-      <button type="button" class="sg-card" data-item-id="${esc(item.id || '')}" data-section-id="${esc(item.sectionId || '')}" data-item-kind="${esc(kind)}" data-preview-only="${isPreview ? '1' : '0'}" data-title="${esc(title)}">
+      <button type="button" class="sg-card" data-item-id="${esc(item.id || '')}" data-section-id="${esc(item.sectionId || (isSection ? item.id : ''))}" data-item-kind="${esc(kind)}" data-title="${esc(title)}">
         ${imgSrc
           ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" class="sg-card-img" loading="lazy" decoding="async" />`
-          : `<div class="sg-card-art">${esc(fallbackIcon || (kind === 'section' || kind === 'folder' ? '📁' : '🎬'))}</div>`
+          : `<div class="sg-card-art">${esc(fallbackIcon || (isSection || kind === 'folder' ? '📂' : '🎬'))}</div>`
         }
         <div class="sg-card-shade"></div>
-        ${item.isNew !== false ? '<span class="sg-badge-new">NEW</span>' : ''}
+        ${!isSection && item.isNew ? '<span class="sg-badge-new">NEW</span>' : ''}
         <div class="sg-card-info">
           <div class="sg-card-title">${esc(title)}</div>
           <div class="sg-card-meta">
             <span>👁 ${esc(viewsText)}</span>
-            <span>${esc(year)}</span>
+            ${metaRight ? `<span>${esc(metaRight)}</span>` : ''}
           </div>
         </div>
       </button>
     `;
+  }
+
+  function renderMainSections() {
+    const wrap = document.getElementById('sgMainSectionsWrap');
+    const grid = document.getElementById('sgMainSectionsGrid');
+    const countEl = document.getElementById('sgMainSectionsCount');
+    if (!wrap || !grid) return;
+
+    const roots = getRootSections(state.sections);
+    clearContainerMedia(grid);
+    if (!roots.length) {
+      wrap.classList.add('sg-hidden');
+      if (countEl) countEl.textContent = '';
+      return;
+    }
+
+    if (countEl) countEl.textContent = `${roots.length} قسم`;
+    grid.innerHTML = roots
+      .map((sec) => renderPosterCard({ ...sec, kind: 'section' }, sectionIconFor(sec)))
+      .join('');
+    bindFallbackImages(grid);
+    wrap.classList.remove('sg-hidden');
   }
 
   function renderMostViewed(rawList) {
@@ -251,73 +273,59 @@
     const container = document.getElementById('sgShelvesContainer');
     if (!container) return;
 
-    const sections = state.sections || [];
+    const allSections = Array.isArray(state.sections) ? state.sections : [];
+    const rootSections = getRootSections(allSections);
     const usedIds = new Set();
-    const shelvesPlan = [];
+    const orderedSections = [];
 
-    for (const def of DEFAULT_SHELVES) {
-      const matched = matchSectionForShelf(def, sections, usedIds);
-      if (matched) usedIds.add(matched.id);
-      const secTitle = matched ? getSectionTitle(matched) : '';
-      shelvesPlan.push({
-        title: secTitle ? `الأحدث ${secTitle}` : def.title,
-        section: matched,
-        icon: def.icon,
-        previewCards: def.previewCards
-      });
-    }
-
-    const remaining = sections.filter((s) => !usedIds.has(s.id)).slice(0, 8);
-    for (const sec of remaining) {
-      shelvesPlan.push({
-        title: `الأحدث ${getSectionTitle(sec)}`,
-        section: sec,
-        icon: '📂',
-        previewCards: []
-      });
-    }
-
-    const resolved = await Promise.all(shelvesPlan.map(async (shelf) => {
-      if (!shelf.section) {
-        return {
-          ...shelf,
-          cards: shelf.previewCards.map((c, idx) => ({
-            ...c,
-            id: `preview_${shelf.title}_${idx}`,
-            _previewOnly: true
-          }))
-        };
+    for (const pref of SHELF_PREFERENCES) {
+      const matched = matchSectionForShelf(pref, rootSections, usedIds) || matchSectionForShelf(pref, allSections, usedIds);
+      if (matched) {
+        usedIds.add(matched.id);
+        orderedSections.push({ section: matched, icon: pref.icon || sectionIconFor(matched) });
       }
+    }
+
+    for (const sec of rootSections) {
+      if (!usedIds.has(sec.id) && orderedSections.length < 12) {
+        usedIds.add(sec.id);
+        orderedSections.push({ section: sec, icon: sectionIconFor(sec) });
+      }
+    }
+
+    if (!orderedSections.length) {
+      clearContainerMedia(container);
+      container.innerHTML = '<div class="sg-empty-state">لا توجد أقسام مضافة في السيرفر حالياً. يمكنك إضافة الأقسام أو استعادة نسخة احتياطية من لوحة الإدارة.</div>';
+      return;
+    }
+
+    const resolved = await Promise.all(orderedSections.map(async ({ section, icon }) => {
       try {
-        const res = await apiGet(`/api/library/browse?sectionId=${encodeURIComponent(shelf.section.id)}&sort=newest&page=1&limit=10`, { useCache: true });
+        const res = await apiGet(`/api/library/browse?sectionId=${encodeURIComponent(section.id)}&sort=newest&page=1&limit=10`, { useCache: true });
         const items = Array.isArray(res.items) ? res.items : [];
-        if (items.length > 0) {
-          return { ...shelf, cards: items };
-        }
-      } catch (_e) {}
-      if (shelf.previewCards.length) {
         return {
-          ...shelf,
-          cards: shelf.previewCards.map((c, idx) => ({
-            ...c,
-            id: `preview_${shelf.section.id}_${idx}`,
-            sectionId: shelf.section.id,
-            _previewOnly: true
-          }))
+          title: `الأحدث — ${getSectionTitle(section)}`,
+          section,
+          icon,
+          cards: items
         };
+      } catch (_e) {
+        return { title: `الأحدث — ${getSectionTitle(section)}`, section, icon, cards: [] };
       }
-      return { ...shelf, cards: [] };
     }));
 
+    // Strictly hide any shelf with zero real items (never show fake preview cards)
     const nonEmpty = resolved.filter((s) => s.cards.length > 0);
     clearContainerMedia(container);
+    if (!nonEmpty.length) return;
+
     container.innerHTML = nonEmpty.map((shelf, idx) => {
-      const secTitle = shelf.section ? getSectionTitle(shelf.section) : shelf.title;
+      const secTitle = getSectionTitle(shelf.section);
       return `
         <section class="sg-shelf" data-shelf-idx="${idx}">
           <div class="sg-shelf-head">
             <h2 class="sg-shelf-title">${esc(shelf.title)}</h2>
-            <button type="button" class="sg-shelf-more" data-open-section="${esc(shelf.section ? shelf.section.id : '')}" data-open-title="${esc(secTitle)}" aria-label="عرض المزيد في ${esc(shelf.title)}">‹</button>
+            <button type="button" class="sg-shelf-more" data-open-section="${esc(shelf.section.id)}" data-open-title="${esc(secTitle)}" aria-label="عرض المزيد في ${esc(secTitle)}">‹</button>
           </div>
           <div class="sg-row-scroll">
             ${shelf.cards.map((it) => renderPosterCard(it, shelf.icon)).join('')}
@@ -329,21 +337,35 @@
   }
 
   function updateBottomShortcuts() {
-    const sections = state.sections || [];
+    const allSections = Array.isArray(state.sections) ? state.sections : [];
+    const rootSections = getRootSections(allSections);
     const used = new Set();
     const targets = [
-      matchSectionForShelf(DEFAULT_SHELVES[0], sections, used),
-      matchSectionForShelf(DEFAULT_SHELVES[1], sections, used),
-      matchSectionForShelf(DEFAULT_SHELVES[2], sections, used)
+      matchSectionForShelf(SHELF_PREFERENCES[0], rootSections, used) || matchSectionForShelf(SHELF_PREFERENCES[0], allSections, used),
+      matchSectionForShelf(SHELF_PREFERENCES[1], rootSections, used) || matchSectionForShelf(SHELF_PREFERENCES[1], allSections, used),
+      matchSectionForShelf(SHELF_PREFERENCES[2], rootSections, used) || matchSectionForShelf(SHELF_PREFERENCES[2], allSections, used)
     ];
     targets.forEach((s) => { if (s) used.add(s.id); });
-    const fallbackPool = sections.filter((s) => !used.has(s.id));
+    const fallbackPool = rootSections.filter((s) => !used.has(s.id)).concat(allSections.filter((s) => !used.has(s.id)));
     for (let i = 0; i < 3; i += 1) {
-      if (!targets[i] && fallbackPool.length) targets[i] = fallbackPool.shift();
+      if (!targets[i]) {
+        while (fallbackPool.length) {
+          const cand = fallbackPool.shift();
+          if (cand && !used.has(cand.id)) {
+            targets[i] = cand;
+            used.add(cand.id);
+            break;
+          }
+        }
+      }
       state.shortcuts[i] = targets[i] || null;
+      const btn = document.getElementById(`sgNavShort${i}`);
       const lbl = document.getElementById(`sgNavShortLabel${i}`);
-      if (lbl && targets[i]) {
-        lbl.textContent = getSectionTitle(targets[i]);
+      if (targets[i]) {
+        if (lbl) lbl.textContent = getSectionTitle(targets[i]);
+        if (btn) btn.classList.remove('sg-hidden');
+      } else if (btn) {
+        btn.classList.add('sg-hidden');
       }
     }
   }
@@ -864,28 +886,17 @@
         if (secId) {
           state.historyStack = [];
           openSectionOrFolder({ sectionId: secId, title: secTitle });
-        } else {
-          showToast('يمكنك ربط هذا الصف بإضافة القسم من لوحة الإدارة.');
         }
         return;
       }
 
       const card = e.target.closest('.sg-card');
       if (!card) return;
-      if (card.dataset.previewOnly === '1') {
-        const secId = card.dataset.sectionId;
-        if (secId) {
-          openSectionOrFolder({ sectionId: secId, title: card.dataset.title || 'القسم' });
-        } else {
-          showToast('بطاقة معاينة جاهزة — سيتم ربطها تلقائياً عند إضافة القسم أو استعادة النسخة.');
-        }
-        return;
-      }
       const itemId = card.dataset.itemId;
       const kind = card.dataset.itemKind;
       if (kind === 'section') {
         state.historyStack = [];
-        openSectionOrFolder({ sectionId: itemId, title: card.dataset.title || 'القسم' });
+        openSectionOrFolder({ sectionId: itemId || card.dataset.sectionId, title: card.dataset.title || 'القسم' });
       } else if (kind === 'folder') {
         state.historyStack.push({ ...state.browseCtx });
         openSectionOrFolder({ itemId, title: card.dataset.title || 'المجلد' });
@@ -993,6 +1004,10 @@
       if (topLiveBtn) {
         topLiveBtn.classList.toggle('sg-hidden', cfg && cfg.showLiveButton === false);
       }
+      const topLiveDot = document.getElementById('sgTopLiveDot');
+      if (topLiveDot) {
+        topLiveDot.classList.toggle('sg-hidden', !(cfg && Number(cfg.liveChannelsCount || 0) > 0));
+      }
       if (cfg && cfg.siteTagline && String(cfg.siteTagline).trim().length > 8) {
         const text = `${cfg.siteTagline} — تجديد المسلسلات والأفلام مستمر بشكل يومي على استراحة الكامل`;
         const t1 = document.getElementById('sgTickerText');
@@ -1010,9 +1025,11 @@
         });
       });
 
+      renderMainSections();
       renderMostViewed(rootBrowse.mostViewed);
     } catch (_e) {
       state.sections = [];
+      renderMainSections();
     }
 
     updateBottomShortcuts();

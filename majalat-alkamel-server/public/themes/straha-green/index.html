@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#081210" />
   <title>استراحة الكامل</title>
   <link rel="icon" type="image/png" href="/assets/straha-logo.png" />
-  <link rel="stylesheet" href="style.css?v=20261222-2" />
+  <link rel="stylesheet" href="style.css?v=20261223-1" />
 </head>
 <body class="sg-body">
   <!-- Top Sticky Header: Menu | Centered Brand | Notifications + LIVE -->
@@ -30,18 +30,19 @@
       </a>
 
       <div class="sg-header-actions">
-        <button type="button" class="sg-icon-btn sg-notif-btn" id="sgNotifBtn" aria-label="الإشعارات">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button type="button" class="sg-icon-btn sg-notif-btn" id="sgNotifBtn" aria-label="الإشعارات" title="الإشعارات">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
             <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
           </svg>
           <span id="sgNotifBadge" class="sg-notif-badge sg-hidden">0</span>
         </button>
-        <button type="button" class="sg-live-btn" id="sgTopLiveBtn" aria-label="البث المباشر LIVE">
+        <button type="button" class="sg-live-btn" id="sgTopLiveBtn" aria-label="البث المباشر LIVE" title="البث المباشر TV">
           <span class="sg-live-tv-icon" aria-hidden="true">
             <span class="sg-live-ant"></span>
             <span class="sg-live-screen">LIVE</span>
           </span>
+          <span id="sgTopLiveDot" class="sg-live-dot sg-hidden" aria-hidden="true"></span>
         </button>
       </div>
     </div>
@@ -114,6 +115,15 @@
         <span>اضغط هنا لتحميل تطبيق استراحة الكامل من Google Play</span>
       </button>
 
+      <!-- Real Main Sections Grid from Database -->
+      <section id="sgMainSectionsWrap" class="sg-shelf sg-hidden" aria-label="الأقسام الرئيسية">
+        <div class="sg-shelf-head">
+          <h2 class="sg-shelf-title">📂 الأقسام الرئيسية</h2>
+          <span id="sgMainSectionsCount" class="sg-sections-count"></span>
+        </div>
+        <div id="sgMainSectionsGrid" class="sg-main-sections-grid"></div>
+      </section>
+
       <!-- Most Viewed (Strictly Max 4 Sections/Series Cards) -->
       <section id="sgMostViewedWrap" class="sg-shelf sg-hidden" aria-label="الأكثر مشاهدة">
         <div class="sg-shelf-head">
@@ -123,7 +133,7 @@
         <div id="sgMostViewedGrid" class="sg-most-viewed-grid"></div>
       </section>
 
-      <!-- Dynamic Latest Shelves ("الأحدث") -->
+      <!-- Dynamic Latest Shelves ("الأحدث") Built Strictly From Real Database Sections -->
       <div id="sgShelvesContainer" class="sg-shelves"></div>
     </section>
 
@@ -292,6 +302,6 @@
 
   <div id="sgToast" class="sg-toast sg-hidden" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261222-3" defer></script>
+  <script src="app.js?v=20261223-1" defer></script>
 </body>
 </html>

@@ -109,15 +109,16 @@ body.sg-body {
 .sg-header-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .sg-icon-btn {
   width: 38px;
   height: 38px;
   border-radius: 9px;
-  border: 1px solid rgba(158, 179, 170, 0.22);
-  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(158, 179, 170, 0.24);
+  background: rgba(255, 255, 255, 0.05);
   color: var(--sg-text);
   display: inline-flex;
   align-items: center;
@@ -125,6 +126,7 @@ body.sg-body {
   cursor: pointer;
   font-size: 15px;
   position: relative;
+  flex-shrink: 0;
 }
 
 .sg-notif-badge {
@@ -142,9 +144,12 @@ body.sg-body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  line-height: 1;
+  pointer-events: none;
 }
 
 .sg-live-btn {
+  position: relative;
   height: 38px;
   padding: 0 8px;
   border-radius: 9px;
@@ -155,6 +160,19 @@ body.sg-body {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sg-live-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sg-red);
+  border: 1.5px solid #08100e;
+  pointer-events: none;
 }
 
 .sg-live-tv-icon {
@@ -173,12 +191,73 @@ body.sg-body {
 }
 
 .sg-live-screen {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 900;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.35px;
   padding: 2px 4px;
   border: 1.3px solid var(--sg-green-bright);
   border-radius: 4px;
+}
+
+.sg-sections-count {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--sg-muted);
+}
+
+.sg-main-sections-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sg-main-sections-grid .sg-card {
+  width: 100%;
+  flex: none;
+  height: 158px;
+}
+
+@media (max-width: 440px) {
+  .sg-header-inner {
+    padding: 0 8px;
+    gap: 5px;
+  }
+  .sg-brand {
+    gap: 6px;
+  }
+  .sg-brand-hex {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+  .sg-brand-logo {
+    width: 22px;
+    height: 22px;
+  }
+  .sg-brand-name {
+    font-size: 15px;
+  }
+  .sg-header-actions {
+    gap: 4px;
+  }
+  .sg-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .sg-live-btn {
+    height: 34px;
+    padding: 0 6px;
+  }
+  .sg-live-screen {
+    font-size: 9.5px;
+    padding: 1.5px 3.5px;
+  }
+}
+
+@media (max-width: 350px) {
+  .sg-brand-name {
+    font-size: 13.5px;
+  }
 }
 
 /* Main Container */
@@ -1035,12 +1114,14 @@ html.sg-has-pseudo-fs .sg-modal-card {
   background: #08100e;
   border-top: 1px solid rgba(34, 197, 94, 0.26);
   z-index: 65;
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: flex;
+  align-items: stretch;
+  justify-content: space-around;
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .sg-nav-item {
+  flex: 1 1 0;
   border: none;
   background: transparent;
   color: var(--sg-muted);
@@ -1121,8 +1202,12 @@ html.sg-has-pseudo-fs .sg-modal-card {
   .sg-phone-frame {
     width: 148px;
   }
-  .sg-most-viewed-grid {
+  .sg-most-viewed-grid,
+  .sg-main-sections-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .sg-main-sections-grid .sg-card {
+    height: 180px;
   }
   .sg-card {
     flex: 0 0 160px;
@@ -1139,7 +1224,8 @@ html.sg-has-pseudo-fs .sg-modal-card {
 }
 
 @media (min-width: 1024px) {
-  .sg-grid {
+  .sg-grid,
+  .sg-main-sections-grid {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }

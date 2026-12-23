@@ -2798,8 +2798,18 @@ app.get(/^\/themes\/([a-z0-9][a-z0-9_-]{1,60})(?:\/(.*))?$/i, (req, res) => {
   let stat;
   try { stat = fs.statSync(assetPath); } catch (_e) { return res.status(404).send('Not Found'); }
   if (!stat.isFile()) return res.status(404).send('Not Found');
-  if (assetPath.toLowerCase().endsWith('.html') || assetPath.toLowerCase().endsWith('.htm')) {
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  const lowerPath = assetPath.toLowerCase();
+  const hasVersionToken = Boolean(req.query && req.query.v);
+  if (lowerPath.endsWith('.html') || lowerPath.endsWith('.htm')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+  } else if (/\.(css|js)$/i.test(lowerPath)) {
+    res.setHeader(
+      'Cache-Control',
+      hasVersionToken
+        ? 'public, max-age=604800, stale-while-revalidate=86400'
+        : 'no-cache, must-revalidate'
+    );
   } else {
     res.setHeader('Cache-Control', 'public, max-age=604800');
   }
@@ -2809,9 +2819,11 @@ app.get(/^\/themes\/([a-z0-9][a-z0-9_-]{1,60})(?:\/(.*))?$/i, (req, res) => {
 
 // Dynamic Portal Home Page: serves currently active theme (or admin previewTheme) immediately without server restart
 const serveActivePortalRoot = (req, res) => {
-  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   if (!db) {
-    return res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+    return res.sendFile(path.join(PUBLIC_DIR, 'index.html'), { etag: false, lastModified: false });
   }
   let requestedThemeId = '';
   const previewParam = String(req.query?.previewTheme || '').trim();
@@ -2825,13 +2837,13 @@ const serveActivePortalRoot = (req, res) => {
     const resolved = resolvePortalIndexResponse(db, activeThemesDir, PUBLIC_DIR, requestedThemeId);
     res.setHeader('X-Alkamel-Theme', resolved.themeId);
     if (resolved.isDefault || resolved.html === null) {
-      return res.sendFile(resolved.filePath);
+      return res.sendFile(resolved.filePath, { etag: false, lastModified: false });
     }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     return res.send(resolved.html);
   } catch (err) {
     logger.warn('تعذر تحميل الواجهة المخصصة — تم الرجوع تلقائياً للواجهة الافتراضية', { error: err.message });
-    return res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+    return res.sendFile(path.join(PUBLIC_DIR, 'index.html'), { etag: false, lastModified: false });
   }
 };
 app.get('/', serveActivePortalRoot);

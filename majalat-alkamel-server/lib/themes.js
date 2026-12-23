@@ -51,6 +51,13 @@ function resolveThemeDir(themesRootDir, themeId, builtinThemesRootDir = '') {
   if (!THEME_ID_RE.test(safeId) || safeId === DEFAULT_THEME_ID) {
     return null;
   }
+  if (BUILTIN_THEME_MAP.has(safeId) && builtinThemesRootDir) {
+    const builtinRoot = path.resolve(builtinThemesRootDir);
+    const builtinFull = path.resolve(builtinRoot, safeId);
+    if (builtinFull.startsWith(builtinRoot + path.sep) && fs.existsSync(builtinFull)) {
+      return builtinFull;
+    }
+  }
   const root = path.resolve(themesRootDir);
   const full = path.resolve(root, safeId);
   if (!full.startsWith(root + path.sep)) {
@@ -58,13 +65,6 @@ function resolveThemeDir(themesRootDir, themeId, builtinThemesRootDir = '') {
   }
   if (fs.existsSync(full)) {
     return full;
-  }
-  if (BUILTIN_THEME_MAP.has(safeId) && builtinThemesRootDir) {
-    const builtinRoot = path.resolve(builtinThemesRootDir);
-    const builtinFull = path.resolve(builtinRoot, safeId);
-    if (builtinFull.startsWith(builtinRoot + path.sep) && fs.existsSync(builtinFull)) {
-      return builtinFull;
-    }
   }
   return full;
 }

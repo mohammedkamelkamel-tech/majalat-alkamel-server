@@ -812,19 +812,27 @@ async function run() {
       greenCssText.includes('is-pseudo-fullscreen'),
       'straha-green CSS must disable blur/marquee on mobile, avoid brand truncation, and support fullscreen'
     );
-    const greenJsRes = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261222-2' });
+    const greenJsRes = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261223-1' });
     assert.strictEqual(greenJsRes.status, 200);
     assert.ok(!/vlc:\/\/|intent:\/\/|mx\s*player/i.test(greenJsRes.body), 'straha-green JS must contain zero VLC/MX Player code');
+    assert.ok(
+      !greenJsRes.body.includes('_previewOnly') &&
+      !greenJsRes.body.includes('previewCards') &&
+      !greenJsRes.body.includes('بطاقة معاينة جاهزة'),
+      'straha-green JS must NOT contain any fake preview cards or preview-only toast'
+    );
     assert.ok(
       greenJsRes.body.includes('/api/favorites') &&
       greenJsRes.body.includes('/api/playback/progress') &&
       greenJsRes.body.includes('/api/public/reports') &&
       greenJsRes.body.includes('/api/notifications/bootstrap') &&
+      greenJsRes.body.includes('renderMainSections') &&
+      greenJsRes.body.includes('sgTopLiveDot') &&
       greenJsRes.body.includes('toggleShellFullscreen') &&
       greenJsRes.body.includes('clearContainerMedia') &&
       greenJsRes.body.includes('routeCache') &&
       greenJsRes.body.includes('.slice(0, 4)'),
-      'straha-green JS must unify all core APIs, 4-card Most Viewed cap, fullscreen, routeCache & DOM media cleanup'
+      'straha-green JS must unify all core APIs, real Main Sections, 4-card Most Viewed cap, fullscreen, routeCache & DOM media cleanup'
     );
 
     // Activate built-in straha-green live & verify immediate switch + delete protection
@@ -836,20 +844,36 @@ async function run() {
     });
     assert.strictEqual(actGreenRes.status, 200);
     assert.strictEqual(actGreenRes.json.activeThemeId, 'straha-green');
+    // Regression guard: a stale on-disk straha-green folder in runtime themesDir must NEVER shadow the bundled built-in theme
+    const staleGreenDir = path.join(tmpThemes, 'straha-green');
+    fs.mkdirSync(staleGreenDir, { recursive: true });
+    fs.writeFileSync(path.join(staleGreenDir, 'index.html'), '<html><body>STALE_DISK_THEME_SHOULD_NOT_LOAD</body></html>', 'utf8');
+    fs.writeFileSync(path.join(staleGreenDir, 'app.js'), 'console.log("STALE_DISK_JS");', 'utf8');
+
     const liveGreenRoot = await httpRequest({ port, reqPath: '/' });
     assert.strictEqual(liveGreenRoot.status, 200);
     assert.strictEqual(liveGreenRoot.headers['x-alkamel-theme'], 'straha-green');
+    assert.ok(String(liveGreenRoot.headers['cache-control'] || '').includes('no-store'), 'Portal root / must disable stale HTML caching');
+    assert.ok(!liveGreenRoot.body.includes('STALE_DISK_THEME_SHOULD_NOT_LOAD'), 'Built-in straha-green must never be shadowed by stale runtime disk copy');
+    const freshGreenJsAfterStale = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261223-1' });
+    assert.strictEqual(freshGreenJsAfterStale.status, 200);
+    assert.ok(!freshGreenJsAfterStale.body.includes('STALE_DISK_JS') && freshGreenJsAfterStale.body.includes('renderMainSections'), 'Built-in straha-green assets must always serve from bundled build');
+    fs.rmSync(staleGreenDir, { recursive: true, force: true });
+
     const sgNotifIdx = liveGreenRoot.body.indexOf('id="sgNotifBtn"');
     const sgLiveIdx = liveGreenRoot.body.indexOf('id="sgTopLiveBtn"');
     assert.ok(
       liveGreenRoot.body.includes('<base href="/themes/straha-green/"') &&
       liveGreenRoot.body.includes('id="sgBottomNav"') &&
+      liveGreenRoot.body.includes('id="sgMainSectionsWrap"') &&
+      liveGreenRoot.body.includes('id="sgMainSectionsGrid"') &&
       liveGreenRoot.body.includes('id="sgMostViewedWrap"') &&
+      liveGreenRoot.body.includes('id="sgTopLiveDot"') &&
       liveGreenRoot.body.includes('id="sgFsBtn"') &&
       sgNotifIdx > 0 && sgLiveIdx > 0 && Math.abs(sgLiveIdx - sgNotifIdx) < 900 &&
       liveGreenRoot.body.includes('تطبيق استراحة الكامل الرسمي') &&
       !/vlc:\/\/|intent:\/\/|mx\s*player/i.test(liveGreenRoot.body),
-      'Root / must immediately serve built-in straha-green theme cleanly with Notifications beside LIVE, Most Viewed, Fullscreen & zero VLC/MX Player'
+      'Root / must immediately serve built-in straha-green theme cleanly with real Main Sections, Notifications beside LIVE, Most Viewed, Fullscreen & zero VLC/MX Player'
     );
 
     // Switch back to default & verify built-in straha-green cannot be deleted
