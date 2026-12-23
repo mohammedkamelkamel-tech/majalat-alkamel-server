@@ -1084,18 +1084,32 @@ async function run() {
 
     console.log('✓ 9. Portal Theme Manager (ZIP/HTML upload, Zip-Slip/EXE rejection, admin preview, instant live switch, delete guards & cleanup) verified');
 
-    // 3i. Admin Notifications & Announcements UI Layout + Live API Refresh + Header LIVE Toggle Across Both Themes
+    // 3i. Admin Notifications & Announcements Isolated CSS + Cache-Busting + Uncached /admin Routes + Header LIVE Toggle Across Both Themes
     assert.ok(
-      admHtml.includes('.stats-grid {') &&
-      admHtml.includes('.stat-card {') &&
-      admHtml.includes('.form-grid {') &&
-      admHtml.includes('.checkbox-row {') &&
-      admHtml.includes('box-sizing: border-box;') &&
-      admHtml.includes('color-scheme: dark;') &&
-      admHtml.includes('.topbar-mobile-brand img {') &&
-      admHtml.includes('max-width: 32px;'),
-      'admin.html must define responsive CSS for stats-grid, stat-card, dark form-grid inputs, checkbox-row, and bounded topbar logo'
+      admHtml.includes('id="admin-notifications-tab"') &&
+      admHtml.includes('class="panel notif-panel"') &&
+      admHtml.includes('/assets/css/admin-notifications.css?v=20261223-1') &&
+      admHtml.includes('/assets/js/admin-reports.js?v=20261223-1') &&
+      admHtml.includes('admin-view-announcements'),
+      'admin.html must isolate notifications tab under #admin-notifications-tab .notif-panel and load cache-busted CSS/JS'
     );
+    const notifCssRes = await httpRequest({ port, reqPath: '/assets/css/admin-notifications.css?v=20261223-1' });
+    assert.strictEqual(notifCssRes.status, 200, 'admin-notifications.css must be served');
+    assert.ok(
+      notifCssRes.body.includes('#admin-notifications-tab .notif-panel') &&
+      notifCssRes.body.includes('box-sizing: border-box !important') &&
+      notifCssRes.body.includes('background-color: #0e1422 !important') &&
+      notifCssRes.body.includes('grid-template-columns: repeat(4, minmax(0, 1fr)) !important') &&
+      notifCssRes.body.includes('grid-template-columns: repeat(2, minmax(0, 1fr)) !important') &&
+      notifCssRes.body.includes('max-width: 32px !important'),
+      'admin-notifications.css must enforce isolated dark inputs, 2x2 mobile / 4-col desktop stats grid, and bounded topbar logo'
+    );
+    for (const adminRoute of ['/admin', '/admin/announcements', '/admin.html']) {
+      const rAdmin = await httpRequest({ port, reqPath: adminRoute });
+      assert.strictEqual(rAdmin.status, 200, `${adminRoute} must return 200`);
+      assert.ok(String(rAdmin.headers['cache-control'] || '').includes('no-store'), `${adminRoute} must disable caching (no-store)`);
+      assert.ok(Boolean(rAdmin.headers['x-alkamel-admin-rev']), `${adminRoute} must emit X-Alkamel-Admin-Rev header`);
+    }
     assert.ok(
       greenJsRes.body.includes("getElementById('sgTopLiveBtn')") &&
       greenJsRes.body.includes('cfg.showLiveButton === false'),

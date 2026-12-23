@@ -1,0 +1,379 @@
+/* ============================================================================
+   استراحة الكامل — Isolated Styling for Admin Notifications & Announcements Tab
+   Scoped strictly to #admin-notifications-tab and .admin-view-announcements
+   ============================================================================ */
+
+/* Prevent topbar logo or SVG from inflating or overlapping search/nav buttons */
+.topbar {
+  min-height: 60px;
+}
+
+.topbar img,
+.topbar-mobile-brand img,
+body.admin-view-announcements .topbar img,
+body.admin-view-announcements .topbar-mobile-brand img {
+  width: 32px !important;
+  height: 32px !important;
+  max-width: 32px !important;
+  max-height: 32px !important;
+  min-width: 32px !important;
+  min-height: 32px !important;
+  flex-shrink: 0 !important;
+  object-fit: cover !important;
+}
+
+.topbar svg,
+body.admin-view-announcements .topbar svg {
+  max-width: 22px !important;
+  max-height: 22px !important;
+  flex-shrink: 0 !important;
+}
+
+.topbar-mobile-brand,
+body.admin-view-announcements .topbar-mobile-brand {
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+
+body.admin-view-announcements .topbar-right {
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Isolated Notifications & Announcements Tab Container */
+#admin-notifications-tab {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  overflow-x: hidden !important;
+  color: #f1f5f9 !important;
+  direction: rtl;
+}
+
+#admin-notifications-tab *,
+#admin-notifications-tab *::before,
+#admin-notifications-tab *::after {
+  box-sizing: border-box !important;
+}
+
+/* Header Row */
+#admin-notifications-tab .notif-view-head {
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  flex-wrap: wrap !important;
+  gap: 12px !important;
+  margin-bottom: 18px !important;
+  width: 100% !important;
+}
+
+#admin-notifications-tab .notif-view-head-text {
+  flex: 1 1 260px !important;
+  min-width: 0 !important;
+}
+
+#admin-notifications-tab .notif-view-head h2 {
+  margin: 0 0 6px !important;
+  font-size: 22px !important;
+  font-weight: 800 !important;
+  color: #f8fafc !important;
+  line-height: 1.3 !important;
+}
+
+#admin-notifications-tab .notif-view-head .muted {
+  margin: 0 !important;
+  font-size: 13px !important;
+  color: #94a3b8 !important;
+  line-height: 1.6 !important;
+}
+
+/* 4 Responsive Statistics Cards (4 cols desktop -> 2x2 mobile) */
+#admin-notifications-tab .notif-stats-grid {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+  margin: 0 0 18px !important;
+  width: 100% !important;
+}
+
+#admin-notifications-tab .notif-stat-card {
+  background: #1c253b !important;
+  border: 1px solid rgba(148, 163, 184, 0.22) !important;
+  border-radius: 14px !important;
+  padding: 14px 16px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  min-width: 0 !important;
+  box-shadow: 0 6px 18px rgba(2, 6, 23, 0.24) !important;
+}
+
+#admin-notifications-tab .notif-stat-label {
+  font-size: 12.5px !important;
+  font-weight: 700 !important;
+  color: #94a3b8 !important;
+  line-height: 1.4 !important;
+}
+
+#admin-notifications-tab .notif-stat-value {
+  font-size: 26px !important;
+  font-weight: 900 !important;
+  color: #f8fafc !important;
+  line-height: 1.15 !important;
+}
+
+#admin-notifications-tab .notif-stat-value.is-green { color: #22c55e !important; }
+#admin-notifications-tab .notif-stat-value.is-sky { color: #38bdf8 !important; }
+#admin-notifications-tab .notif-stat-value.is-amber { color: #f59e0b !important; }
+
+/* Scoped Panels */
+#admin-notifications-tab .notif-panel {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  background: #192237 !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  border-radius: 16px !important;
+  padding: 20px !important;
+  margin: 0 0 18px !important;
+  overflow: hidden !important;
+}
+
+#admin-notifications-tab .notif-panel:last-child {
+  margin-bottom: 0 !important;
+}
+
+#admin-notifications-tab .notif-panel h3 {
+  margin: 0 0 16px !important;
+  font-size: 16.5px !important;
+  font-weight: 800 !important;
+  color: #f8fafc !important;
+  line-height: 1.35 !important;
+}
+
+/* Responsive Form Grid */
+#admin-notifications-tab .notif-panel .notif-form-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 14px 16px !important;
+  align-items: start !important;
+  width: 100% !important;
+}
+
+#admin-notifications-tab .notif-panel .notif-field {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+#admin-notifications-tab .notif-panel .notif-field-full {
+  grid-column: 1 / -1 !important;
+}
+
+#admin-notifications-tab .notif-panel .notif-field > label {
+  display: block !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  color: #cbd5e1 !important;
+  line-height: 1.45 !important;
+  margin: 0 !important;
+}
+
+/* Force Dark Full-Width Styling on ALL Form Inputs, Selects, Textareas & File Inputs */
+#admin-notifications-tab .notif-panel input:not([type="checkbox"]):not([type="radio"]),
+#admin-notifications-tab .notif-panel textarea,
+#admin-notifications-tab .notif-panel select,
+#admin-notifications-tab .notif-panel input[type="file"] {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  background: #0e1422 !important;
+  background-color: #0e1422 !important;
+  color: #f8fafc !important;
+  -webkit-text-fill-color: #f8fafc !important;
+  border: 1px solid rgba(148, 163, 184, 0.3) !important;
+  border-radius: 10px !important;
+  padding: 10px 12px !important;
+  margin: 0 !important;
+  font-size: 13.5px !important;
+  font-family: inherit !important;
+  line-height: 1.5 !important;
+  outline: none !important;
+  color-scheme: dark !important;
+  box-shadow: none !important;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease !important;
+}
+
+#admin-notifications-tab .notif-panel input::placeholder,
+#admin-notifications-tab .notif-panel textarea::placeholder {
+  color: #94a3b8 !important;
+  -webkit-text-fill-color: #94a3b8 !important;
+  opacity: 1 !important;
+}
+
+#admin-notifications-tab .notif-panel input:-webkit-autofill,
+#admin-notifications-tab .notif-panel input:-webkit-autofill:hover,
+#admin-notifications-tab .notif-panel input:-webkit-autofill:focus,
+#admin-notifications-tab .notif-panel textarea:-webkit-autofill,
+#admin-notifications-tab .notif-panel select:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #0e1422 inset !important;
+  box-shadow: 0 0 0 1000px #0e1422 inset !important;
+  -webkit-text-fill-color: #f8fafc !important;
+  caret-color: #f8fafc !important;
+}
+
+#admin-notifications-tab .notif-panel select {
+  cursor: pointer !important;
+  min-height: 42px !important;
+}
+
+#admin-notifications-tab .notif-panel select option,
+#admin-notifications-tab .notif-panel select optgroup {
+  background: #111827 !important;
+  background-color: #111827 !important;
+  color: #f8fafc !important;
+}
+
+#admin-notifications-tab .notif-panel textarea {
+  resize: vertical !important;
+  min-height: 90px !important;
+}
+
+#admin-notifications-tab .notif-panel input:not([type="checkbox"]):not([type="radio"]):focus,
+#admin-notifications-tab .notif-panel textarea:focus,
+#admin-notifications-tab .notif-panel select:focus {
+  border-color: #6366f1 !important;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25) !important;
+}
+
+#admin-notifications-tab .notif-panel input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.88) !important;
+  cursor: pointer !important;
+}
+
+#admin-notifications-tab .notif-panel input[type="file"] {
+  padding: 8px 10px !important;
+  cursor: pointer !important;
+}
+
+#admin-notifications-tab .notif-panel input[type="file"]::file-selector-button {
+  background: rgba(99, 102, 241, 0.24) !important;
+  color: #f1f5f9 !important;
+  border: 1px solid rgba(129, 140, 248, 0.5) !important;
+  border-radius: 8px !important;
+  padding: 6px 12px !important;
+  margin-left: 10px !important;
+  font-family: inherit !important;
+  font-size: 12.5px !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+}
+
+#admin-notifications-tab .notif-panel input[type="file"]::file-selector-button:hover {
+  background: rgba(99, 102, 241, 0.38) !important;
+}
+
+#admin-notifications-tab .notif-panel .notif-quick-select {
+  margin-top: 6px !important;
+}
+
+/* Checkboxes as clean dark toggle rows */
+#admin-notifications-tab .notif-panel .notif-checkbox-row {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  padding: 11px 13px !important;
+  border-radius: 10px !important;
+  background: rgba(15, 23, 42, 0.72) !important;
+  border: 1px solid rgba(148, 163, 184, 0.24) !important;
+  color: #f1f5f9 !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  line-height: 1.45 !important;
+  cursor: pointer !important;
+  user-select: none !important;
+  margin: 0 !important;
+}
+
+#admin-notifications-tab .notif-panel .notif-checkbox-row:hover {
+  border-color: rgba(99, 102, 241, 0.52) !important;
+}
+
+#admin-notifications-tab .notif-panel .notif-checkbox-row input[type="checkbox"] {
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  margin: 0 !important;
+  flex-shrink: 0 !important;
+  accent-color: #6366f1 !important;
+  cursor: pointer !important;
+}
+
+#admin-notifications-tab .notif-panel .notif-form-actions {
+  margin-top: 16px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 10px !important;
+  flex-wrap: wrap !important;
+}
+
+#admin-notifications-tab .notif-panel .notif-image-status {
+  font-size: 12px !important;
+  color: #94a3b8 !important;
+  margin-top: 4px !important;
+  min-height: 16px;
+}
+
+#admin-notifications-tab .notif-log-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 10px !important;
+  width: 100% !important;
+}
+
+/* Responsive Breakpoints: 2x2 Stats Grid on Mobile/Tablet + Single Column Forms on Mobile */
+@media (max-width: 960px) {
+  #admin-notifications-tab .notif-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+}
+
+@media (max-width: 768px) {
+  #admin-notifications-tab .notif-panel {
+    padding: 15px 14px !important;
+    border-radius: 14px !important;
+  }
+
+  #admin-notifications-tab .notif-panel .notif-form-grid {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+
+  #admin-notifications-tab .notif-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+
+  #admin-notifications-tab .notif-stat-card {
+    padding: 12px 13px !important;
+  }
+
+  #admin-notifications-tab .notif-stat-value {
+    font-size: 22px !important;
+  }
+
+  #admin-notifications-tab .notif-view-head h2 {
+    font-size: 19px !important;
+  }
+}

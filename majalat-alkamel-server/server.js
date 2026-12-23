@@ -2837,6 +2837,16 @@ const serveActivePortalRoot = (req, res) => {
 app.get('/', serveActivePortalRoot);
 app.get('/index.html', serveActivePortalRoot);
 
+const ADMIN_UI_REV = '20261223-1';
+function serveAdminSpaPage(_req, res) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('X-Alkamel-Admin-Rev', ADMIN_UI_REV);
+  return res.sendFile(path.join(PUBLIC_DIR, 'admin.html'), { etag: false, lastModified: false });
+}
+app.get('/admin.html', serveAdminSpaPage);
+
 app.use(express.static(PUBLIC_DIR, {
   index: 'index.html',
   dotfiles: 'deny',
@@ -7978,10 +7988,7 @@ app.delete('/api/admin/messages/:id', requireAdminAuth, requirePermission('reque
 // ============================================================================
 // 15. Admin SPA Routes (/admin, /admin/sections, etc.)
 // ============================================================================
-app.get(['/admin', '/admin/*'], (_req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  res.sendFile(path.join(PUBLIC_DIR, 'admin.html'));
-});
+app.get(['/admin', '/admin/*'], serveAdminSpaPage);
 app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: 'نقطة الـ API المطلوبة غير موجودة.' }));
 app.use(logger.errorMiddleware());
 

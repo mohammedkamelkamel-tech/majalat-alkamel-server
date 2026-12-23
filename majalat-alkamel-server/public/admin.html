@@ -2013,6 +2013,7 @@
       }
     }
   </style>
+  <link rel="stylesheet" href="/assets/css/admin-notifications.css?v=20261223-1" />
 </head>
 <body>
 
@@ -2653,7 +2654,7 @@
 
 <div id="toastWrap" class="toast-wrap"></div>
 
-<script src="/assets/js/admin-reports.js"></script>
+<script src="/assets/js/admin-reports.js?v=20261223-1"></script>
 <script>
   // ==========================================================================
   // 1. State, Auth & API Helper (Absolute paths for /admin & /admin/sections)
@@ -3157,6 +3158,7 @@
   // 5. View Router
   // ==========================================================================
   async function renderCurrentView() {
+    document.body.classList.toggle('admin-view-announcements', state.view === 'announcements');
     const container = document.getElementById('viewContainer');
     container.innerHTML = `<div class="empty-state">جاري تحميل البيانات...</div>`;
     try {
@@ -6802,164 +6804,166 @@
     const users = Array.isArray(overview.users) ? overview.users : [];
 
     el.innerHTML = `
-      <div class="view-head">
-        <div>
-          <h2>الإشعارات والإعلانات الداخلية</h2>
-          <p class="muted">تحكم كامل بالإشعارات الفورية داخل الصفحة، إشعارات نشر المحتوى الجديد، والنوافذ الإعلانية المجدولة مع منع التكرار المزعج.</p>
+      <div id="admin-notifications-tab" class="admin-notif-scope">
+        <div class="view-head notif-view-head">
+          <div class="notif-view-head-text">
+            <h2>الإشعارات والإعلانات الداخلية</h2>
+            <p class="muted">تحكم كامل بالإشعارات الفورية داخل الصفحة، إشعارات نشر المحتوى الجديد، والنوافذ الإعلانية المجدولة مع منع التكرار المزعج.</p>
+          </div>
+          <button type="button" class="btn btn-sky" onclick="renderCurrentView()">↻ تحديث البيانات</button>
         </div>
-        <button type="button" class="btn btn-sky" onclick="renderCurrentView()">↻ تحديث البيانات</button>
-      </div>
 
-      <div class="stats-grid" style="margin-bottom:18px;">
-        <div class="stat-card"><div class="stat-label">إعلانات نشطة الآن</div><div class="stat-value" style="color:var(--green);">${Number(stats.activeAnnouncements || 0)}</div></div>
-        <div class="stat-card"><div class="stat-label">إعلانات مجدولة</div><div class="stat-value" style="color:var(--sky);">${Number(stats.scheduledAnnouncements || 0)}</div></div>
-        <div class="stat-card"><div class="stat-label">متوقفة أو منتهية</div><div class="stat-value" style="color:var(--amber);">${Number((stats.stoppedAnnouncements || 0) + (stats.expiredAnnouncements || 0))}</div></div>
-        <div class="stat-card"><div class="stat-label">إجمالي الإشعارات</div><div class="stat-value">${Number(stats.totalNotifications || 0)}</div></div>
-      </div>
+        <div class="stats-grid notif-stats-grid">
+          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إعلانات نشطة الآن</div><div class="stat-value notif-stat-value is-green">${Number(stats.activeAnnouncements || 0)}</div></div>
+          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إعلانات مجدولة</div><div class="stat-value notif-stat-value is-sky">${Number(stats.scheduledAnnouncements || 0)}</div></div>
+          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">متوقفة أو منتهية</div><div class="stat-value notif-stat-value is-amber">${Number((stats.stoppedAnnouncements || 0) + (stats.expiredAnnouncements || 0))}</div></div>
+          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إجمالي الإشعارات</div><div class="stat-value notif-stat-value">${Number(stats.totalNotifications || 0)}</div></div>
+        </div>
 
-      <div class="panel" style="margin-bottom:18px;">
-        <h3>إعدادات التحكم العامة بالإشعارات والإعلانات</h3>
-        <div class="form-grid">
-          <label class="checkbox-row"><input type="checkbox" id="notifCfgEnabled" ${settings.notificationsEnabled !== false ? 'checked' : ''} /> <span>تفعيل نظام الإشعارات داخل الاستراحة</span></label>
-          <label class="checkbox-row"><input type="checkbox" id="notifCfgNewContent" ${settings.notifyOnNewContent !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند نشر محتوى جديد</span></label>
-          <label class="checkbox-row"><input type="checkbox" id="notifCfgAutoScan" ${settings.notifyOnAutoScan !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند اكتشاف أفلام جديدة بالماسح</span></label>
-          <label class="checkbox-row"><input type="checkbox" id="notifCfgPopups" ${settings.popupsEnabled !== false ? 'checked' : ''} /> <span>تفعيل النوافذ الإعلانية المنبثقة</span></label>
-          <div>
-            <label for="notifCfgMaxShows">الحد الافتراضي لعدد مرات ظهور الإعلان للمستخدم</label>
-            <input type="number" id="notifCfgMaxShows" min="1" max="20" value="${Number(settings.popupDefaultMaxShows || 1)}" />
+        <div class="panel notif-panel">
+          <h3>إعدادات التحكم العامة بالإشعارات والإعلانات</h3>
+          <div class="form-grid notif-form-grid">
+            <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="notifCfgEnabled" ${settings.notificationsEnabled !== false ? 'checked' : ''} /> <span>تفعيل نظام الإشعارات داخل الاستراحة</span></label>
+            <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="notifCfgNewContent" ${settings.notifyOnNewContent !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند نشر محتوى جديد</span></label>
+            <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="notifCfgAutoScan" ${settings.notifyOnAutoScan !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند اكتشاف أفلام جديدة بالماسح</span></label>
+            <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="notifCfgPopups" ${settings.popupsEnabled !== false ? 'checked' : ''} /> <span>تفعيل النوافذ الإعلانية المنبثقة</span></label>
+            <div class="notif-field">
+              <label for="notifCfgMaxShows">الحد الافتراضي لعدد مرات ظهور الإعلان للمستخدم</label>
+              <input type="number" id="notifCfgMaxShows" min="1" max="20" value="${Number(settings.popupDefaultMaxShows || 1)}" />
+            </div>
+            <div class="notif-field">
+              <label for="notifCfgCooldown">الفاصل الافتراضي لمنع تكرار الإعلان (بالدقائق)</label>
+              <input type="number" id="notifCfgCooldown" min="0" max="43200" value="${Number(settings.popupDefaultCooldownMinutes || 1440)}" />
+            </div>
           </div>
-          <div>
-            <label for="notifCfgCooldown">الفاصل الافتراضي لمنع تكرار الإعلان (بالدقائق)</label>
-            <input type="number" id="notifCfgCooldown" min="0" max="43200" value="${Number(settings.popupDefaultCooldownMinutes || 1440)}" />
+          <div class="notif-form-actions">
+            <button type="button" class="btn btn-primary" id="saveNotifCfgBtn">حفظ إعدادات الإشعارات</button>
           </div>
         </div>
-        <div class="notif-form-actions">
-          <button type="button" class="btn btn-primary" id="saveNotifCfgBtn">حفظ إعدادات الإشعارات</button>
-        </div>
-      </div>
 
-      <div class="panel" style="margin-bottom:18px;">
-        <h3 style="margin-top:0;">إنشاء نافذة إعلان منبثقة جديدة</h3>
-        <div class="form-grid">
-          <div>
-            <label>عنوان الإعلان *</label>
-            <input type="text" id="annTitleInput" maxlength="160" placeholder="مثال: أضيفت أحدث أفلام 2025 العربية!" />
+        <div class="panel notif-panel">
+          <h3>إنشاء نافذة إعلان منبثقة جديدة</h3>
+          <div class="form-grid notif-form-grid">
+            <div class="notif-field">
+              <label for="annTitleInput">عنوان الإعلان *</label>
+              <input type="text" id="annTitleInput" maxlength="160" placeholder="مثال: أضيفت أحدث أفلام 2025 العربية!" />
+            </div>
+            <div class="notif-field">
+              <label for="annPrioritySelect">الأولوية</label>
+              <select id="annPrioritySelect">
+                <option value="normal">عادي</option>
+                <option value="important">مهم (يظهر بارزاً)</option>
+              </select>
+            </div>
+            <div class="notif-field notif-field-full">
+              <label for="annBodyInput">نص الإعلان</label>
+              <textarea id="annBodyInput" rows="3" maxlength="1500" placeholder="اكتب تفاصيل الإعلان التي ستظهر للمستخدمين داخل النافذة المنبثقة..."></textarea>
+            </div>
+            <div class="notif-field">
+              <label for="annImageFile">إرفاق صورة للإعلان (PNG / JPG / WEBP / GIF)</label>
+              <input type="file" id="annImageFile" accept="image/png,image/jpeg,image/webp,image/gif" />
+              <div id="annImageStatus" class="muted notif-image-status"></div>
+            </div>
+            <div class="notif-field">
+              <label for="annInternalLinkInput">رابط داخلي للإعلان (اختياري — مثل #/section/1 أو #/featured)</label>
+              <input type="text" id="annInternalLinkInput" dir="ltr" placeholder="#/featured" />
+              <select id="annQuickSectionSelect" class="notif-quick-select">
+                <option value="">— أو اختر وجهة داخلية سريعة —</option>
+                <option value="#/featured">المحتوى المميز (#/featured)</option>
+                <option value="#/exclusive">الحصريات (#/exclusive)</option>
+                <option value="#/most_viewed">الأكثر مشاهدة (#/most_viewed)</option>
+              </select>
+            </div>
+            <div class="notif-field">
+              <label for="annCtaLabelInput">نص زر الرابط الداخلي</label>
+              <input type="text" id="annCtaLabelInput" maxlength="50" value="عرض الآن" />
+            </div>
+            <div class="notif-field">
+              <label for="annStartsAtInput">وقت ظهور الإعلان (اتركه فارغاً للظهور الفوري)</label>
+              <input type="datetime-local" id="annStartsAtInput" dir="ltr" />
+            </div>
+            <div class="notif-field">
+              <label for="annDurationMinInput">مدة نشاط الإعلان بالدقائق (0 = مفتوح حتى إيقافه)</label>
+              <input type="number" id="annDurationMinInput" min="0" max="525600" value="1440" />
+            </div>
+            <div class="notif-field">
+              <label for="annDisplaySecInput">مدة بقاء النافذة على الشاشة بالثواني (0 = إغلاق يدوي)</label>
+              <input type="number" id="annDisplaySecInput" min="0" max="300" value="0" />
+            </div>
+            <div class="notif-field">
+              <label for="annMaxShowsInput">أقصى عدد مرات ظهور لكل مستخدم (منع الإزعاج)</label>
+              <input type="number" id="annMaxShowsInput" min="1" max="20" value="${Number(settings.popupDefaultMaxShows || 1)}" />
+            </div>
+            <div class="notif-field">
+              <label for="annCooldownMinInput">فاصل منع التكرار بالدقائق</label>
+              <input type="number" id="annCooldownMinInput" min="0" max="43200" value="${Number(settings.popupDefaultCooldownMinutes || 1440)}" />
+            </div>
           </div>
-          <div>
-            <label>الأولوية</label>
-            <select id="annPrioritySelect">
-              <option value="normal">عادي</option>
-              <option value="important">مهم (يظهر بارزاً)</option>
-            </select>
-          </div>
-          <div style="grid-column: 1 / -1;">
-            <label>نص الإعلان</label>
-            <textarea id="annBodyInput" rows="3" maxlength="1500" placeholder="اكتب تفاصيل الإعلان التي ستظهر للمستخدمين داخل النافذة المنبثقة..."></textarea>
-          </div>
-          <div>
-            <label>إرفاق صورة للإعلان (PNG / JPG / WEBP / GIF)</label>
-            <input type="file" id="annImageFile" accept="image/png,image/jpeg,image/webp,image/gif" />
-            <div id="annImageStatus" class="muted" style="font-size:12px;margin-top:4px;"></div>
-          </div>
-          <div>
-            <label>رابط داخلي للإعلان (اختياري — مثل #/section/1 أو #/featured)</label>
-            <input type="text" id="annInternalLinkInput" dir="ltr" placeholder="#/featured" />
-            <select id="annQuickSectionSelect" style="margin-top:6px;">
-              <option value="">— أو اختر وجهة داخلية سريعة —</option>
-              <option value="#/featured">المحتوى المميز (#/featured)</option>
-              <option value="#/exclusive">الحصريات (#/exclusive)</option>
-              <option value="#/most_viewed">الأكثر مشاهدة (#/most_viewed)</option>
-            </select>
-          </div>
-          <div>
-            <label>نص زر الرابط الداخلي</label>
-            <input type="text" id="annCtaLabelInput" maxlength="50" value="عرض الآن" />
-          </div>
-          <div>
-            <label>وقت ظهور الإعلان (اتركه فارغاً للظهور الفوري)</label>
-            <input type="datetime-local" id="annStartsAtInput" dir="ltr" />
-          </div>
-          <div>
-            <label>مدة نشاط الإعلان بالدقائق (0 = مفتوح حتى إيقافه)</label>
-            <input type="number" id="annDurationMinInput" min="0" max="525600" value="1440" />
-          </div>
-          <div>
-            <label>مدة بقاء النافذة على الشاشة بالثواني (0 = إغلاق يدوي)</label>
-            <input type="number" id="annDisplaySecInput" min="0" max="300" value="0" />
-          </div>
-          <div>
-            <label>أقصى عدد مرات ظهور لكل مستخدم (منع الإزعاج)</label>
-            <input type="number" id="annMaxShowsInput" min="1" max="20" value="${Number(settings.popupDefaultMaxShows || 1)}" />
-          </div>
-          <div>
-            <label>فاصل منع التكرار بالدقائق</label>
-            <input type="number" id="annCooldownMinInput" min="0" max="43200" value="${Number(settings.popupDefaultCooldownMinutes || 1440)}" />
+          <div class="notif-form-actions">
+            <button type="button" class="btn btn-primary" id="createAnnouncementBtn">نشر / جدولة الإعلان المنبثق</button>
           </div>
         </div>
-        <div style="margin-top:12px;">
-          <button class="btn btn-primary" id="createAnnouncementBtn">نشر / جدولة الإعلان المنبثق</button>
-        </div>
-      </div>
 
-      <div class="panel" style="margin-bottom:18px;">
-        <h3 style="margin-top:0;">سجل الإعلانات المنبثقة (النشطة والمجدولة والسابقة)</h3>
-        <div id="adminAnnouncementsHistoryList" style="display:flex;flex-direction:column;gap:10px;"></div>
-      </div>
+        <div class="panel notif-panel">
+          <h3>سجل الإعلانات المنبثقة (النشطة والمجدولة والسابقة)</h3>
+          <div id="adminAnnouncementsHistoryList" class="notif-log-list"></div>
+        </div>
 
-      <div class="panel" style="margin-bottom:18px;">
-        <h3 style="margin-top:0;">إرسال إشعار إداري فوري للمستخدمين</h3>
-        <div class="form-grid">
-          <div>
-            <label>عنوان الإشعار *</label>
-            <input type="text" id="admNotifTitle" maxlength="160" placeholder="مثال: تنبيه صيانة سريعة للسيرفر" />
+        <div class="panel notif-panel">
+          <h3>إرسال إشعار إداري فوري للمستخدمين</h3>
+          <div class="form-grid notif-form-grid">
+            <div class="notif-field">
+              <label for="admNotifTitle">عنوان الإشعار *</label>
+              <input type="text" id="admNotifTitle" maxlength="160" placeholder="مثال: تنبيه صيانة سريعة للسيرفر" />
+            </div>
+            <div class="notif-field">
+              <label for="admNotifLevel">مستوى الإشعار</label>
+              <select id="admNotifLevel">
+                <option value="info">معلومة</option>
+                <option value="success">بشرى / جديد</option>
+                <option value="warning">تنبيه</option>
+                <option value="urgent">عاجل</option>
+              </select>
+            </div>
+            <div class="notif-field">
+              <label for="admNotifAudience">توجيه الإشعار إلى</label>
+              <select id="admNotifAudience">
+                <option value="all">جميع المستخدمين والزوار</option>
+                <option value="role">مجموعة / دور محدد</option>
+                <option value="user">مستخدم محدد</option>
+              </select>
+            </div>
+            <div class="notif-field" id="admNotifRoleWrap" style="display:none;">
+              <label for="admNotifTargetRole">اختر الدور</label>
+              <select id="admNotifTargetRole">
+                <option value="admin">مدير (admin)</option>
+                <option value="moderator">مشرف (moderator)</option>
+                <option value="editor">محرر (editor)</option>
+                <option value="user">عضو (user)</option>
+              </select>
+            </div>
+            <div class="notif-field" id="admNotifUserWrap" style="display:none;">
+              <label for="admNotifTargetUser">اختر المستخدم</label>
+              <select id="admNotifTargetUser"></select>
+            </div>
+            <div class="notif-field">
+              <label for="admNotifLink">رابط داخلي اختياري</label>
+              <input type="text" id="admNotifLink" dir="ltr" placeholder="#/featured" />
+            </div>
+            <div class="notif-field notif-field-full">
+              <label for="admNotifBody">نص الإشعار</label>
+              <textarea id="admNotifBody" rows="2" maxlength="600" placeholder="اكتب نص الإشعار الإداري..."></textarea>
+            </div>
           </div>
-          <div>
-            <label>مستوى الإشعار</label>
-            <select id="admNotifLevel">
-              <option value="info">معلومة</option>
-              <option value="success">بشرى / جديد</option>
-              <option value="warning">تنبيه</option>
-              <option value="urgent">عاجل</option>
-            </select>
-          </div>
-          <div>
-            <label>توجيه الإشعار إلى</label>
-            <select id="admNotifAudience">
-              <option value="all">جميع المستخدمين والزوار</option>
-              <option value="role">مجموعة / دور محدد</option>
-              <option value="user">مستخدم محدد</option>
-            </select>
-          </div>
-          <div id="admNotifRoleWrap" style="display:none;">
-            <label>اختر الدور</label>
-            <select id="admNotifTargetRole">
-              <option value="admin">مدير (admin)</option>
-              <option value="moderator">مشرف (moderator)</option>
-              <option value="editor">محرر (editor)</option>
-              <option value="user">عضو (user)</option>
-            </select>
-          </div>
-          <div id="admNotifUserWrap" style="display:none;">
-            <label>اختر المستخدم</label>
-            <select id="admNotifTargetUser"></select>
-          </div>
-          <div>
-            <label>رابط داخلي اختياري</label>
-            <input type="text" id="admNotifLink" dir="ltr" placeholder="#/featured" />
-          </div>
-          <div style="grid-column: 1 / -1;">
-            <label>نص الإشعار</label>
-            <textarea id="admNotifBody" rows="2" maxlength="600" placeholder="اكتب نص الإشعار الإداري..."></textarea>
+          <div class="notif-form-actions">
+            <button type="button" class="btn btn-primary" id="sendAdminNotifBtn">إرسال الإشعار الآن</button>
           </div>
         </div>
-        <div style="margin-top:12px;">
-          <button class="btn btn-primary" id="sendAdminNotifBtn">إرسال الإشعار الآن</button>
-        </div>
-      </div>
 
-      <div class="panel">
-        <h3 style="margin-top:0;">سجل الإشعارات المرسلة</h3>
-        <div id="adminNotificationsLogList" style="display:flex;flex-direction:column;gap:8px;"></div>
+        <div class="panel notif-panel">
+          <h3>سجل الإشعارات المرسلة</h3>
+          <div id="adminNotificationsLogList" class="notif-log-list"></div>
+        </div>
       </div>
     `;
 

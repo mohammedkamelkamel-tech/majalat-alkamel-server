@@ -76,6 +76,7 @@ jobs:
             "public\assets\straha-logo.png",
             "public\assets\favicon.ico",
             "public\assets\css\magazine.css",
+            "public\assets\css\admin-notifications.css",
             "public\assets\js\magazine.js",
             "public\assets\js\chat.js",
             "public\assets\js\notifications.js",
