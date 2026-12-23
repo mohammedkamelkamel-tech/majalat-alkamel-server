@@ -6,26 +6,36 @@
   <meta name="theme-color" content="#081210" />
   <title>استراحة الكامل</title>
   <link rel="icon" type="image/png" href="/assets/straha-logo.png" />
-  <link rel="stylesheet" href="style.css?v=20261222-1" />
+  <link rel="stylesheet" href="style.css?v=20261222-2" />
 </head>
 <body class="sg-body">
-  <!-- Top Sticky Header -->
+  <!-- Top Sticky Header: Menu | Centered Brand | Notifications + LIVE -->
   <header class="sg-header" id="sgHeader">
     <div class="sg-header-inner">
+      <div class="sg-header-start">
+        <button type="button" class="sg-icon-btn" id="sgMenuBtn" aria-label="فتح القائمة الجانبية">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+
       <a href="#home" class="sg-brand" id="sgBrandLink" aria-label="استراحة الكامل — الرئيسية">
         <span class="sg-brand-hex" aria-hidden="true">
-          <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="sg-brand-logo" />
+          <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="sg-brand-logo" decoding="async" />
         </span>
         <span class="sg-brand-name" id="sgSiteTitle">استراحة الكامل</span>
       </a>
 
       <div class="sg-header-actions">
-        <button type="button" class="sg-icon-btn" id="sgMenuBtn" aria-label="فتح القائمة الجانبية">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-            <line x1="4" y1="7" x2="20" y2="7"></line>
-            <line x1="4" y1="12" x2="20" y2="12"></line>
-            <line x1="4" y1="17" x2="20" y2="17"></line>
+        <button type="button" class="sg-icon-btn sg-notif-btn" id="sgNotifBtn" aria-label="الإشعارات">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
           </svg>
+          <span id="sgNotifBadge" class="sg-notif-badge sg-hidden">0</span>
         </button>
         <button type="button" class="sg-live-btn" id="sgTopLiveBtn" aria-label="البث المباشر LIVE">
           <span class="sg-live-tv-icon" aria-hidden="true">
@@ -41,12 +51,12 @@
   <main class="sg-main" id="sgMain">
     <!-- Home View -->
     <section id="sgHomeView" class="sg-view">
-      <!-- Marquee Alert Bar -->
+      <!-- Notice Bar (static lightweight on mobile, gentle marquee on desktop only) -->
       <div class="sg-ticker" role="status" aria-live="polite">
         <div class="sg-ticker-track" id="sgTickerTrack">
           <span class="sg-ticker-text" id="sgTickerText">لا تقلق فتجديد المسلسلات مستمر بشكل يومي — تمتعوا بمشاهدة أحدث المحتويات على استراحة الكامل</span>
-          <span class="sg-ticker-sep" aria-hidden="true">•</span>
-          <span class="sg-ticker-text" aria-hidden="true">لا تقلق فتجديد المسلسلات مستمر بشكل يومي — تمتعوا بمشاهدة أحدث المحتويات على استراحة الكامل</span>
+          <span class="sg-ticker-dup sg-ticker-sep" aria-hidden="true">•</span>
+          <span class="sg-ticker-dup sg-ticker-text" id="sgTickerTextDup" aria-hidden="true">لا تقلق فتجديد المسلسلات مستمر بشكل يومي — تمتعوا بمشاهدة أحدث المحتويات على استراحة الكامل</span>
         </div>
       </div>
 
@@ -82,7 +92,7 @@
               <span class="sg-phone-brand">استراحة الكامل</span>
             </div>
             <div class="sg-phone-banner">
-              <img src="/assets/straha-logo.png" alt="" class="sg-phone-logo" />
+              <img src="/assets/straha-logo.png" alt="" class="sg-phone-logo" loading="lazy" decoding="async" />
               <div class="sg-phone-btxt">
                 <strong>في استراحة الكامل</strong>
                 <span>أفلام • مسلسلات • بث</span>
@@ -104,11 +114,20 @@
         <span>اضغط هنا لتحميل تطبيق استراحة الكامل من Google Play</span>
       </button>
 
+      <!-- Most Viewed (Strictly Max 4 Sections/Series Cards) -->
+      <section id="sgMostViewedWrap" class="sg-shelf sg-hidden" aria-label="الأكثر مشاهدة">
+        <div class="sg-shelf-head">
+          <h2 class="sg-shelf-title">🔥 الأكثر مشاهدة</h2>
+          <button type="button" class="sg-shelf-more-text" id="sgMostViewedAllBtn">عرض الكل ‹</button>
+        </div>
+        <div id="sgMostViewedGrid" class="sg-most-viewed-grid"></div>
+      </section>
+
       <!-- Dynamic Latest Shelves ("الأحدث") -->
       <div id="sgShelvesContainer" class="sg-shelves"></div>
     </section>
 
-    <!-- Section / Folder Browse View -->
+    <!-- Section / Folder / Favorites Browse View -->
     <section id="sgBrowseView" class="sg-view sg-hidden" aria-live="polite">
       <div class="sg-sub-header">
         <button type="button" class="sg-back-btn" id="sgBackBtn">← رجوع</button>
@@ -142,7 +161,7 @@
   <aside id="sgDrawer" class="sg-drawer" aria-label="القائمة الجانبية" aria-hidden="true">
     <div class="sg-drawer-head">
       <div class="sg-brand">
-        <span class="sg-brand-hex"><img src="/assets/straha-logo.png" alt="" class="sg-brand-logo" /></span>
+        <span class="sg-brand-hex"><img src="/assets/straha-logo.png" alt="" class="sg-brand-logo" loading="lazy" decoding="async" /></span>
         <span class="sg-brand-name">استراحة الكامل</span>
       </div>
       <button type="button" class="sg-icon-btn" id="sgDrawerCloseBtn" aria-label="إغلاق القائمة">✕</button>
@@ -163,10 +182,14 @@
         </div>
         <button type="button" class="sg-icon-btn" id="sgPlayerCloseBtn" aria-label="إغلاق المشغل">✕</button>
       </div>
-      <div id="sgPlayerStage" class="sg-player-stage"></div>
+      <div id="sgPlayerShell" class="sg-player-shell">
+        <div id="sgPlayerStage" class="sg-player-stage"></div>
+        <button type="button" class="sg-fs-exit-btn sg-hidden" id="sgPlayerFsExitBtn" aria-label="إنهاء ملء الشاشة">✕ تصغير</button>
+      </div>
       <div class="sg-player-controls">
         <button type="button" class="sg-ctrl-btn" id="sgPrevEpBtn">السابق</button>
         <button type="button" class="sg-ctrl-btn" id="sgNextEpBtn">التالي</button>
+        <button type="button" class="sg-ctrl-btn sg-ctrl-green" id="sgFsBtn">⛶ تكبير</button>
         <button type="button" class="sg-ctrl-btn" id="sgFavBtn">♡ إضافة للمفضلة</button>
         <a class="sg-ctrl-btn sg-ctrl-green" id="sgDownloadBtn" href="#" download>⬇ تحميل مباشر</a>
         <button type="button" class="sg-ctrl-btn sg-ctrl-danger" id="sgReportBtn">⚠ إبلاغ عن مشكلة</button>
@@ -180,10 +203,30 @@
     <div class="sg-modal-card">
       <div class="sg-modal-head">
         <h3 id="sgLiveTitle" class="sg-modal-title">📡 البث المباشر TV</h3>
-        <button type="button" class="sg-icon-btn" id="sgLiveCloseBtn" aria-label="إغلاق البث المباشر">✕</button>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" class="sg-ctrl-btn sg-ctrl-green sg-hidden" id="sgLiveFsBtn">⛶ تكبير</button>
+          <button type="button" class="sg-icon-btn" id="sgLiveCloseBtn" aria-label="إغلاق البث المباشر">✕</button>
+        </div>
       </div>
-      <div id="sgLivePlayerWrap" class="sg-player-stage sg-hidden"></div>
+      <div id="sgLivePlayerShell" class="sg-player-shell sg-hidden">
+        <div id="sgLivePlayerWrap" class="sg-player-stage"></div>
+        <button type="button" class="sg-fs-exit-btn sg-hidden" id="sgLiveFsExitBtn" aria-label="إنهاء ملء الشاشة">✕ تصغير</button>
+      </div>
       <div id="sgLiveList" class="sg-live-list"></div>
+    </div>
+  </div>
+
+  <!-- Notifications Modal -->
+  <div id="sgNotifModal" class="sg-modal sg-hidden" role="dialog" aria-modal="true" aria-labelledby="sgNotifTitle">
+    <div class="sg-modal-card sg-modal-sm">
+      <div class="sg-modal-head">
+        <h3 id="sgNotifTitle" class="sg-modal-title">🔔 الإشعارات</h3>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" class="sg-ctrl-btn" id="sgNotifReadAllBtn">تحديد الكل كمقروء</button>
+          <button type="button" class="sg-icon-btn" id="sgNotifCloseBtn" aria-label="إغلاق الإشعارات">✕</button>
+        </div>
+      </div>
+      <div id="sgNotifList" class="sg-notif-list"></div>
     </div>
   </div>
 
@@ -249,6 +292,6 @@
 
   <div id="sgToast" class="sg-toast sg-hidden" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261222-1" defer></script>
+  <script src="app.js?v=20261222-2" defer></script>
 </body>
 </html>

@@ -795,15 +795,37 @@ async function run() {
       `Themes API must list built-in straha-green theme beside default theme (got: ${JSON.stringify(greenCard)})`
     );
 
-    // Verify built-in straha-green preview image, CSS, JS & zero VLC/MX Player
+    // Verify built-in straha-green preview image, CSS, JS, 7-day Cache-Control, Gzip/Brotli & zero VLC/MX Player
     const greenPreviewRes = await httpRequest({ port, reqPath: '/themes/straha-green/preview.jpg' });
     assert.strictEqual(greenPreviewRes.status, 200);
     assert.ok(greenPreviewRes.raw.length > 10000, 'straha-green preview image must be served');
-    const greenCssRes = await httpRequest({ port, reqPath: '/themes/straha-green/style.css' });
+    assert.ok(String(greenPreviewRes.headers['cache-control'] || '').includes('max-age=604800'), 'Theme static image must use 7-day Cache-Control');
+    const greenCssRes = await httpRequest({ port, reqPath: '/themes/straha-green/style.css?v=20261222-2', headers: { 'Accept-Encoding': 'gzip' } });
     assert.strictEqual(greenCssRes.status, 200);
-    const greenJsRes = await httpRequest({ port, reqPath: '/themes/straha-green/app.js' });
+    assert.strictEqual(greenCssRes.headers['content-encoding'], 'gzip', 'Theme CSS must support gzip compression');
+    assert.ok(String(greenCssRes.headers['cache-control'] || '').includes('max-age=604800'), 'Theme CSS must use 7-day Cache-Control');
+    const greenCssText = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'straha-green', 'style.css'), 'utf8');
+    assert.ok(
+      greenCssText.includes('backdrop-filter: none !important') &&
+      greenCssText.includes('animation: none !important') &&
+      greenCssText.includes('text-overflow: clip') &&
+      greenCssText.includes('is-pseudo-fullscreen'),
+      'straha-green CSS must disable blur/marquee on mobile, avoid brand truncation, and support fullscreen'
+    );
+    const greenJsRes = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261222-2' });
     assert.strictEqual(greenJsRes.status, 200);
     assert.ok(!/vlc:\/\/|intent:\/\/|mx\s*player/i.test(greenJsRes.body), 'straha-green JS must contain zero VLC/MX Player code');
+    assert.ok(
+      greenJsRes.body.includes('/api/favorites') &&
+      greenJsRes.body.includes('/api/playback/progress') &&
+      greenJsRes.body.includes('/api/public/reports') &&
+      greenJsRes.body.includes('/api/notifications/bootstrap') &&
+      greenJsRes.body.includes('toggleShellFullscreen') &&
+      greenJsRes.body.includes('clearContainerMedia') &&
+      greenJsRes.body.includes('routeCache') &&
+      greenJsRes.body.includes('.slice(0, 4)'),
+      'straha-green JS must unify all core APIs, 4-card Most Viewed cap, fullscreen, routeCache & DOM media cleanup'
+    );
 
     // Activate built-in straha-green live & verify immediate switch + delete protection
     const actGreenRes = await httpRequest({
@@ -817,13 +839,17 @@ async function run() {
     const liveGreenRoot = await httpRequest({ port, reqPath: '/' });
     assert.strictEqual(liveGreenRoot.status, 200);
     assert.strictEqual(liveGreenRoot.headers['x-alkamel-theme'], 'straha-green');
+    const sgNotifIdx = liveGreenRoot.body.indexOf('id="sgNotifBtn"');
+    const sgLiveIdx = liveGreenRoot.body.indexOf('id="sgTopLiveBtn"');
     assert.ok(
       liveGreenRoot.body.includes('<base href="/themes/straha-green/"') &&
       liveGreenRoot.body.includes('id="sgBottomNav"') &&
-      liveGreenRoot.body.includes('id="sgTopLiveBtn"') &&
+      liveGreenRoot.body.includes('id="sgMostViewedWrap"') &&
+      liveGreenRoot.body.includes('id="sgFsBtn"') &&
+      sgNotifIdx > 0 && sgLiveIdx > 0 && Math.abs(sgLiveIdx - sgNotifIdx) < 900 &&
       liveGreenRoot.body.includes('تطبيق استراحة الكامل الرسمي') &&
       !/vlc:\/\/|intent:\/\/|mx\s*player/i.test(liveGreenRoot.body),
-      'Root / must immediately serve built-in straha-green theme cleanly with zero VLC/MX Player'
+      'Root / must immediately serve built-in straha-green theme cleanly with Notifications beside LIVE, Most Viewed, Fullscreen & zero VLC/MX Player'
     );
 
     // Switch back to default & verify built-in straha-green cannot be deleted

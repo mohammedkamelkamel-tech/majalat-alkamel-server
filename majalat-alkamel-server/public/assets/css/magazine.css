@@ -1492,9 +1492,14 @@ svg {
   max-height: none;
 }
 
+html.has-pseudo-fullscreen .modal-overlay,
 html.has-pseudo-fullscreen .modal-card,
 html.has-pseudo-fullscreen .modal-card .modal-body {
   overflow: visible !important;
+  transform: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .alkamel-player video,
@@ -5640,6 +5645,7 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
 @media (max-width: 900px), (prefers-reduced-motion: reduce) {
   .topbar,
   .modal-overlay,
+  .modal-card,
   .drawer-backdrop,
   .mobile-drawer,
   .badge,
@@ -5650,6 +5656,11 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   .toast,
   .chat-drawer,
   .notif-drawer,
+  .download-tray,
+  .vp-controls,
+  .file-preview-overlay,
+  .lightbox-overlay,
+  .lightbox-toolbar,
   .player-topbar-overlay {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -5662,7 +5673,7 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
 
   .modal-overlay,
   .drawer-backdrop {
-    background: rgba(2, 6, 23, 0.82);
+    background: rgba(2, 6, 23, 0.86);
   }
 
   .welcome-banner {
@@ -5680,7 +5691,10 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   .state-panel,
   .filter-bar,
   .brand-mark,
-  .icon-btn {
+  .icon-btn,
+  .download-tray,
+  .modal-card,
+  .toast {
     box-shadow: none;
   }
 
@@ -5694,9 +5708,18 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
     transform: none;
   }
 
+  .alkamel-player video,
+  .player-stage video {
+    width: 100%;
+    max-height: 62dvh;
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
+  }
+
   .poster-shimmer,
   .skeleton-poster,
-  .live-dot {
+  .live-dot,
+  .notif-toast {
     animation: none !important;
     background: var(--bg-subtle, #0f172a);
     background-image: none;

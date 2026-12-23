@@ -2801,7 +2801,7 @@ app.get(/^\/themes\/([a-z0-9][a-z0-9_-]{1,60})(?:\/(.*))?$/i, (req, res) => {
   if (assetPath.toLowerCase().endsWith('.html') || assetPath.toLowerCase().endsWith('.htm')) {
     res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   } else {
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.sendFile(assetPath);
@@ -3022,7 +3022,7 @@ app.get('/api/library/sections', (req, res) => {
     if (depth > 8) return [];
     const list = byParent.get(parentId) || [];
     return list.map((row) => {
-      const card = serializeSectionCard(row, false);
+      const card = compactCardForBrowse(serializeSectionCard(row, false));
       flatSections.push({ ...card, depth });
       return {
         ...card,
@@ -4168,10 +4168,22 @@ function pipeWithOptionalThrottle(readStream, res, req, rateKbps) {
   serverRuntime.activeStreams += 1;
   let cleaned = false;
   let limiter = null;
+  const isBenignNetErr = (err) => {
+    const code = err && err.code;
+    return code === 'ECONNRESET' || code === 'EPIPE' || code === 'ECONNABORTED' || code === 'ERR_STREAM_PREMATURE_CLOSE';
+  };
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     serverRuntime.activeStreams = Math.max(0, serverRuntime.activeStreams - 1);
+    try {
+      if (limiter) {
+        readStream.unpipe(limiter);
+        limiter.unpipe(res);
+      } else {
+        readStream.unpipe(res);
+      }
+    } catch (_e) {}
     try { readStream.destroy(); } catch (_e) {}
     if (limiter) {
       try { limiter.destroy(); } catch (_e) {}
@@ -4181,13 +4193,21 @@ function pipeWithOptionalThrottle(readStream, res, req, rateKbps) {
   // GET requests emit 'close' on IncomingMessage before the throttled response finishes.
   // res.on('close') + req.on('aborted') reliably detect client disconnects and seeks.
   req.on('aborted', cleanup);
+  req.on('error', cleanup);
   res.on('close', cleanup);
   res.on('finish', cleanup);
-  res.on('error', cleanup);
-  readStream.on('error', () => {
+  res.on('error', (err) => {
     cleanup();
-    if (!res.headersSent) res.status(500).end();
-    else if (!res.writableEnded) res.end();
+    if (err && !isBenignNetErr(err)) {
+      logger.warn('انقطاع غير متوقع أثناء بث/تنزيل ملف', { code: err.code || '', message: err.message || '' });
+    }
+  });
+  readStream.on('error', (err) => {
+    cleanup();
+    if (err && !isBenignNetErr(err)) {
+      if (!res.headersSent) res.status(500).end();
+      else if (!res.writableEnded) res.end();
+    }
   });
 
   if (rateKbps > 0) {
