@@ -789,6 +789,58 @@ async function run() {
       (listInit.json.themes || []).some((t) => t.id === 'default' && t.isActive && t.canDelete === false && t.name.includes('الواجهة الافتراضية')),
       'Themes API must include active default theme with canDelete=false'
     );
+    const greenCard = (listInit.json.themes || []).find((t) => t.id === 'straha-green');
+    assert.ok(
+      greenCard && greenCard.isBuiltin === true && greenCard.canDelete === false && greenCard.name.includes('الخضراء') && greenCard.previewUrl === '/themes/straha-green/preview.jpg',
+      `Themes API must list built-in straha-green theme beside default theme (got: ${JSON.stringify(greenCard)})`
+    );
+
+    // Verify built-in straha-green preview image, CSS, JS & zero VLC/MX Player
+    const greenPreviewRes = await httpRequest({ port, reqPath: '/themes/straha-green/preview.jpg' });
+    assert.strictEqual(greenPreviewRes.status, 200);
+    assert.ok(greenPreviewRes.raw.length > 10000, 'straha-green preview image must be served');
+    const greenCssRes = await httpRequest({ port, reqPath: '/themes/straha-green/style.css' });
+    assert.strictEqual(greenCssRes.status, 200);
+    const greenJsRes = await httpRequest({ port, reqPath: '/themes/straha-green/app.js' });
+    assert.strictEqual(greenJsRes.status, 200);
+    assert.ok(!/vlc:\/\/|intent:\/\/|mx\s*player/i.test(greenJsRes.body), 'straha-green JS must contain zero VLC/MX Player code');
+
+    // Activate built-in straha-green live & verify immediate switch + delete protection
+    const actGreenRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/straha-green/activate',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(actGreenRes.status, 200);
+    assert.strictEqual(actGreenRes.json.activeThemeId, 'straha-green');
+    const liveGreenRoot = await httpRequest({ port, reqPath: '/' });
+    assert.strictEqual(liveGreenRoot.status, 200);
+    assert.strictEqual(liveGreenRoot.headers['x-alkamel-theme'], 'straha-green');
+    assert.ok(
+      liveGreenRoot.body.includes('<base href="/themes/straha-green/"') &&
+      liveGreenRoot.body.includes('id="sgBottomNav"') &&
+      liveGreenRoot.body.includes('id="sgTopLiveBtn"') &&
+      liveGreenRoot.body.includes('تطبيق استراحة الكامل الرسمي') &&
+      !/vlc:\/\/|intent:\/\/|mx\s*player/i.test(liveGreenRoot.body),
+      'Root / must immediately serve built-in straha-green theme cleanly with zero VLC/MX Player'
+    );
+
+    // Switch back to default & verify built-in straha-green cannot be deleted
+    const restoreDefaultBeforeCustom = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/default/activate',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(restoreDefaultBeforeCustom.status, 200);
+    const delBuiltinGreen = await httpRequest({
+      port,
+      method: 'DELETE',
+      reqPath: '/api/admin/themes/straha-green',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(delBuiltinGreen.status, 400, 'Built-in straha-green theme must be protected from deletion');
 
     const { createZipBuffer } = require(path.join(RELEASE_DIR, 'lib', 'zip-archive.js'));
 

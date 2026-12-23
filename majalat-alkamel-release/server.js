@@ -173,7 +173,8 @@ const POSTERS_DIR = APP_CONFIG.storage.postersDir;
 const FILES_UPLOAD_DIR = path.join(UPLOADS_DIR, 'files');
 const AVATARS_DIR = path.join(UPLOADS_DIR, 'avatars');
 const ANNOUNCEMENTS_DIR = path.join(UPLOADS_DIR, 'announcements');
-const THEMES_DIR = IS_PKG ? path.join(RUNTIME_DIR, 'public', 'themes') : path.join(PUBLIC_DIR, 'themes');
+const BUILTIN_THEMES_DIR = path.join(PUBLIC_DIR, 'themes');
+const THEMES_DIR = IS_PKG ? path.join(RUNTIME_DIR, 'public', 'themes') : BUILTIN_THEMES_DIR;
 const LOGS_DIR = APP_CONFIG.storage.logsDir;
 const PID_FILE = APP_CONFIG.storage.pidFile;
 const DEFAULT_LIBRARY_DIR = APP_CONFIG.storage.defaultLibraryDir;
@@ -2790,7 +2791,7 @@ app.get(/^\/themes\/([a-z0-9][a-z0-9_-]{1,60})(?:\/(.*))?$/i, (req, res) => {
   }
   let decodedSub = rawSub;
   try { decodedSub = decodeURIComponent(rawSub); } catch (_e) { return res.status(400).send('Bad Request'); }
-  const assetPath = resolveThemeAssetPath(activeThemesDir, themeId, decodedSub || 'index.html');
+  const assetPath = resolveThemeAssetPath(activeThemesDir, themeId, decodedSub || 'index.html', BUILTIN_THEMES_DIR);
   if (!assetPath || !fs.existsSync(assetPath)) {
     return res.status(404).send('Not Found');
   }
@@ -5911,7 +5912,7 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
   for (const [k, v] of Object.entries(updates)) {
     if (k === 'active_theme_id') {
       try {
-        activateTheme(db, activeThemesDir, String(v || DEFAULT_THEME_ID));
+        activateTheme(db, activeThemesDir, String(v || DEFAULT_THEME_ID), BUILTIN_THEMES_DIR);
         invalidateQueryCache();
       } catch (themeErr) {
         return res.status(400).json({ error: themeErr.message || 'تعذر تفعيل الواجهة المحددة.' });
@@ -5995,7 +5996,7 @@ const rawThemeUploadMiddleware = express.raw({
 
 app.get('/api/admin/themes', requireAdminAuth, requirePermission('settings'), (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const data = listInstalledThemes(db, activeThemesDir);
+  const data = listInstalledThemes(db, activeThemesDir, BUILTIN_THEMES_DIR);
   res.json({
     ok: true,
     activeThemeId: data.activeThemeId,
@@ -6066,7 +6067,7 @@ app.post('/api/admin/themes/upload', requireAdminAuth, requirePermission('settin
 app.post('/api/admin/themes/:id/activate', requireAdminAuth, requirePermission('settings'), (req, res) => {
   try {
     const themeId = String(req.params.id || '').trim();
-    const result = activateTheme(db, activeThemesDir, themeId);
+    const result = activateTheme(db, activeThemesDir, themeId, BUILTIN_THEMES_DIR);
     invalidateQueryCache();
     logActivity(
       db,

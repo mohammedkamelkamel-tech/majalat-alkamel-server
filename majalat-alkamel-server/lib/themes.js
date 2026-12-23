@@ -12,10 +12,30 @@ const MAX_THEME_ARCHIVE_BYTES = 25 * 1024 * 1024; // 25 MB upload limit
 const MAX_THEME_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB total extracted limit
 const MAX_THEME_FILES = 500;
 
+const BUILTIN_THEMES = Object.freeze([
+  Object.freeze({
+    id: 'straha-green',
+    name: 'الواجهة الثانية - الخضراء',
+    description: 'تصميم داكن بلمسات خضراء نيون، شريط تنبيه متحرك، أزرار البث المباشر والتطبيق، صفوف «الأحدث» وشريط تنقل سفلي للجوال.',
+    previewImage: 'preview.jpg'
+  })
+]);
+
+const BUILTIN_THEME_MAP = new Map(BUILTIN_THEMES.map((t) => [t.id, t]));
+
 const ALLOWED_THEME_EXT_RE = /\.(html?|css|js|mjs|json|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|otf|map|txt|webmanifest)$/i;
 const DANGEROUS_EXT_RE = /\.(exe|dll|bat|cmd|ps1|sh|vbs|msi|com|scr|php|phtml|cjs|node|py|rb|pl|jar)$/i;
 const PREVIEW_IMAGE_RE = /^(preview|screenshot|thumb|thumbnail|cover|banner)\.(png|jpe?g|webp|gif)$/i;
 const OS_JUNK_ENTRY_RE = /(^|\/)(__MACOSX\/|\.DS_Store$|Thumbs\.db$|desktop\.ini$)/i;
+
+function getBuiltinThemeMeta(rawId) {
+  return BUILTIN_THEME_MAP.get(String(rawId || '').trim()) || null;
+}
+
+function isBuiltinThemeId(rawId) {
+  const id = String(rawId || '').trim();
+  return id === DEFAULT_THEME_ID || BUILTIN_THEME_MAP.has(id);
+}
 
 function isValidThemeId(rawId) {
   const id = String(rawId || '').trim();
@@ -26,7 +46,7 @@ function isZipSignature(buf) {
   return Buffer.isBuffer(buf) && buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07);
 }
 
-function resolveThemeDir(themesRootDir, themeId) {
+function resolveThemeDir(themesRootDir, themeId, builtinThemesRootDir = '') {
   const safeId = String(themeId || '').trim();
   if (!THEME_ID_RE.test(safeId) || safeId === DEFAULT_THEME_ID) {
     return null;
@@ -36,11 +56,21 @@ function resolveThemeDir(themesRootDir, themeId) {
   if (!full.startsWith(root + path.sep)) {
     return null;
   }
+  if (fs.existsSync(full)) {
+    return full;
+  }
+  if (BUILTIN_THEME_MAP.has(safeId) && builtinThemesRootDir) {
+    const builtinRoot = path.resolve(builtinThemesRootDir);
+    const builtinFull = path.resolve(builtinRoot, safeId);
+    if (builtinFull.startsWith(builtinRoot + path.sep) && fs.existsSync(builtinFull)) {
+      return builtinFull;
+    }
+  }
   return full;
 }
 
-function resolveThemeAssetPath(themesRootDir, themeId, relSubPath) {
-  const themeDir = resolveThemeDir(themesRootDir, themeId);
+function resolveThemeAssetPath(themesRootDir, themeId, relSubPath, builtinThemesRootDir = '') {
+  const themeDir = resolveThemeDir(themesRootDir, themeId, builtinThemesRootDir);
   if (!themeDir) return null;
   const cleaned = String(relSubPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
   if (!cleaned || cleaned.includes('\0')) return null;
@@ -116,6 +146,7 @@ function formatDefaultTheme(activeThemeId) {
     name: 'الواجهة الافتراضية',
     description: 'الواجهة الرسمية الخفيفة والسريعة لاستراحة الكامل (أقسام رئيسية، مشغل مدمج، وبث مباشر).',
     isDefault: true,
+    isBuiltin: true,
     isActive: activeThemeId === DEFAULT_THEME_ID,
     canDelete: false,
     sourceType: 'builtin',
@@ -128,6 +159,35 @@ function formatDefaultTheme(activeThemeId) {
     createdBy: 'النظام',
     createdAt: '',
     hasFilesOnDisk: true
+  };
+}
+
+function formatBuiltinTheme(meta, themesRootDir, activeThemeId, builtinThemesRootDir = '') {
+  const themeDir = resolveThemeDir(themesRootDir, meta.id, builtinThemesRootDir);
+  const indexExists = Boolean(themeDir && fs.existsSync(path.join(themeDir, 'index.html')));
+  const previewImage = String(meta.previewImage || '').trim();
+  const previewExists = Boolean(previewImage && themeDir && fs.existsSync(path.join(themeDir, previewImage)));
+  const previewUrl = previewExists
+    ? `/themes/${encodeURIComponent(meta.id)}/${previewImage.split('/').map(encodeURIComponent).join('/')}`
+    : '';
+  return {
+    id: meta.id,
+    name: meta.name,
+    description: meta.description,
+    isDefault: false,
+    isBuiltin: true,
+    isActive: activeThemeId === meta.id,
+    canDelete: false,
+    sourceType: 'builtin',
+    originalFilename: `public/themes/${meta.id}/`,
+    previewImage,
+    previewUrl,
+    previewPageUrl: `/?previewTheme=${encodeURIComponent(meta.id)}`,
+    filesCount: 4,
+    sizeBytes: 0,
+    createdBy: 'النظام',
+    createdAt: '',
+    hasFilesOnDisk: indexExists
   };
 }
 
@@ -144,6 +204,7 @@ function formatCustomThemeRow(row, themesRootDir, activeThemeId) {
     name: String(row.name || row.id),
     description: String(row.description || ''),
     isDefault: false,
+    isBuiltin: false,
     isActive,
     canDelete: !isActive,
     sourceType: String(row.source_type || 'zip'),
@@ -159,7 +220,7 @@ function formatCustomThemeRow(row, themesRootDir, activeThemeId) {
   };
 }
 
-function listInstalledThemes(db, themesRootDir) {
+function listInstalledThemes(db, themesRootDir, builtinThemesRootDir = '') {
   const activeThemeId = getActiveThemeId(db);
   const rows = db.prepare(`
     SELECT id, name, description, source_type, original_filename, preview_image, files_count, size_bytes, created_by, created_at
@@ -167,12 +228,27 @@ function listInstalledThemes(db, themesRootDir) {
     ORDER BY created_at DESC, id DESC
   `).all();
 
-  const customThemes = rows.map((r) => formatCustomThemeRow(r, themesRootDir, activeThemeId));
+  const builtinExtras = BUILTIN_THEMES
+    .map((meta) => formatBuiltinTheme(meta, themesRootDir, activeThemeId, builtinThemesRootDir))
+    .filter((t) => t.hasFilesOnDisk);
+
+  const customThemes = rows
+    .filter((r) => !BUILTIN_THEME_MAP.has(String(r.id)))
+    .map((r) => formatCustomThemeRow(r, themesRootDir, activeThemeId));
+
   // If active theme was deleted or missing on disk, treat default as effective active
-  const activeExists = activeThemeId === DEFAULT_THEME_ID || customThemes.some((t) => t.id === activeThemeId && t.hasFilesOnDisk);
+  const activeExists =
+    activeThemeId === DEFAULT_THEME_ID
+    || builtinExtras.some((t) => t.id === activeThemeId && t.hasFilesOnDisk)
+    || customThemes.some((t) => t.id === activeThemeId && t.hasFilesOnDisk);
   const effectiveActiveId = activeExists ? activeThemeId : DEFAULT_THEME_ID;
   const themes = [
     formatDefaultTheme(effectiveActiveId),
+    ...builtinExtras.map((t) => ({
+      ...t,
+      isActive: t.id === effectiveActiveId,
+      canDelete: false
+    })),
     ...customThemes.map((t) => ({
       ...t,
       isActive: t.id === effectiveActiveId,
@@ -331,7 +407,7 @@ function installThemeFromBuffer(db, themesRootDir, rawBuffer, originalFileName =
   return formatCustomThemeRow(row, resolvedRoot, getActiveThemeId(db));
 }
 
-function activateTheme(db, themesRootDir, rawThemeId) {
+function activateTheme(db, themesRootDir, rawThemeId, builtinThemesRootDir = '') {
   const themeId = String(rawThemeId || '').trim();
   if (!isValidThemeId(themeId)) {
     throw new Error('معرّف الواجهة غير صالح.');
@@ -343,6 +419,20 @@ function activateTheme(db, themesRootDir, rawThemeId) {
       ok: true,
       activeThemeId: DEFAULT_THEME_ID,
       theme: formatDefaultTheme(DEFAULT_THEME_ID)
+    };
+  }
+
+  const builtinMeta = getBuiltinThemeMeta(themeId);
+  if (builtinMeta) {
+    const builtinDir = resolveThemeDir(themesRootDir, themeId, builtinThemesRootDir);
+    if (!builtinDir || !fs.existsSync(path.join(builtinDir, 'index.html'))) {
+      throw new Error('ملفات الواجهة الجاهزة المطلوبة غير موجودة على القرص.');
+    }
+    setSetting(db, 'active_theme_id', themeId);
+    return {
+      ok: true,
+      activeThemeId: themeId,
+      theme: formatBuiltinTheme(builtinMeta, themesRootDir, themeId, builtinThemesRootDir)
     };
   }
 
@@ -365,8 +455,8 @@ function activateTheme(db, themesRootDir, rawThemeId) {
 
 function deleteTheme(db, themesRootDir, rawThemeId) {
   const themeId = String(rawThemeId || '').trim();
-  if (themeId === DEFAULT_THEME_ID) {
-    throw new Error('لا يمكن حذف الواجهة الافتراضية للنظام.');
+  if (themeId === DEFAULT_THEME_ID || BUILTIN_THEME_MAP.has(themeId)) {
+    throw new Error('لا يمكن حذف الواجهات الجاهزة المدمجة في النظام.');
   }
   if (!THEME_ID_RE.test(themeId)) {
     throw new Error('معرّف الواجهة غير صالح.');
@@ -403,14 +493,16 @@ function injectBaseHrefForTheme(html, themeId) {
 
 function resolvePortalIndexResponse(db, themesRootDir, publicDir, requestedThemeId = '') {
   const defaultFilePath = path.join(publicDir, 'index.html');
+  const builtinThemesRootDir = path.join(publicDir, 'themes');
   const candidateId = String(requestedThemeId || '').trim() || getActiveThemeId(db);
 
   if (!candidateId || candidateId === DEFAULT_THEME_ID || !THEME_ID_RE.test(candidateId)) {
     return { isDefault: true, themeId: DEFAULT_THEME_ID, filePath: defaultFilePath, html: null };
   }
 
-  const row = db.prepare('SELECT id FROM portal_themes WHERE id = ?').get(candidateId);
-  const themeDir = row ? resolveThemeDir(themesRootDir, candidateId) : null;
+  const isBuiltin = BUILTIN_THEME_MAP.has(candidateId);
+  const row = isBuiltin ? { id: candidateId } : db.prepare('SELECT id FROM portal_themes WHERE id = ?').get(candidateId);
+  const themeDir = row ? resolveThemeDir(themesRootDir, candidateId, builtinThemesRootDir) : null;
   const indexPath = themeDir ? path.join(themeDir, 'index.html') : '';
   if (!row || !indexPath || !fs.existsSync(indexPath)) {
     return { isDefault: true, themeId: DEFAULT_THEME_ID, filePath: defaultFilePath, html: null };
@@ -423,8 +515,10 @@ function resolvePortalIndexResponse(db, themesRootDir, publicDir, requestedTheme
 
 module.exports = {
   DEFAULT_THEME_ID,
+  BUILTIN_THEMES,
   THEME_ID_RE,
   MAX_THEME_ARCHIVE_BYTES,
+  isBuiltinThemeId,
   isValidThemeId,
   resolveThemeDir,
   resolveThemeAssetPath,

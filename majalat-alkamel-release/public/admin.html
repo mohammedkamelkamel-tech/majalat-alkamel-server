@@ -1607,8 +1607,8 @@
     }
     .theme-card-preview {
       position: relative;
-      height: 138px;
-      background: linear-gradient(135deg, #0b1325 0%, #111c36 55%, #0f172a 100%);
+      height: 184px;
+      background: linear-gradient(135deg, #071410 0%, #0d211b 55%, #091322 100%);
       border-bottom: 1px solid var(--border);
       overflow: hidden;
       display: flex;
@@ -1619,7 +1619,18 @@
       width: 100%;
       height: 100%;
       object-fit: cover;
+      object-position: top center;
       display: block;
+    }
+    .theme-card.is-builtin-extra .theme-card-preview {
+      background: radial-gradient(circle at 50% 42%, #0e3325 0%, #071510 75%, #040b09 100%);
+      padding: 6px;
+      box-sizing: border-box;
+    }
+    .theme-card.is-builtin-extra .theme-card-preview img {
+      object-fit: contain;
+      object-position: center;
+      border-radius: 8px;
     }
     .theme-mockup {
       width: 88%;
@@ -4765,14 +4776,14 @@
             </div>
           </div>
         `;
-      const typeLabel = t.isDefault ? 'النظام' : (t.sourceType === 'html' ? 'HTML' : 'ZIP');
+      const typeLabel = t.isDefault ? 'النظام' : (t.isBuiltin ? 'جاهزة' : (t.sourceType === 'html' ? 'HTML' : 'ZIP'));
       const metaParts = [];
-      if (!t.isDefault && t.filesCount) metaParts.push(`${Number(t.filesCount)} ملف`);
+      if (!t.isDefault && !t.isBuiltin && t.filesCount) metaParts.push(`${Number(t.filesCount)} ملف`);
       if (t.sizeFormatted) metaParts.push(t.sizeFormatted);
-      if (t.originalFilename && !t.isDefault) metaParts.push(t.originalFilename);
+      if (t.originalFilename && !t.isDefault && !t.isBuiltin) metaParts.push(t.originalFilename);
 
       return `
-        <article class="theme-card ${t.isActive ? 'is-active' : ''} ${t.isDefault ? '' : 'is-custom'}" data-theme-id="${esc(t.id)}">
+        <article class="theme-card ${t.isActive ? 'is-active' : ''} ${t.isDefault ? '' : (t.isBuiltin ? 'is-builtin-extra' : 'is-custom')}" data-theme-id="${esc(t.id)}">
           <div class="theme-card-preview">
             ${previewMarkup}
             <div class="theme-preview-badges">

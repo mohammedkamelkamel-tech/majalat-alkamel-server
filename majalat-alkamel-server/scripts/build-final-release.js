@@ -188,12 +188,16 @@ function buildFinalRelease() {
     copyRecursive(src, path.join(RELEASE_DIR, dir));
   }
 
-  // Keep public/themes clean & ready for runtime custom theme uploads in the release package
+  // Keep built-in themes (e.g. straha-green) in public/themes while removing any local non-builtin uploaded themes
+  const { BUILTIN_THEMES } = require(path.join(SOURCE_DIR, 'lib', 'themes.js'));
+  const builtinThemeIds = new Set((BUILTIN_THEMES || []).map((t) => t.id));
   const releaseThemesDir = path.join(RELEASE_DIR, 'public', 'themes');
-  if (fs.existsSync(releaseThemesDir)) {
-    fs.rmSync(releaseThemesDir, { recursive: true, force: true });
-  }
   fs.mkdirSync(releaseThemesDir, { recursive: true });
+  for (const entry of fs.readdirSync(releaseThemesDir)) {
+    if (!builtinThemeIds.has(entry)) {
+      fs.rmSync(path.join(releaseThemesDir, entry), { recursive: true, force: true });
+    }
+  }
 
   // 3. Copy database initialization helper script
   fs.mkdirSync(path.join(RELEASE_DIR, 'scripts'), { recursive: true });
