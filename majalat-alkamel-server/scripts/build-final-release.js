@@ -188,6 +188,13 @@ function buildFinalRelease() {
     copyRecursive(src, path.join(RELEASE_DIR, dir));
   }
 
+  // Keep public/themes clean & ready for runtime custom theme uploads in the release package
+  const releaseThemesDir = path.join(RELEASE_DIR, 'public', 'themes');
+  if (fs.existsSync(releaseThemesDir)) {
+    fs.rmSync(releaseThemesDir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(releaseThemesDir, { recursive: true });
+
   // 3. Copy database initialization helper script
   fs.mkdirSync(path.join(RELEASE_DIR, 'scripts'), { recursive: true });
   fs.copyFileSync(

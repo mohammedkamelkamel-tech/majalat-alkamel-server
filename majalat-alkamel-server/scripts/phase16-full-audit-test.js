@@ -242,6 +242,9 @@ async function run() {
   fs.writeFileSync(srtPath, srtText, 'utf8');
   fs.writeFileSync(path.join(movieDir, 'poster.png'), VALID_PNG);
 
+  const tmpThemes = path.join(tmpDir, 'themes');
+  fs.mkdirSync(tmpThemes, { recursive: true });
+
   const releaseServer = require(path.join(RELEASE_DIR, 'server.js'));
   const instance = await releaseServer.startServer({
     host: '127.0.0.1',
@@ -252,7 +255,8 @@ async function run() {
     skipConfigFileSave: true,
     preserveDbNetworkSettings: true,
     dbPath: tmpDb,
-    backupsDir: tmpBackups
+    backupsDir: tmpBackups,
+    themesDir: tmpThemes
   });
 
   try {
@@ -762,6 +766,245 @@ async function run() {
     assert.strictEqual(progRes.json.percent, 100, 'Restore progress endpoint must reach 100%');
 
     console.log(`✓ 8. Mobile Single-Row Header, Main Sections First, Live TV Beside Notifications, Zero-Thrash Nav & Fast Async ZIP Restore (${restoreElapsed}ms) verified`);
+
+    // 3h. Portal Theme Manager (Appearance Tab Cards, ZIP & HTML Upload, Security Validation, Admin Preview, Live Switching & Delete Guards)
+    assert.ok(
+      admHtml.includes('id="themesCardsGrid"') &&
+      admHtml.includes('id="addThemeCardBtn"') &&
+      admHtml.includes('id="addThemeModal"') &&
+      admHtml.includes('activatePortalTheme') &&
+      admHtml.includes('deletePortalTheme') &&
+      admHtml.includes('id="apTheme"') &&
+      admHtml.includes('id="apAccent"') &&
+      admHtml.includes('id="apLive"') &&
+      admHtml.includes('id="apNew"') &&
+      admHtml.includes('id="apViews"'),
+      'Admin appearance tab must include Theme Cards Manager UI alongside all preserved appearance toggles'
+    );
+
+    const listInit = await httpRequest({ port, reqPath: '/api/admin/themes', headers: { Cookie: adminCookie } });
+    assert.strictEqual(listInit.status, 200);
+    assert.strictEqual(listInit.json.activeThemeId, 'default');
+    assert.ok(
+      (listInit.json.themes || []).some((t) => t.id === 'default' && t.isActive && t.canDelete === false && t.name.includes('الواجهة الافتراضية')),
+      'Themes API must include active default theme with canDelete=false'
+    );
+
+    const { createZipBuffer } = require(path.join(RELEASE_DIR, 'lib', 'zip-archive.js'));
+
+    // Upload valid ZIP theme (wrapped in a single top-level folder)
+    const customZipBuf = createZipBuffer([
+      {
+        name: 'alkamel-cinema/index.html',
+        data: Buffer.from(
+          '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>واجهة السينما المخصصة</title><link rel="stylesheet" href="style.css"></head><body><h1>استراحة الكامل — واجهة مخصصة ZIP</h1><script src="app.js"></script></body></html>',
+          'utf8'
+        )
+      },
+      {
+        name: 'alkamel-cinema/style.css',
+        data: Buffer.from('body { background: #101820; color: #f8fafc; }\n', 'utf8')
+      },
+      {
+        name: 'alkamel-cinema/app.js',
+        data: Buffer.from('console.log("alkamel custom theme loaded");\n', 'utf8')
+      },
+      {
+        name: 'alkamel-cinema/preview.png',
+        data: VALID_PNG
+      }
+    ]);
+
+    const uploadZipTheme = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/upload',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Theme-File-Name': encodeURIComponent('alkamel-cinema.zip'),
+        'X-Theme-Name': encodeURIComponent('واجهة السينما الداكنة')
+      },
+      body: customZipBuf
+    });
+    assert.strictEqual(uploadZipTheme.status, 201, `ZIP theme upload failed: ${uploadZipTheme.body}`);
+    const zipThemeId = uploadZipTheme.json.theme.id;
+    assert.strictEqual(uploadZipTheme.json.theme.name, 'واجهة السينما الداكنة');
+    assert.ok(uploadZipTheme.json.theme.previewUrl.includes(`/themes/${zipThemeId}/preview.png`), 'Preview image inside ZIP must be detected');
+
+    // Upload valid standalone HTML theme
+    const htmlThemeBuf = Buffer.from(
+      '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>واجهة خفيفة</title></head><body><main>استراحة الكامل — واجهة HTML مستقلة</main></body></html>',
+      'utf8'
+    );
+    const uploadHtmlTheme = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/upload',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Theme-File-Name': encodeURIComponent('simple-portal.html'),
+        'X-Theme-Name': encodeURIComponent('واجهة خفيفة مستقلة')
+      },
+      body: htmlThemeBuf
+    });
+    assert.strictEqual(uploadHtmlTheme.status, 201, `Standalone HTML theme upload failed: ${uploadHtmlTheme.body}`);
+    const htmlThemeId = uploadHtmlTheme.json.theme.id;
+
+    // Reject invalid ZIP missing index.html
+    const missingIndexZip = createZipBuffer([
+      { name: 'broken-theme/style.css', data: Buffer.from('body { color: red; }', 'utf8') }
+    ]);
+    const badMissingIndex = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/upload',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Theme-File-Name': encodeURIComponent('broken.zip')
+      },
+      body: missingIndexZip
+    });
+    assert.strictEqual(badMissingIndex.status, 400, 'ZIP without index.html must be rejected with 400');
+
+    // Reject malicious ZIP with Path Traversal (Zip Slip) — craft raw hostile ZIP bytes with same-length filename patch
+    const rawHostileZip = Buffer.from(
+      createZipBuffer([
+        { name: 'xx/evil.html', data: Buffer.from('<html><body>escape</body></html>', 'utf8') },
+        { name: 'index.html', data: Buffer.from('<html><body>ok</body></html>', 'utf8') }
+      ])
+    );
+    const marker = Buffer.from('xx/evil.html', 'utf8');
+    const replacement = Buffer.from('../evil.html', 'utf8');
+    for (let pos = rawHostileZip.indexOf(marker); pos !== -1; pos = rawHostileZip.indexOf(marker, pos + replacement.length)) {
+      replacement.copy(rawHostileZip, pos);
+    }
+    const zipSlipBuf = rawHostileZip;
+    const badZipSlip = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/upload',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Theme-File-Name': encodeURIComponent('zipslip.zip')
+      },
+      body: zipSlipBuf
+    });
+    assert.strictEqual(badZipSlip.status, 400, 'ZIP with path traversal must be rejected with 400');
+
+    // Reject ZIP containing dangerous executable file
+    const dangerousZip = createZipBuffer([
+      { name: 'index.html', data: Buffer.from('<html><body>ok</body></html>', 'utf8') },
+      { name: 'payload.exe', data: Buffer.from('MZfake', 'utf8') }
+    ]);
+    const badExeZip = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/upload',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Theme-File-Name': encodeURIComponent('danger.zip')
+      },
+      body: dangerousZip
+    });
+    assert.strictEqual(badExeZip.status, 400, 'ZIP containing .exe must be rejected with 400');
+
+    // Admin preview (?previewTheme=<id>) must work for admin but fall back to active theme for unauthenticated guest
+    const adminPreviewRes = await httpRequest({
+      port,
+      reqPath: `/?previewTheme=${encodeURIComponent(zipThemeId)}`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(adminPreviewRes.status, 200);
+    assert.strictEqual(adminPreviewRes.headers['x-alkamel-theme'], zipThemeId);
+    assert.ok(adminPreviewRes.body.includes(`<base href="/themes/${zipThemeId}/"`), 'Previewed theme must inject safe base href');
+    assert.ok(adminPreviewRes.body.includes('واجهة مخصصة ZIP'));
+
+    const guestPreviewRes = await httpRequest({ port, reqPath: `/?previewTheme=${encodeURIComponent(zipThemeId)}` });
+    assert.strictEqual(guestPreviewRes.status, 200);
+    assert.strictEqual(guestPreviewRes.headers['x-alkamel-theme'], 'default', 'Unauthenticated guest must not preview unactivated theme');
+
+    // Activate custom ZIP theme live without restarting server
+    const actZipRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: `/api/admin/themes/${encodeURIComponent(zipThemeId)}/activate`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(actZipRes.status, 200);
+    assert.strictEqual(actZipRes.json.activeThemeId, zipThemeId);
+
+    const liveRootCustom = await httpRequest({ port, reqPath: '/' });
+    assert.strictEqual(liveRootCustom.status, 200);
+    assert.strictEqual(liveRootCustom.headers['x-alkamel-theme'], zipThemeId);
+    assert.ok(liveRootCustom.body.includes('واجهة مخصصة ZIP'), 'Root / must immediately serve activated custom theme');
+    assert.ok(liveRootCustom.body.includes(`<base href="/themes/${zipThemeId}/"`));
+
+    const customCssRes = await httpRequest({ port, reqPath: `/themes/${zipThemeId}/style.css` });
+    assert.strictEqual(customCssRes.status, 200);
+    assert.ok(customCssRes.body.includes('#101820'), 'Custom theme CSS asset must be served cleanly');
+
+    const cfgAfterSwitch = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(cfgAfterSwitch.status, 200);
+    assert.strictEqual(cfgAfterSwitch.json.activeThemeId, zipThemeId);
+
+    // Core APIs remain 100% functional while custom theme is active
+    const apiSectionsStillOk = await httpRequest({ port, reqPath: '/api/library/sections' });
+    assert.strictEqual(apiSectionsStillOk.status, 200);
+
+    // Deleting default or currently active theme must be strictly rejected
+    const delDefaultRes = await httpRequest({
+      port,
+      method: 'DELETE',
+      reqPath: '/api/admin/themes/default',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(delDefaultRes.status, 400, 'Deleting default theme must be blocked');
+
+    const delActiveRes = await httpRequest({
+      port,
+      method: 'DELETE',
+      reqPath: `/api/admin/themes/${encodeURIComponent(zipThemeId)}`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(delActiveRes.status, 400, 'Deleting currently active theme must be blocked');
+
+    // Switch back to default theme and verify instant restoration
+    const backDefaultRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/default/activate',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(backDefaultRes.status, 200);
+    const liveRootDefault = await httpRequest({ port, reqPath: '/' });
+    assert.strictEqual(liveRootDefault.status, 200);
+    assert.strictEqual(liveRootDefault.headers['x-alkamel-theme'], 'default');
+    assert.ok(liveRootDefault.body.includes('id="cardsGrid"'), 'Default Alkamel portal must be restored immediately');
+
+    // Now delete both custom themes cleanly
+    const delZipOk = await httpRequest({
+      port,
+      method: 'DELETE',
+      reqPath: `/api/admin/themes/${encodeURIComponent(zipThemeId)}`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(delZipOk.status, 200);
+    const delHtmlOk = await httpRequest({
+      port,
+      method: 'DELETE',
+      reqPath: `/api/admin/themes/${encodeURIComponent(htmlThemeId)}`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(delHtmlOk.status, 200);
+    assert.strictEqual(fs.existsSync(path.join(tmpThemes, zipThemeId)), false, 'Deleted ZIP theme directory must be removed from disk');
+    assert.strictEqual(fs.existsSync(path.join(tmpThemes, htmlThemeId)), false, 'Deleted HTML theme directory must be removed from disk');
+
+    console.log('✓ 9. Portal Theme Manager (ZIP/HTML upload, Zip-Slip/EXE rejection, admin preview, instant live switch, delete guards & cleanup) verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

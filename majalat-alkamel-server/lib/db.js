@@ -1034,6 +1034,20 @@ function ensureSchemaTablesInternal(db) {
     CREATE INDEX IF NOT EXISTS idx_watch_history_created ON watch_history(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_user_exp ON admin_sessions(user_id, expires_at_ms);
     CREATE INDEX IF NOT EXISTS idx_activity_logs_created ON activity_logs(created_at DESC);
+    CREATE TABLE IF NOT EXISTS portal_themes (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      source_type TEXT NOT NULL DEFAULT 'zip',
+      original_filename TEXT NOT NULL DEFAULT '',
+      preview_image TEXT NOT NULL DEFAULT '',
+      files_count INTEGER NOT NULL DEFAULT 1,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'الإدارة',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_portal_themes_created ON portal_themes(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_auth_logs_created_type ON auth_logs(created_at DESC, event_type);
   `);
 }
@@ -1596,6 +1610,7 @@ function ensureDefaultSettings(db) {
     server_bind_host: '10.10.10.10',
     server_port: '3000',
     default_theme: 'dark',
+    active_theme_id: 'default',
     accent_color: '#00d2ff',
     new_badge_days: '7',
     show_live_button: '1',

@@ -1585,6 +1585,202 @@
     @media (max-width: 720px) {
       .p13-kv-grid, .p13-mini-stats { grid-template-columns: 1fr; }
     }
+
+    /* Portal Theme Manager Cards (Appearance Tab) */
+    .themes-cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 14px;
+    }
+    .theme-card {
+      display: flex;
+      flex-direction: column;
+      border-radius: 14px;
+      overflow: hidden;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1.5px solid var(--border);
+      transition: border-color 0.16s ease, transform 0.16s ease;
+    }
+    .theme-card.is-active {
+      border-color: rgba(16, 185, 129, 0.85);
+      box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.28);
+    }
+    .theme-card-preview {
+      position: relative;
+      height: 138px;
+      background: linear-gradient(135deg, #0b1325 0%, #111c36 55%, #0f172a 100%);
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .theme-card-preview img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .theme-mockup {
+      width: 88%;
+      height: 82%;
+      border-radius: 10px;
+      background: #091020;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      box-sizing: border-box;
+    }
+    .theme-mockup-bar {
+      height: 16px;
+      border-radius: 5px;
+      background: rgba(30, 41, 59, 0.92);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 6px;
+    }
+    .theme-mockup-brand {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 9px;
+      font-weight: 800;
+      color: #e2e8f0;
+    }
+    .theme-mockup-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #00d2ff;
+    }
+    .theme-mockup-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+    }
+    .theme-mockup-tile {
+      border-radius: 5px;
+      background: linear-gradient(160deg, rgba(56, 189, 248, 0.28), rgba(15, 23, 42, 0.9));
+      border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .theme-mockup-tile:nth-child(2) { background: linear-gradient(160deg, rgba(16, 185, 129, 0.28), rgba(15, 23, 42, 0.9)); }
+    .theme-mockup-tile:nth-child(3) { background: linear-gradient(160deg, rgba(245, 158, 11, 0.28), rgba(15, 23, 42, 0.9)); }
+    .theme-mockup-tile:nth-child(4) { background: linear-gradient(160deg, rgba(244, 63, 94, 0.28), rgba(15, 23, 42, 0.9)); }
+    .theme-card.is-custom .theme-mockup {
+      background: #131126;
+    }
+    .theme-card.is-custom .theme-mockup-dot {
+      background: #a855f7;
+    }
+    .theme-preview-badges {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      left: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .theme-active-badge {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      background: rgba(16, 185, 129, 0.92);
+      color: #022c22;
+    }
+    .theme-type-badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: #cbd5e1;
+    }
+    .theme-card-body {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+    }
+    .theme-card-title {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--text);
+      margin: 0;
+    }
+    .theme-card-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+      margin: 0;
+      flex: 1;
+    }
+    .theme-card-meta {
+      font-size: 11px;
+      color: #94a3b8;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .theme-card-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .theme-add-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 255px;
+      padding: 20px 14px;
+      border-radius: 14px;
+      border: 2px dashed rgba(56, 189, 248, 0.45);
+      background: rgba(14, 165, 233, 0.06);
+      color: var(--text);
+      cursor: pointer;
+      text-align: center;
+      transition: background 0.16s ease, border-color 0.16s ease;
+    }
+    .theme-add-card:hover {
+      background: rgba(14, 165, 233, 0.13);
+      border-color: rgba(56, 189, 248, 0.85);
+    }
+    .theme-add-plus {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      font-weight: 800;
+      background: rgba(56, 189, 248, 0.16);
+      color: #38bdf8;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    @media (max-width: 640px) {
+      .themes-cards-grid {
+        grid-template-columns: 1fr;
+      }
+      .theme-add-card {
+        min-height: 155px;
+      }
+    }
   </style>
 </head>
 <body>
@@ -1909,6 +2105,39 @@
         </div>
       </form>
     </div>
+  </div>
+</div>
+
+<!-- ==================== ADD PORTAL THEME MODAL ==================== -->
+<div id="addThemeModal" class="modal-backdrop">
+  <div class="modal-card" style="max-width:520px;">
+    <div class="modal-head">
+      <div class="modal-head-title">
+        <span class="modal-badge">+</span>
+        <span>إضافة واجهة جديدة للاستراحة</span>
+      </div>
+      <button type="button" class="modal-close" onclick="closeModal('addThemeModal')" aria-label="إغلاق">✕</button>
+    </div>
+    <form id="addThemeForm" onsubmit="uploadNewPortalTheme(event)">
+      <div class="field">
+        <label for="newThemeNameInput">اسم الواجهة (اختياري)</label>
+        <input id="newThemeNameInput" class="input" type="text" maxlength="80" placeholder="مثال: واجهة رمضان السينمائية" />
+      </div>
+      <div class="field">
+        <label for="newThemeFileInput">ملف الواجهة (.zip أو .html)</label>
+        <input id="newThemeFileInput" class="input" type="file" accept=".zip,.html,.htm" required />
+        <small style="color:var(--muted); display:block; margin-top:6px; line-height:1.5;">
+          ارفع حزمة <code class="ltr">.zip</code> تحتوي على <code class="ltr">index.html</code> وملفات CSS/JS والأصول، أو ملف <code class="ltr">.html</code> مستقل (الحد الأقصى 25MB). يتم فحص المسارات والأمان تلقائياً قبل التثبيت.
+        </small>
+      </div>
+      <div id="themeUploadStatus" style="display:none; margin:10px 0; padding:9px 11px; border-radius:9px; background:rgba(14,165,233,0.12); border:1px solid rgba(56,189,248,0.35); font-size:12.5px; color:#7dd3fc;">
+        جاري رفع وفحص ملف الواجهة...
+      </div>
+      <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px;">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('addThemeModal')">إلغاء</button>
+        <button id="uploadThemeSubmitBtn" type="submit" class="btn btn-primary">⬆ رفع وتثبيت الواجهة</button>
+      </div>
+    </form>
   </div>
 </div>
 
@@ -4499,15 +4728,104 @@
   }
 
   async function renderAppearanceView(el) {
-    const { settings } = await api('/api/admin/settings');
+    const [{ settings }, themeData] = await Promise.all([
+      api('/api/admin/settings'),
+      api('/api/admin/themes').catch(() => ({ activeThemeId: 'default', themes: [] }))
+    ]);
+    const themes = Array.isArray(themeData?.themes) && themeData.themes.length
+      ? themeData.themes
+      : [{
+          id: 'default',
+          name: 'الواجهة الافتراضية',
+          description: 'الواجهة الرسمية الخفيفة والسريعة لاستراحة الكامل.',
+          isDefault: true,
+          isActive: true,
+          canDelete: false,
+          sourceType: 'builtin',
+          previewUrl: '',
+          previewPageUrl: '/?previewTheme=default',
+          filesCount: 1,
+          sizeFormatted: ''
+        }];
+
+    const renderThemeCardHtml = (t) => {
+      const previewMarkup = t.previewUrl
+        ? `<img src="${esc(t.previewUrl)}" alt="${esc(t.name)}" loading="lazy" />`
+        : `
+          <div class="theme-mockup" aria-hidden="true">
+            <div class="theme-mockup-bar">
+              <span class="theme-mockup-brand"><span class="theme-mockup-dot"></span> استراحة الكامل</span>
+              <span style="font-size:8px; color:#94a3b8;">${t.isDefault ? 'الرئيسية' : 'مخصصة'}</span>
+            </div>
+            <div class="theme-mockup-grid">
+              <div class="theme-mockup-tile"></div>
+              <div class="theme-mockup-tile"></div>
+              <div class="theme-mockup-tile"></div>
+              <div class="theme-mockup-tile"></div>
+            </div>
+          </div>
+        `;
+      const typeLabel = t.isDefault ? 'النظام' : (t.sourceType === 'html' ? 'HTML' : 'ZIP');
+      const metaParts = [];
+      if (!t.isDefault && t.filesCount) metaParts.push(`${Number(t.filesCount)} ملف`);
+      if (t.sizeFormatted) metaParts.push(t.sizeFormatted);
+      if (t.originalFilename && !t.isDefault) metaParts.push(t.originalFilename);
+
+      return `
+        <article class="theme-card ${t.isActive ? 'is-active' : ''} ${t.isDefault ? '' : 'is-custom'}" data-theme-id="${esc(t.id)}">
+          <div class="theme-card-preview">
+            ${previewMarkup}
+            <div class="theme-preview-badges">
+              ${t.isActive ? '<span class="theme-active-badge">✓ مفعّلة حالياً</span>' : '<span></span>'}
+              <span class="theme-type-badge">${esc(typeLabel)}</span>
+            </div>
+          </div>
+          <div class="theme-card-body">
+            <h3 class="theme-card-title">${esc(t.name)}</h3>
+            <p class="theme-card-desc">${esc(t.description || (t.isDefault ? 'الواجهة الرسمية لاستراحة الكامل' : 'واجهة مخصصة مرفوعة'))}</p>
+            ${metaParts.length ? `<div class="theme-card-meta">${metaParts.map((m) => `<span>• ${esc(m)}</span>`).join('')}</div>` : ''}
+            <div class="theme-card-actions">
+              ${t.isActive
+                ? '<span class="pill pill-green" style="font-size:11.5px;">✓ مفعّلة حالياً</span>'
+                : `<button type="button" class="btn btn-sm btn-green" onclick="activatePortalTheme('${escJsAttr(t.id)}')">تفعيل</button>`
+              }
+              <a class="btn btn-sm btn-secondary" href="${esc(t.previewPageUrl || `/?previewTheme=${encodeURIComponent(t.id)}`)}" target="_blank" rel="noopener">معاينة</a>
+              ${t.canDelete
+                ? `<button type="button" class="btn btn-sm btn-red" style="margin-right:auto;" onclick="deletePortalTheme('${escJsAttr(t.id)}', '${escJsAttr(t.name)}')">حذف</button>`
+                : ''
+              }
+            </div>
+          </div>
+        </article>
+      `;
+    };
+
     el.innerHTML = `
       <div class="page-head">
         <div>
           <div class="page-title">تغيير الواجهة</div>
-          <div class="page-desc">التحكم بالوضع الافتراضي ولون التمييز والعناصر الظاهرة في واجهة المشتركين</div>
+          <div class="page-desc">إدارة واجهات المشتركين، رفع واجهات جديدة والتبديل بينها فوراً دون إعادة تشغيل السيرفر</div>
+        </div>
+        <button id="addThemeTopBtn" type="button" class="btn btn-primary" onclick="openAddThemeModal()">+ إضافة واجهة جديدة</button>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">
+          <span>واجهات استراحة الكامل (${themes.length})</span>
+          <span class="pill pill-sky" style="font-size:11.5px;">مرتبطة تلقائياً بـ API الأقسام والمشغل والبث المباشر</span>
+        </div>
+        <div id="themesCardsGrid" class="themes-cards-grid">
+          ${themes.map(renderThemeCardHtml).join('')}
+          <button id="addThemeCardBtn" type="button" class="theme-add-card" onclick="openAddThemeModal()">
+            <span class="theme-add-plus" aria-hidden="true">+</span>
+            <strong style="font-size:14.5px;">إضافة واجهة جديدة</strong>
+            <span style="font-size:12px; color:var(--muted); max-width:210px;">رفع حزمة ZIP (تتضمن index.html وملفات CSS/JS) أو ملف HTML مستقل</span>
+          </button>
         </div>
       </div>
+
       <div class="panel">
+        <div class="panel-title"><span>خيارات المظهر والعناصر الظاهرة</span></div>
         <div class="grid-2">
           <div class="field">
             <label for="apTheme">السمة الافتراضية لواجهة المشتركين</label>
@@ -4543,6 +4861,84 @@
         <button class="btn btn-green" onclick="saveAppearance()">حفظ إعدادات الواجهة</button>
       </div>
     `;
+  }
+
+  function openAddThemeModal() {
+    const nameInput = document.getElementById('newThemeNameInput');
+    const fileInput = document.getElementById('newThemeFileInput');
+    const statusBox = document.getElementById('themeUploadStatus');
+    const submitBtn = document.getElementById('uploadThemeSubmitBtn');
+    if (nameInput) nameInput.value = '';
+    if (fileInput) fileInput.value = '';
+    if (statusBox) statusBox.style.display = 'none';
+    if (submitBtn) submitBtn.disabled = false;
+    openModal('addThemeModal');
+  }
+
+  async function uploadNewPortalTheme(ev) {
+    ev.preventDefault();
+    const fileInput = document.getElementById('newThemeFileInput');
+    const nameInput = document.getElementById('newThemeNameInput');
+    const statusBox = document.getElementById('themeUploadStatus');
+    const submitBtn = document.getElementById('uploadThemeSubmitBtn');
+    const file = fileInput?.files && fileInput.files[0];
+    if (!file) return toast('يرجى اختيار ملف واجهة (.zip أو .html) أولاً', 'err');
+
+    const lowerName = String(file.name || '').toLowerCase();
+    if (!/\.(zip|html|htm)$/i.test(lowerName)) {
+      return toast('الصيغة غير مدعومة — ارفع ملف .zip أو .html فقط', 'err');
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      return toast('حجم ملف الواجهة يتجاوز 25MB', 'err');
+    }
+
+    if (submitBtn) submitBtn.disabled = true;
+    if (statusBox) {
+      statusBox.style.display = 'block';
+      statusBox.textContent = 'جاري رفع وفحص ملف الواجهة وتثبيتها...';
+    }
+
+    try {
+      const binaryBody = await file.arrayBuffer();
+      const customName = (nameInput?.value || '').trim();
+      const res = await fetch('/api/admin/themes/upload', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-Theme-File-Name': encodeURIComponent(file.name),
+          'X-Theme-Name': encodeURIComponent(customName)
+        },
+        body: binaryBody
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `فشل رفع الواجهة (HTTP ${res.status})`);
+      closeModal('addThemeModal');
+      toast(data.message || 'تمت إضافة الواجهة الجديدة بنجاح');
+      renderCurrentView();
+    } catch (err) {
+      if (statusBox) statusBox.style.display = 'none';
+      if (submitBtn) submitBtn.disabled = false;
+      toast(err.message, 'err');
+    }
+  }
+
+  async function activatePortalTheme(themeId) {
+    try {
+      const res = await api(`/api/admin/themes/${encodeURIComponent(themeId)}/activate`, { method: 'POST' });
+      toast(res.message || 'تم تفعيل الواجهة فوراً');
+      renderCurrentView();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  async function deletePortalTheme(themeId, themeName) {
+    if (!confirm(`حذف الواجهة «${themeName}» نهائياً؟`)) return;
+    try {
+      const res = await api(`/api/admin/themes/${encodeURIComponent(themeId)}`, { method: 'DELETE' });
+      toast(res.message || 'تم حذف الواجهة بنجاح');
+      renderCurrentView();
+    } catch (err) { toast(err.message, 'err'); }
   }
 
   async function saveAppearance() {

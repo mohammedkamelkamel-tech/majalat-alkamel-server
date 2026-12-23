@@ -142,6 +142,19 @@ const {
   classifyUserAgent
 } = require('./lib/reports');
 
+const {
+  DEFAULT_THEME_ID,
+  THEME_ID_RE,
+  MAX_THEME_ARCHIVE_BYTES,
+  resolveThemeAssetPath,
+  getActiveThemeId,
+  listInstalledThemes,
+  installThemeFromBuffer,
+  activateTheme,
+  deleteTheme,
+  resolvePortalIndexResponse
+} = require('./lib/themes');
+
 // ============================================================================
 // 1. Centralized Configuration & pkg-safe Runtime Paths
 // ============================================================================
@@ -160,6 +173,7 @@ const POSTERS_DIR = APP_CONFIG.storage.postersDir;
 const FILES_UPLOAD_DIR = path.join(UPLOADS_DIR, 'files');
 const AVATARS_DIR = path.join(UPLOADS_DIR, 'avatars');
 const ANNOUNCEMENTS_DIR = path.join(UPLOADS_DIR, 'announcements');
+const THEMES_DIR = IS_PKG ? path.join(RUNTIME_DIR, 'public', 'themes') : path.join(PUBLIC_DIR, 'themes');
 const LOGS_DIR = APP_CONFIG.storage.logsDir;
 const PID_FILE = APP_CONFIG.storage.pidFile;
 const DEFAULT_LIBRARY_DIR = APP_CONFIG.storage.defaultLibraryDir;
@@ -171,7 +185,7 @@ const BIND_RESOLUTION = resolveBindHost(APP_CONFIG.server.bindAddress, APP_CONFI
 const HOST = BIND_RESOLUTION.bindHost;
 const PORT = APP_CONFIG.server.port;
 
-for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, ANNOUNCEMENTS_DIR, LOGS_DIR, BACKUPS_DIR, path.dirname(PID_FILE)]) {
+for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, ANNOUNCEMENTS_DIR, THEMES_DIR, LOGS_DIR, BACKUPS_DIR, path.dirname(PID_FILE)]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -182,6 +196,7 @@ let activeDbPath = DB_PATH;
 let activeBackupsDir = BACKUPS_DIR;
 let activeUploadsDir = UPLOADS_DIR;
 let activePostersDir = POSTERS_DIR;
+let activeThemesDir = THEMES_DIR;
 
 const chatEngine = createChatEngine({
   getDb: () => db,
@@ -2766,6 +2781,61 @@ app.use('/assets', (req, res, next) => {
     }
   })(req, res, next);
 });
+// Serve uploaded custom portal themes strictly confined inside activeThemesDir
+app.get(/^\/themes\/([a-z0-9][a-z0-9_-]{1,60})(?:\/(.*))?$/i, (req, res) => {
+  const themeId = String(req.params[0] || '').trim();
+  const rawSub = String(req.params[1] || 'index.html');
+  if (!THEME_ID_RE.test(themeId)) {
+    return res.status(404).send('Not Found');
+  }
+  let decodedSub = rawSub;
+  try { decodedSub = decodeURIComponent(rawSub); } catch (_e) { return res.status(400).send('Bad Request'); }
+  const assetPath = resolveThemeAssetPath(activeThemesDir, themeId, decodedSub || 'index.html');
+  if (!assetPath || !fs.existsSync(assetPath)) {
+    return res.status(404).send('Not Found');
+  }
+  let stat;
+  try { stat = fs.statSync(assetPath); } catch (_e) { return res.status(404).send('Not Found'); }
+  if (!stat.isFile()) return res.status(404).send('Not Found');
+  if (assetPath.toLowerCase().endsWith('.html') || assetPath.toLowerCase().endsWith('.htm')) {
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  } else {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.sendFile(assetPath);
+});
+
+// Dynamic Portal Home Page: serves currently active theme (or admin previewTheme) immediately without server restart
+const serveActivePortalRoot = (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  if (!db) {
+    return res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  }
+  let requestedThemeId = '';
+  const previewParam = String(req.query?.previewTheme || '').trim();
+  if (previewParam) {
+    const authUser = getOptionalAuthUser(req);
+    if (authUser && canAccessAdminPanel(authUser)) {
+      requestedThemeId = previewParam;
+    }
+  }
+  try {
+    const resolved = resolvePortalIndexResponse(db, activeThemesDir, PUBLIC_DIR, requestedThemeId);
+    res.setHeader('X-Alkamel-Theme', resolved.themeId);
+    if (resolved.isDefault || resolved.html === null) {
+      return res.sendFile(resolved.filePath);
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(resolved.html);
+  } catch (err) {
+    logger.warn('تعذر تحميل الواجهة المخصصة — تم الرجوع تلقائياً للواجهة الافتراضية', { error: err.message });
+    return res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  }
+};
+app.get('/', serveActivePortalRoot);
+app.get('/index.html', serveActivePortalRoot);
+
 app.use(express.static(PUBLIC_DIR, {
   index: 'index.html',
   dotfiles: 'deny',
@@ -2909,6 +2979,7 @@ app.get('/api/public/config', (_req, res) => {
     serverPort: serverRuntime.port,
     configuredUrl: formatServerUrl(serverHost, serverRuntime.port),
     defaultTheme: getSetting(db, 'default_theme', 'dark'),
+    activeThemeId: getActiveThemeId(db),
     accentColor: getSetting(db, 'accent_color', '#00d2ff'),
     showLiveButton: getSetting(db, 'show_live_button', '1') !== '0',
     liveChannelsCount,
@@ -5838,6 +5909,15 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
   }
 
   for (const [k, v] of Object.entries(updates)) {
+    if (k === 'active_theme_id') {
+      try {
+        activateTheme(db, activeThemesDir, String(v || DEFAULT_THEME_ID));
+        invalidateQueryCache();
+      } catch (themeErr) {
+        return res.status(400).json({ error: themeErr.message || 'تعذر تفعيل الواجهة المحددة.' });
+      }
+      continue;
+    }
     if (!allowedKeys.has(k)) continue;
     if (k === 'server_host') {
       const cleanHost = sanitizeHost(v, serverRuntime.configuredHost);
@@ -5860,6 +5940,7 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
       setSetting(db, k, String(v ?? ''));
     }
   }
+  invalidateQueryCache('setting:');
 
   const savedHost = sanitizeHost(getSetting(db, 'server_host', serverRuntime.configuredHost), serverRuntime.configuredHost);
   const savedBind = sanitizeBindAddress(getSetting(db, 'server_bind_host', APP_CONFIG.server.bindAddress), APP_CONFIG.server.bindAddress);
@@ -5897,6 +5978,135 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
     portCheck: portCheckResult,
     urls
   });
+});
+
+// Portal Themes Manager APIs (List, Safe ZIP/HTML Upload, Instant Activation, Protected Deletion)
+const rawThemeUploadMiddleware = express.raw({
+  type: [
+    'application/octet-stream',
+    'application/zip',
+    'application/x-zip-compressed',
+    'application/x-zip',
+    'text/html',
+    'binary/octet-stream'
+  ],
+  limit: '25mb'
+});
+
+app.get('/api/admin/themes', requireAdminAuth, requirePermission('settings'), (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const data = listInstalledThemes(db, activeThemesDir);
+  res.json({
+    ok: true,
+    activeThemeId: data.activeThemeId,
+    themes: data.themes.map((t) => ({
+      ...t,
+      sizeFormatted: t.sizeBytes > 0 ? formatFileSize(t.sizeBytes) : ''
+    }))
+  });
+});
+
+app.post('/api/admin/themes/upload', requireAdminAuth, requirePermission('settings'), rawThemeUploadMiddleware, (req, res) => {
+  try {
+    let buffer = null;
+    let fileName = 'custom-theme.zip';
+    let customName = '';
+
+    if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+      buffer = req.body;
+      const rawFileHdr = String(req.headers['x-theme-file-name'] || '').trim();
+      const rawNameHdr = String(req.headers['x-theme-name'] || '').trim();
+      if (rawFileHdr) {
+        try { fileName = decodeURIComponent(rawFileHdr); } catch (_e) { fileName = rawFileHdr; }
+      }
+      if (rawNameHdr) {
+        try { customName = decodeURIComponent(rawNameHdr); } catch (_e) { customName = rawNameHdr; }
+      }
+    } else if (req.body && typeof req.body === 'object' && req.body.fileBase64) {
+      const cleaned = String(req.body.fileBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+      buffer = Buffer.from(cleaned, 'base64');
+      fileName = String(req.body.fileName || 'custom-theme.zip').trim();
+      customName = String(req.body.name || '').trim();
+    } else {
+      return res.status(400).json({ error: 'يرجى اختيار ملف واجهة (.zip أو .html) للرفع.' });
+    }
+
+    if (buffer.length > MAX_THEME_ARCHIVE_BYTES) {
+      return res.status(400).json({ error: 'حجم ملف الواجهة يتجاوز الحد المسموح (25MB).' });
+    }
+
+    const installed = installThemeFromBuffer(db, activeThemesDir, buffer, fileName, {
+      name: customName,
+      createdBy: req.adminUser.username
+    });
+    invalidateQueryCache();
+
+    logActivity(
+      db,
+      req.adminUser.username,
+      'إضافة واجهة جديدة',
+      `تم رفع وتثبيت الواجهة «${installed.name}» (${installed.filesCount} ملف — ${formatFileSize(installed.sizeBytes) || `${installed.sizeBytes} B`})`
+    );
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(201).json({
+      ok: true,
+      theme: {
+        ...installed,
+        sizeFormatted: formatFileSize(installed.sizeBytes) || `${installed.sizeBytes} B`
+      },
+      message: `تمت إضافة الواجهة «${installed.name}» بنجاح`
+    });
+  } catch (err) {
+    logger.warn('فشل رفع واجهة جديدة', { actor: req.adminUser.username, error: err.message });
+    return res.status(400).json({ error: err.message || 'فشل تثبيت الواجهة الجديدة.' });
+  }
+});
+
+app.post('/api/admin/themes/:id/activate', requireAdminAuth, requirePermission('settings'), (req, res) => {
+  try {
+    const themeId = String(req.params.id || '').trim();
+    const result = activateTheme(db, activeThemesDir, themeId);
+    invalidateQueryCache();
+    logActivity(
+      db,
+      req.adminUser.username,
+      'تغيير واجهة المشتركين',
+      `تم تفعيل الواجهة «${result.theme.name}» (${result.activeThemeId}) فوراً`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      activeThemeId: result.activeThemeId,
+      theme: result.theme,
+      message: `تم تفعيل الواجهة «${result.theme.name}» فوراً`
+    });
+  } catch (err) {
+    return res.status(400).json({ error: err.message || 'تعذر تفعيل الواجهة.' });
+  }
+});
+
+app.delete('/api/admin/themes/:id', requireAdminAuth, requirePermission('settings'), (req, res) => {
+  try {
+    const themeId = String(req.params.id || '').trim();
+    const result = deleteTheme(db, activeThemesDir, themeId);
+    invalidateQueryCache();
+    logActivity(
+      db,
+      req.adminUser.username,
+      'حذف واجهة مخصصة',
+      `تم حذف الواجهة «${result.name}» (${result.id})`,
+      'warn'
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      deletedId: result.id,
+      message: `تم حذف الواجهة «${result.name}» بنجاح`
+    });
+  } catch (err) {
+    return res.status(400).json({ error: err.message || 'تعذر حذف الواجهة.' });
+  }
 });
 
 app.get('/api/admin/events', requireAdminAuth, requirePermission('logs'), (_req, res) => {
@@ -7830,11 +8040,13 @@ async function startServer(options = {}) {
   activeBackupsDir = options.backupsDir ? path.resolve(options.backupsDir) : BACKUPS_DIR;
   activeUploadsDir = options.uploadsDir ? path.resolve(options.uploadsDir) : UPLOADS_DIR;
   activePostersDir = options.postersDir ? path.resolve(options.postersDir) : (options.uploadsDir ? path.join(activeUploadsDir, 'posters') : POSTERS_DIR);
+  activeThemesDir = options.themesDir ? path.resolve(options.themesDir) : (options.uploadsDir ? path.join(path.dirname(activeUploadsDir), 'themes') : THEMES_DIR);
   serverRuntime.skipConfigFileSave = Boolean(options.skipConfigFileSave);
   fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
   fs.mkdirSync(activeBackupsDir, { recursive: true });
   fs.mkdirSync(activeUploadsDir, { recursive: true });
   fs.mkdirSync(activePostersDir, { recursive: true });
+  fs.mkdirSync(activeThemesDir, { recursive: true });
 
   db = await createDatabase(activeDbPath, SQL_WASM_PATH);
   ensureDefaultSettings(db);
