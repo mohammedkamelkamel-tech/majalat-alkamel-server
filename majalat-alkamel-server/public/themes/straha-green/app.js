@@ -989,6 +989,10 @@
         document.getElementById('sgSiteTitle').textContent = cfg.siteName;
         document.title = cfg.siteName;
       }
+      const topLiveBtn = document.getElementById('sgTopLiveBtn');
+      if (topLiveBtn) {
+        topLiveBtn.classList.toggle('sg-hidden', cfg && cfg.showLiveButton === false);
+      }
       if (cfg && cfg.siteTagline && String(cfg.siteTagline).trim().length > 8) {
         const text = `${cfg.siteTagline} — تجديد المسلسلات والأفلام مستمر بشكل يومي على استراحة الكامل`;
         const t1 = document.getElementById('sgTickerText');

@@ -1792,6 +1792,226 @@
         min-height: 155px;
       }
     }
+
+    /* ============ TOPBAR LOGO SAFETY & NOTIFICATIONS/ANNOUNCEMENTS LAYOUT ============ */
+    .topbar {
+      min-height: 60px;
+    }
+    .topbar img,
+    .topbar-mobile-brand img {
+      width: 32px;
+      height: 32px;
+      max-width: 32px;
+      max-height: 32px;
+      flex-shrink: 0;
+      object-fit: cover;
+    }
+    .topbar svg {
+      max-width: 22px;
+      max-height: 22px;
+      flex-shrink: 0;
+    }
+    .topbar-mobile-brand {
+      max-width: 100%;
+      overflow: hidden;
+    }
+
+    .view-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .view-head > div {
+      flex: 1 1 260px;
+      min-width: 0;
+    }
+    .view-head h2 {
+      margin: 0 0 6px;
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.3;
+    }
+    .view-head .muted {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .stat-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .stat-label {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .stat-value {
+      font-size: 26px;
+      font-weight: 900;
+      color: var(--text);
+      line-height: 1.15;
+    }
+
+    .panel h3 {
+      margin: 0 0 14px;
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px 16px;
+      align-items: start;
+    }
+    .form-grid > div {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .form-grid label:not(.checkbox-row) {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .form-grid input[type="text"],
+    .form-grid input[type="number"],
+    .form-grid input[type="datetime-local"],
+    .form-grid input[type="url"],
+    .form-grid input[type="email"],
+    .form-grid input[type="search"],
+    .form-grid input[type="file"],
+    .form-grid select,
+    .form-grid textarea {
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+      background: var(--input);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 13.5px;
+      font-family: inherit;
+      line-height: 1.5;
+      outline: none;
+      color-scheme: dark;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .form-grid input::placeholder,
+    .form-grid textarea::placeholder {
+      color: var(--dim);
+    }
+    .form-grid select option {
+      background: #121827;
+      color: var(--text);
+    }
+    .form-grid textarea {
+      resize: vertical;
+      min-height: 84px;
+    }
+    .form-grid input:focus,
+    .form-grid select:focus,
+    .form-grid textarea:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(107, 114, 255, 0.2);
+    }
+    .form-grid input[type="file"] {
+      padding: 8px 10px;
+      cursor: pointer;
+    }
+    .form-grid input[type="file"]::file-selector-button {
+      background: rgba(107, 114, 255, 0.22);
+      color: #e2e8f0;
+      border: 1px solid rgba(107, 114, 255, 0.45);
+      border-radius: 8px;
+      padding: 6px 12px;
+      margin-left: 10px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .form-grid input[type="file"]::file-selector-button:hover {
+      background: rgba(107, 114, 255, 0.34);
+    }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 11px 13px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.58);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1.45;
+      cursor: pointer;
+      user-select: none;
+    }
+    .checkbox-row:hover {
+      border-color: rgba(107, 114, 255, 0.45);
+    }
+    .checkbox-row input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      margin: 0;
+      flex-shrink: 0;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+    .notif-form-actions {
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    @media (max-width: 960px) {
+      .stats-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @media (max-width: 768px) {
+      .form-grid {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .view-head h2 {
+        font-size: 19px;
+      }
+    }
+    @media (max-width: 420px) {
+      .stats-grid {
+        grid-template-columns: 1fr;
+      }
+    }
   </style>
 </head>
 <body>
@@ -6572,18 +6792,14 @@
   // Phase 12: Admin Notifications & Scheduled Popup Announcements Panel
   // ==========================================================================
   async function renderNotificationsAdminView(el) {
-    const [overview, sectionsRes, usersRes] = await Promise.all([
-      api('/api/admin/notifications/overview'),
-      api('/api/admin/sections').catch(() => ({ sections: [] })),
-      api('/api/admin/users').catch(() => ({ users: [] }))
-    ]);
+    const overview = await api('/api/admin/notifications/overview');
 
     const settings = overview.settings || {};
     const announcements = Array.isArray(overview.announcements) ? overview.announcements : [];
     const notifications = Array.isArray(overview.notifications) ? overview.notifications : [];
     const stats = overview.stats || {};
-    const sections = Array.isArray(sectionsRes.sections) ? sectionsRes.sections : [];
-    const users = Array.isArray(usersRes.users) ? usersRes.users : [];
+    const sections = Array.isArray(overview.sections) ? overview.sections : [];
+    const users = Array.isArray(overview.users) ? overview.users : [];
 
     el.innerHTML = `
       <div class="view-head">
@@ -6591,7 +6807,7 @@
           <h2>الإشعارات والإعلانات الداخلية</h2>
           <p class="muted">تحكم كامل بالإشعارات الفورية داخل الصفحة، إشعارات نشر المحتوى الجديد، والنوافذ الإعلانية المجدولة مع منع التكرار المزعج.</p>
         </div>
-        <button class="btn btn-sky" onclick="renderCurrentView()">↻ تحديث البيانات</button>
+        <button type="button" class="btn btn-sky" onclick="renderCurrentView()">↻ تحديث البيانات</button>
       </div>
 
       <div class="stats-grid" style="margin-bottom:18px;">
@@ -6602,23 +6818,23 @@
       </div>
 
       <div class="panel" style="margin-bottom:18px;">
-        <h3 style="margin-top:0;">إعدادات التحكم العامة بالإشعارات والإعلانات</h3>
+        <h3>إعدادات التحكم العامة بالإشعارات والإعلانات</h3>
         <div class="form-grid">
           <label class="checkbox-row"><input type="checkbox" id="notifCfgEnabled" ${settings.notificationsEnabled !== false ? 'checked' : ''} /> <span>تفعيل نظام الإشعارات داخل الاستراحة</span></label>
           <label class="checkbox-row"><input type="checkbox" id="notifCfgNewContent" ${settings.notifyOnNewContent !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند نشر محتوى جديد</span></label>
           <label class="checkbox-row"><input type="checkbox" id="notifCfgAutoScan" ${settings.notifyOnAutoScan !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند اكتشاف أفلام جديدة بالماسح</span></label>
           <label class="checkbox-row"><input type="checkbox" id="notifCfgPopups" ${settings.popupsEnabled !== false ? 'checked' : ''} /> <span>تفعيل النوافذ الإعلانية المنبثقة</span></label>
           <div>
-            <label>الحد الافتراضي لعدد مرات ظهور الإعلان للمستخدم</label>
+            <label for="notifCfgMaxShows">الحد الافتراضي لعدد مرات ظهور الإعلان للمستخدم</label>
             <input type="number" id="notifCfgMaxShows" min="1" max="20" value="${Number(settings.popupDefaultMaxShows || 1)}" />
           </div>
           <div>
-            <label>الفاصل الافتراضي لمنع تكرار الإعلان (بالدقائق)</label>
+            <label for="notifCfgCooldown">الفاصل الافتراضي لمنع تكرار الإعلان (بالدقائق)</label>
             <input type="number" id="notifCfgCooldown" min="0" max="43200" value="${Number(settings.popupDefaultCooldownMinutes || 1440)}" />
           </div>
         </div>
-        <div style="margin-top:12px;">
-          <button class="btn btn-primary" id="saveNotifCfgBtn">حفظ إعدادات الإشعارات</button>
+        <div class="notif-form-actions">
+          <button type="button" class="btn btn-primary" id="saveNotifCfgBtn">حفظ إعدادات الإشعارات</button>
         </div>
       </div>
 
@@ -6802,7 +7018,10 @@
     });
 
     // Save global settings handler
-    document.getElementById('saveNotifCfgBtn').addEventListener('click', async () => {
+    const saveNotifCfgBtn = document.getElementById('saveNotifCfgBtn');
+    saveNotifCfgBtn.addEventListener('click', async () => {
+      if (saveNotifCfgBtn.disabled) return;
+      saveNotifCfgBtn.disabled = true;
       try {
         await api('/api/admin/notifications/settings', {
           method: 'PUT',
@@ -6816,13 +7035,17 @@
           })
         });
         toast('تم حفظ إعدادات الإشعارات والإعلانات بنجاح');
+        await renderCurrentView();
       } catch (err) {
+        saveNotifCfgBtn.disabled = false;
         toast(err.message || 'تعذر حفظ الإعدادات', true);
       }
     });
 
     // Create popup announcement handler
-    document.getElementById('createAnnouncementBtn').addEventListener('click', async () => {
+    const createAnnouncementBtn = document.getElementById('createAnnouncementBtn');
+    createAnnouncementBtn.addEventListener('click', async () => {
+      if (createAnnouncementBtn.disabled) return;
       const title = document.getElementById('annTitleInput').value.trim();
       if (!title) {
         toast('يرجى إدخال عنوان الإعلان', true);
@@ -6830,6 +7053,7 @@
       }
       const startsRaw = document.getElementById('annStartsAtInput').value;
       const startsAtMs = startsRaw ? Date.parse(startsRaw) : 0;
+      createAnnouncementBtn.disabled = true;
       try {
         await api('/api/admin/announcements', {
           method: 'POST',
@@ -6848,14 +7072,17 @@
           })
         });
         toast('تم نشر/جدولة الإعلان المنبثق بنجاح');
-        renderCurrentView();
+        await renderCurrentView();
       } catch (err) {
+        createAnnouncementBtn.disabled = false;
         toast(err.message || 'تعذر إنشاء الإعلان', true);
       }
     });
 
     // Send admin notification handler
-    document.getElementById('sendAdminNotifBtn').addEventListener('click', async () => {
+    const sendAdminNotifBtn = document.getElementById('sendAdminNotifBtn');
+    sendAdminNotifBtn.addEventListener('click', async () => {
+      if (sendAdminNotifBtn.disabled) return;
       const title = document.getElementById('admNotifTitle').value.trim();
       if (!title) {
         toast('يرجى إدخال عنوان الإشعار', true);
@@ -6871,14 +7098,16 @@
       if (aud === 'role') payload.targetRole = document.getElementById('admNotifTargetRole').value;
       if (aud === 'user') payload.targetUserId = Number(document.getElementById('admNotifTargetUser').value || 0) || null;
 
+      sendAdminNotifBtn.disabled = true;
       try {
         await api('/api/admin/notifications', {
           method: 'POST',
           body: JSON.stringify(payload)
         });
         toast('تم إرسال الإشعار الإداري بنجاح');
-        renderCurrentView();
+        await renderCurrentView();
       } catch (err) {
+        sendAdminNotifBtn.disabled = false;
         toast(err.message || 'تعذر إرسال الإشعار', true);
       }
     });

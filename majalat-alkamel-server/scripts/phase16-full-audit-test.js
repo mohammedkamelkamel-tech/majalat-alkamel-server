@@ -1083,6 +1083,74 @@ async function run() {
     assert.strictEqual(fs.existsSync(path.join(tmpThemes, htmlThemeId)), false, 'Deleted HTML theme directory must be removed from disk');
 
     console.log('✓ 9. Portal Theme Manager (ZIP/HTML upload, Zip-Slip/EXE rejection, admin preview, instant live switch, delete guards & cleanup) verified');
+
+    // 3i. Admin Notifications & Announcements UI Layout + Live API Refresh + Header LIVE Toggle Across Both Themes
+    assert.ok(
+      admHtml.includes('.stats-grid {') &&
+      admHtml.includes('.stat-card {') &&
+      admHtml.includes('.form-grid {') &&
+      admHtml.includes('.checkbox-row {') &&
+      admHtml.includes('box-sizing: border-box;') &&
+      admHtml.includes('color-scheme: dark;') &&
+      admHtml.includes('.topbar-mobile-brand img {') &&
+      admHtml.includes('max-width: 32px;'),
+      'admin.html must define responsive CSS for stats-grid, stat-card, dark form-grid inputs, checkbox-row, and bounded topbar logo'
+    );
+    assert.ok(
+      greenJsRes.body.includes("getElementById('sgTopLiveBtn')") &&
+      greenJsRes.body.includes('cfg.showLiveButton === false'),
+      'straha-green/app.js must respect admin showLiveButton toggle on header LIVE icon'
+    );
+
+    const notifCfgSave = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/notifications/settings',
+      headers: { Cookie: adminCookie },
+      body: {
+        notificationsEnabled: true,
+        notifyOnNewContent: true,
+        notifyOnAutoScan: true,
+        popupsEnabled: true,
+        popupDefaultMaxShows: 3,
+        popupDefaultCooldownMinutes: 60
+      }
+    });
+    assert.strictEqual(notifCfgSave.status, 200);
+    const notifOverview = await httpRequest({
+      port,
+      reqPath: '/api/admin/notifications/overview',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(notifOverview.status, 200);
+    assert.strictEqual(Number(notifOverview.json.settings.popupDefaultMaxShows), 3, 'Saved popupDefaultMaxShows must persist in overview');
+    assert.ok(Number(notifOverview.json.stats.activeAnnouncements) >= 1, 'Overview must count active announcements');
+    assert.ok(Number(notifOverview.json.stats.totalNotifications) >= 1, 'Overview must count sent notifications');
+
+    // Verify show_live_button admin setting toggles /api/public/config showLiveButton cleanly
+    const hideLiveRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie },
+      body: { show_live_button: '0' }
+    });
+    assert.strictEqual(hideLiveRes.status, 200);
+    const cfgHiddenLive = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(cfgHiddenLive.json.showLiveButton, false, '/api/public/config must expose showLiveButton=false when disabled');
+
+    const showLiveRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie },
+      body: { show_live_button: '1' }
+    });
+    assert.strictEqual(showLiveRes.status, 200);
+    const cfgShownLive = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(cfgShownLive.json.showLiveButton, true, '/api/public/config must expose showLiveButton=true when enabled');
+
+    console.log('✓ 10. Admin Notifications & Announcements layout/forms/refresh + dual-theme header LIVE toggle verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

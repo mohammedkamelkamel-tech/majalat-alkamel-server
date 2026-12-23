@@ -5758,18 +5758,35 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
    ============================================================================ */
 .top-live-btn {
   position: relative;
-  color: #f43f5e;
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.42);
+  background: rgba(244, 63, 94, 0.12);
 }
 
 .top-live-btn:hover {
-  color: #fb7185;
-  border-color: rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.65);
+  background: rgba(244, 63, 94, 0.2);
+}
+
+.top-live-tv-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+}
+
+.top-live-tv-badge svg {
+  width: 20px;
+  height: 20px;
+  display: block;
 }
 
 .top-live-dot {
   position: absolute;
-  top: 5px;
-  left: 5px;
+  top: 4px;
+  left: 4px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
