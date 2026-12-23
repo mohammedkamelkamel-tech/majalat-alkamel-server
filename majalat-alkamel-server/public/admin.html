@@ -5565,7 +5565,16 @@
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
           <input id="restoreFileInput" class="input" type="file" accept=".zip,.db,.sqlite,.sqlite3" style="max-width:340px;" />
-          <button class="btn btn-amber" onclick="uploadAndRestoreBackup()">↺ استعادة من الملف المحدد</button>
+          <button id="restoreUploadBtn" class="btn btn-amber" onclick="uploadAndRestoreBackup()">↺ استعادة من الملف المحدد</button>
+        </div>
+        <div id="restoreProgressBox" style="display:none; margin-top:12px; padding:10px 12px; border-radius:10px; background:rgba(14,165,233,0.10); border:1px solid rgba(56,189,248,0.35);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; font-size:12.5px;">
+            <span id="restoreProgressLabel" style="font-weight:700; color:#7dd3fc;">جاري تجهيز الاستعادة...</span>
+            <strong id="restoreProgressPct" style="color:#e2e8f0;">0%</strong>
+          </div>
+          <div style="width:100%; height:8px; border-radius:999px; background:rgba(15,23,42,0.75); overflow:hidden;">
+            <div id="restoreProgressFill" style="width:0%; height:100%; background:linear-gradient(90deg, #0ea5e9, #10b981); transition:width 0.18s ease;"></div>
+          </div>
         </div>
         ${state.lastRestoreSummary ? `
           <div id="restoreResultBanner" style="margin-top:14px; padding:12px 14px; border-radius:10px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35);">
@@ -5643,14 +5652,66 @@
     return `${baseMsg}${safety}`;
   }
 
+  function setRestoreProgressUi(visible, percent = 0, label = '') {
+    const box = document.getElementById('restoreProgressBox');
+    const fill = document.getElementById('restoreProgressFill');
+    const txt = document.getElementById('restoreProgressLabel');
+    const pct = document.getElementById('restoreProgressPct');
+    const btn = document.getElementById('restoreUploadBtn');
+    if (box) box.style.display = visible ? 'block' : 'none';
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(percent || 0))));
+    if (fill) fill.style.width = `${clamped}%`;
+    if (pct) pct.textContent = `${clamped}%`;
+    if (txt && label) txt.textContent = label;
+    if (btn) btn.disabled = Boolean(visible);
+  }
+
+  function startRestoreProgressPolling(jobId) {
+    let active = true;
+    const timer = setInterval(async () => {
+      if (!active) return;
+      try {
+        const res = await fetch(`/api/admin/database/restore/progress/${encodeURIComponent(jobId)}`, {
+          credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        });
+        if (!res.ok) return;
+        const p = await res.json().catch(() => null);
+        if (p && active) {
+          setRestoreProgressUi(true, Number(p.percent || 10), p.message || 'جاري الاستعادة...');
+          if (p.done) {
+            active = false;
+            clearInterval(timer);
+          }
+        }
+      } catch (_e) { /* non-fatal */ }
+    }, 240);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }
+
   async function restoreServerBackup(name) {
     if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم التحقق من صحة الملف وحفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
+    const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setRestoreProgressUi(true, 8, `جاري استعادة النسخة «${name}»...`);
+    const stopPolling = startRestoreProgressPolling(jobId);
     try {
-      const res = await api('/api/admin/database/restore', { method: 'POST', body: { backupName: name } });
+      const res = await api('/api/admin/database/restore', {
+        method: 'POST',
+        body: { backupName: name, jobId }
+      });
+      stopPolling();
+      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!');
       resetClientDataCachesAfterRestore(res);
       toast(formatRestoreSuccessMessage(res));
       renderCurrentView();
-    } catch (err) { toast(err.message, 'err'); }
+    } catch (err) {
+      stopPolling();
+      setRestoreProgressUi(false, 0, '');
+      toast(err.message, 'err');
+    }
   }
 
   async function deleteServerBackup(name) {
@@ -5671,25 +5732,55 @@
       return toast('الصيغة غير مدعومة — يرجى اختيار ملف .zip أو .db', 'err');
     }
     if (!confirm(`استعادة البيانات من الملف «${file.name}»؟ سيتم التحقق من محتوى الملف وحفظ نسخة أمان تلقائية للوضع الحالي أولاً.`)) return;
+
+    const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setRestoreProgressUi(true, 5, 'جاري رفع ملف النسخة الاحتياطية...');
+    let stopPolling = null;
+
     try {
-      const binaryBody = await file.arrayBuffer();
-      const res = await fetch('/api/admin/database/restore', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-Requested-With': 'XMLHttpRequest',
-          'X-Backup-File-Name': encodeURIComponent(file.name)
-        },
-        body: binaryBody
+      const data = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/admin/database/restore', true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        xhr.setRequestHeader('X-Backup-File-Name', encodeURIComponent(file.name));
+        xhr.setRequestHeader('X-Restore-Job-Id', jobId);
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const upPct = Math.min(25, Math.max(5, Math.round((ev.loaded / ev.total) * 25)));
+            setRestoreProgressUi(true, upPct, `جاري رفع الملف (${Math.round((ev.loaded / ev.total) * 100)}%)...`);
+          }
+        };
+        xhr.upload.onload = () => {
+          setRestoreProgressUi(true, 28, 'تم الرفع — جاري تحليل واستيراد البيانات...');
+          if (!stopPolling) stopPolling = startRestoreProgressPolling(jobId);
+        };
+        xhr.onload = () => {
+          let parsed = {};
+          try { parsed = JSON.parse(xhr.responseText || '{}'); } catch (_e) { /* ignore */ }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(parsed);
+          } else {
+            reject(new Error(parsed.error || `فشلت الاستعادة (HTTP ${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('تعذر الاتصال بالسيرفر أثناء رفع ملف النسخة الاحتياطية.'));
+        xhr.send(file);
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `فشلت الاستعادة (HTTP ${res.status})`);
+
+      if (stopPolling) stopPolling();
+      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!');
       resetClientDataCachesAfterRestore(data);
       if (input) input.value = '';
       toast(formatRestoreSuccessMessage(data));
       renderCurrentView();
-    } catch (err) { toast(err.message, 'err'); }
+    } catch (err) {
+      if (stopPolling) stopPolling();
+      setRestoreProgressUi(false, 0, '');
+      toast(err.message, 'err');
+    }
   }
 
   function renderHelpView(el) {

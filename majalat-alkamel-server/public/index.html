@@ -8,7 +8,7 @@
   <title>استراحة الكامل</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico" />
   <link rel="apple-touch-icon" href="/assets/straha-logo.png" />
-  <link rel="stylesheet" href="/assets/css/magazine.css?v=20261222-6" />
+  <link rel="stylesheet" href="/assets/css/magazine.css?v=20261222-7" />
 </head>
 <body>
   <a class="skip-link" href="#mainContent">الانتقال مباشرة إلى المحتوى</a>
@@ -137,6 +137,24 @@
           <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>
           </svg>
+        </button>
+
+        <button
+          id="topLiveActionBtn"
+          type="button"
+          class="icon-btn top-live-btn"
+          data-action="open-live"
+          aria-label="البث المباشر"
+          title="البث المباشر"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/>
+            <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/>
+            <circle cx="12" cy="12" r="2" fill="currentColor"/>
+            <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/>
+            <path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/>
+          </svg>
+          <span id="topLiveBadge" class="top-live-dot hidden" title="البث المباشر متاح الآن" aria-hidden="true"></span>
         </button>
 
         <button
@@ -402,6 +420,9 @@
           <button id="clearRecentBtn" type="button" class="btn btn-danger-ghost btn-sm hidden" aria-label="مسح قائمة آخر المشاهدات">
             مسح السجل
           </button>
+          <button id="filtersToggleBtn" type="button" class="btn btn-secondary btn-sm filters-toggle-btn" aria-expanded="false" aria-controls="searchFiltersBar">
+            تصفية
+          </button>
           <button id="refreshLibraryBtn" type="button" class="refresh-btn" aria-label="تحديث المكتبة وإعادة الفحص" title="تحديث المكتبة وإعادة الفحص">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="23 4 23 10 17 10"/>
@@ -524,6 +545,17 @@
           <!-- Dynamically rendered pinned featured items -->
         </div>
       </section>
+
+      <!-- Home Main Sections Compact Header (First visible block on Home Page) -->
+      <div id="homeSectionsHeader" class="home-sections-header hidden" aria-label="الأقسام الرئيسية">
+        <div class="home-sections-title-wrap">
+          <h1 class="home-sections-heading">الأقسام الرئيسية</h1>
+          <span id="homeSectionsCountChip" class="count-badge">0</span>
+        </div>
+        <button id="homeFiltersToggleBtn" type="button" class="btn btn-secondary btn-sm filters-toggle-btn" aria-expanded="false" aria-controls="searchFiltersBar">
+          تصفية وفرز
+        </button>
+      </div>
 
       <!-- Responsive Content Cards Grid -->
       <section id="cardsGrid" class="cards-grid" aria-live="polite" aria-label="بطاقات المحتوى">
@@ -1068,7 +1100,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="/assets/js/magazine.js?v=20261222-6" defer></script>
+  <script src="/assets/js/magazine.js?v=20261222-7" defer></script>
   <script src="/assets/js/chat.js?v=20261222-4" defer></script>
   <script src="/assets/js/notifications.js?v=20261222-4" defer></script>
 </body>

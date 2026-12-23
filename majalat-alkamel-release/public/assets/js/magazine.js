@@ -92,8 +92,14 @@
     sidebarServerUrl: document.getElementById('sidebarServerUrl'),
 
     topLiveNavBtn: document.getElementById('topLiveNavBtn'),
+    topLiveActionBtn: document.getElementById('topLiveActionBtn'),
+    topLiveBadge: document.getElementById('topLiveBadge'),
     sidebarLiveBtn: document.getElementById('sidebarLiveBtn'),
     drawerLiveBtn: document.getElementById('drawerLiveBtn'),
+    homeSectionsHeader: document.getElementById('homeSectionsHeader'),
+    homeSectionsCountChip: document.getElementById('homeSectionsCountChip'),
+    homeFiltersToggleBtn: document.getElementById('homeFiltersToggleBtn'),
+    filtersToggleBtn: document.getElementById('filtersToggleBtn'),
     sidebarFavCount: document.getElementById('sidebarFavCount'),
     drawerFavCount: document.getElementById('drawerFavCount'),
 
@@ -579,8 +585,22 @@
     return total;
   }
 
-  function renderDynamicSections() {
+  let lastRenderedSectionsSig = '';
+
+  function computeSectionsSignature(list) {
+    if (!Array.isArray(list) || !list.length) return 'empty';
+    return list.map((s) => `${s.id}:${s.title || ''}:${Number(s.childCount || 0)}:[${computeSectionsSignature(s.children || [])}]`).join('|');
+  }
+
+  function renderDynamicSections(forceRebuild = false) {
     const sections = state.sections || [];
+    const sig = computeSectionsSignature(sections);
+    if (!forceRebuild && sig === lastRenderedSectionsSig && lastRenderedSectionsSig !== '') {
+      syncActiveNavHighlights();
+      return;
+    }
+    lastRenderedSectionsSig = sig;
+
     const countLabel = String(countSectionTreeNodes(sections));
     if (el.sidebarSectionsCount) el.sidebarSectionsCount.textContent = countLabel;
     if (el.drawerSectionsCount) el.drawerSectionsCount.textContent = countLabel;
@@ -657,6 +677,7 @@
 
       const allChip = document.createElement('button');
       allChip.type = 'button';
+      allChip.dataset.stripRoot = '1';
       allChip.className = 'section-chip' + (state.route.mode === 'root' ? ' active' : '');
       allChip.textContent = 'الكل';
       allChip.addEventListener('click', () => navigateToRoot());
@@ -665,6 +686,7 @@
       for (const sec of sections) {
         const chip = document.createElement('button');
         chip.type = 'button';
+        chip.dataset.stripSectionId = String(sec.id);
         chip.className = 'section-chip' + (state.activeSectionId === sec.id ? ' active' : '');
         chip.textContent = sec.title;
         chip.addEventListener('click', () => navigateToSection(sec.id));
@@ -675,8 +697,40 @@
     syncActiveNavHighlights();
   }
 
+  function syncFiltersBarCollapseState() {
+    const mode = state.route.mode;
+    const isRoot = mode === 'root';
+    const hasFilters = Boolean(
+      state.route.sectionId ||
+      state.route.category ||
+      state.route.year ||
+      state.route.contentType ||
+      (state.route.mode === 'search' && state.route.q)
+    );
+    const shouldShow = Boolean(state.filtersPanelOpen || hasFilters);
+    if (el.searchFiltersBar) {
+      const collapse = isRoot ? !shouldShow : (window.innerWidth <= 767 ? !shouldShow : false);
+      el.searchFiltersBar.classList.toggle('is-collapsed', collapse);
+    }
+    document.body.classList.toggle('home-tools-open', Boolean(isRoot && state.filtersPanelOpen));
+    [el.homeFiltersToggleBtn, el.filtersToggleBtn].forEach((btn) => {
+      if (btn) btn.setAttribute('aria-expanded', shouldShow ? 'true' : 'false');
+    });
+  }
+
   function syncActiveNavHighlights() {
     const mode = state.route.mode;
+    const isRoot = mode === 'root';
+    document.body.classList.toggle('route-root', isRoot);
+    if (el.homeSectionsHeader) {
+      el.homeSectionsHeader.classList.toggle('hidden', !isRoot);
+    }
+    if (el.homeSectionsCountChip && isRoot) {
+      const totalSecs = Number(state.pagination?.total || state.items?.length || state.sections?.length || 0);
+      el.homeSectionsCountChip.textContent = formatNumber(totalSecs);
+    }
+    syncFiltersBarCollapseState();
+
     document.querySelectorAll('[data-nav]').forEach((node) => {
       const target = node.getAttribute('data-nav');
       const isActive =
@@ -694,6 +748,16 @@
       const id = Number.parseInt(node.getAttribute('data-section-id'), 10);
       node.classList.toggle('active', highlightId === id);
     });
+
+    if (el.mobileSectionsStrip) {
+      el.mobileSectionsStrip.querySelectorAll('[data-strip-root]').forEach((node) => {
+        node.classList.toggle('active', isRoot);
+      });
+      el.mobileSectionsStrip.querySelectorAll('[data-strip-section-id]').forEach((node) => {
+        const id = Number.parseInt(node.getAttribute('data-strip-section-id'), 10);
+        node.classList.toggle('active', state.activeSectionId === id);
+      });
+    }
 
     const normalizedSort = state.sort === 'newest' ? 'date' : state.sort;
     document.querySelectorAll('.sort-btn[data-sort]').forEach((node) => {
@@ -5962,6 +6026,18 @@
       });
     });
 
+    // Collapsible Filters / Sort toggle buttons (Home & Mobile)
+    [el.homeFiltersToggleBtn, el.filtersToggleBtn].forEach((btn) => {
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        state.filtersPanelOpen = !state.filtersPanelOpen;
+        syncFiltersBarCollapseState();
+        if (state.filtersPanelOpen && el.searchFiltersBar) {
+          try { el.searchFiltersBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_e) { /* ignore */ }
+        }
+      });
+    });
+
     // Sort controls
     document.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -6159,9 +6235,12 @@
       el.sidebarServerUrl.textContent = serverUrl;
 
       const showLive = cfg.showLiveButton !== false;
-      [el.topLiveNavBtn, el.sidebarLiveBtn, el.drawerLiveBtn].forEach((btn) => {
+      [el.topLiveNavBtn, el.topLiveActionBtn, el.sidebarLiveBtn, el.drawerLiveBtn].forEach((btn) => {
         if (btn) btn.classList.toggle('hidden', !showLive);
       });
+      if (el.topLiveBadge) {
+        el.topLiveBadge.classList.toggle('hidden', !(showLive && Number(cfg.liveChannelsCount || 0) > 0));
+      }
 
       if (Array.isArray(cfg.news) && cfg.news.length > 0 && cfg.news[0].title) {
         el.newsBarText.textContent = cfg.news[0].body

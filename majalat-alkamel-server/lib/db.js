@@ -293,8 +293,13 @@ class SqlJsAdapter {
     const previous = this._db;
     this._db = fresh;
     this._inTransaction = false;
+    this._suppressPersist = true;
+    try {
+      ensureSchemaTables(this);
+    } finally {
+      this._suppressPersist = false;
+    }
     this._dirty = false;
-    ensureSchemaTables(this);
     try { previous.close(); } catch (_e) { /* ignore */ }
     return { ok: true, sizeBytes: diskBuf.length };
   }
@@ -346,7 +351,12 @@ class SqlJsAdapter {
       this._db = candidate;
       candidate = null;
       this._inTransaction = false;
-      ensureSchemaTables(this);
+      this._suppressPersist = true;
+      try {
+        ensureSchemaTables(this);
+      } finally {
+        this._suppressPersist = false;
+      }
       this._dirty = true;
       this.persist(true);
       try { previous.close(); } catch (_e) { /* ignore */ }
@@ -361,11 +371,12 @@ class SqlJsAdapter {
   exec(sql) {
     this._db.exec(sql);
     this._dirty = true;
-    if (!this._inTransaction) this.persist();
+    if (!this._inTransaction && !this._suppressPersist) this.persist();
   }
 
   prepare(sql) {
     const adapter = this;
+    const isInsertSql = /^\s*INSERT\b/i.test(sql);
     return {
       get(...args) {
         const stmt = adapter._db.prepare(sql);
@@ -396,16 +407,18 @@ class SqlJsAdapter {
           stmt.step();
           const changes = adapter._db.getRowsModified();
           let lastInsertRowid = 0;
-          const idStmt = adapter._db.prepare('SELECT last_insert_rowid() AS id');
-          try {
-            if (idStmt.step()) {
-              lastInsertRowid = Number(idStmt.getAsObject().id || 0);
+          if (isInsertSql) {
+            const idStmt = adapter._db.prepare('SELECT last_insert_rowid() AS id');
+            try {
+              if (idStmt.step()) {
+                lastInsertRowid = Number(idStmt.getAsObject().id || 0);
+              }
+            } finally {
+              idStmt.free();
             }
-          } finally {
-            idStmt.free();
           }
           adapter._dirty = true;
-          if (!adapter._inTransaction) adapter.persist();
+          if (!adapter._inTransaction && !adapter._suppressPersist) adapter.persist();
           return { changes, lastInsertRowid };
         } finally {
           stmt.free();
@@ -465,6 +478,16 @@ function verifyPassword(password, salt, expectedHash) {
 }
 
 function ensureSchemaTables(db) {
+  const prevSuppress = Boolean(db._suppressPersist);
+  db._suppressPersist = true;
+  try {
+    ensureSchemaTablesInternal(db);
+  } finally {
+    db._suppressPersist = prevSuppress;
+  }
+}
+
+function ensureSchemaTablesInternal(db) {
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
@@ -997,6 +1020,7 @@ function ensureSchemaTables(db) {
     CREATE INDEX IF NOT EXISTS idx_items_parent_hidden_id ON library_items(parent_item_id, is_hidden, id DESC);
     CREATE INDEX IF NOT EXISTS idx_items_hidden_type_parent_views ON library_items(is_hidden, item_type, parent_item_id, views DESC);
     CREATE INDEX IF NOT EXISTS idx_items_sec_hidden_feat ON library_items(section_id, is_hidden, is_featured, featured_order);
+    CREATE INDEX IF NOT EXISTS idx_items_featured_hidden ON library_items(is_hidden, is_featured, featured_order, id DESC);
     CREATE INDEX IF NOT EXISTS idx_items_sec_hidden_views ON library_items(section_id, is_hidden, views DESC);
     CREATE INDEX IF NOT EXISTS idx_live_active_views ON live_channels(is_active, views DESC);
     CREATE INDEX IF NOT EXISTS idx_items_hidden_section_year_cat ON library_items(is_hidden, section_id, release_year, category);

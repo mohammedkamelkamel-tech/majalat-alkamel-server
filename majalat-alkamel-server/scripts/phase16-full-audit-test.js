@@ -702,7 +702,66 @@ async function run() {
     assert.ok(magJs.includes('routeCache') && magJs.includes('.slice(0, 4)'), 'Portal must include SPA routeCache and 4-card Most Viewed safeguard');
     assert.ok(magJs.includes('clearGridContainer') && magJs.includes('bindCardGridDelegation') && magJs.includes('cardElementDataMap'), 'Portal must use delegated card events and DOM image memory cleanup');
     assert.ok(admHtml.includes('topbar-mobile-brand') && admHtml.includes('sec-card-bg-img') && admHtml.includes('loadMoreAdminSections'), 'Admin must include centered mobile brand, lazy card images, and progressive pagination');
-    console.log('✓ 8. Ultra-Lightweight Mobile UI, Brotli/Gzip, Long Cache-Control, Slim JSON, Delegated DOM Cleanup & 4-Card Most Viewed verified');
+
+    // Verify 5-Part UX & Speed Upgrades:
+    // 1. Live TV button directly next to Notifications + liveChannelsCount in /api/config
+    const liveIdx = idxHtml.indexOf('id="topLiveActionBtn"');
+    const notifIdx = idxHtml.indexOf('id="openNotifBtn"');
+    assert.ok(liveIdx > 0 && notifIdx > 0 && Math.abs(notifIdx - liveIdx) < 900, 'Live TV button (#topLiveActionBtn) must sit directly beside Notifications (#openNotifBtn)');
+    assert.ok(idxHtml.includes('id="topLiveBadge"') && idxHtml.includes('data-action="open-live"'), 'Live TV button must include live badge dot and open-live action');
+    const cfgRes = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(cfgRes.status, 200);
+    assert.strictEqual(typeof cfgRes.json.liveChannelsCount, 'number', '/api/public/config must expose liveChannelsCount');
+
+    // 2. Clean single-row mobile header & Main Sections first on Home Page
+    assert.ok(magCss.includes('--topbar-h: 54px;') && magCss.includes('flex-direction: row;'), 'Mobile header must be a clean single low-height row');
+    assert.ok(magCss.includes('body.route-root #cardsGrid') && magCss.includes('body.route-root #welcomeBanner'), 'Home root layout must place main sections first and welcome banner at bottom');
+    assert.ok(idxHtml.includes('id="homeSectionsHeader"') && idxHtml.includes('id="homeFiltersToggleBtn"'), 'Home page must include compact Main Sections header & collapsible filters toggle');
+    assert.ok(magJs.includes('lastRenderedSectionsSig') && magJs.includes('computeSectionsSignature'), 'Portal must skip redundant sidebar DOM rebuilds on navigation');
+
+    // 3. Fast non-blocking ZIP restore with real-time progress endpoint & UI progress bar
+    assert.ok(admHtml.includes('id="restoreProgressBox"') && admHtml.includes('startRestoreProgressPolling'), 'Admin restore UI must include live progress bar and progress polling');
+    const restoreJobId = 'audit_fast_restore_job';
+    const zipExport2 = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/backups/zip',
+      headers: { Cookie: adminCookie },
+      body: { label: 'speed-check' }
+    });
+    assert.ok(zipExport2.status === 200 || zipExport2.status === 201, `Expected 200/201 creating ZIP backup, got ${zipExport2.status}`);
+    const dlZip2 = await httpRequest({
+      port,
+      reqPath: zipExport2.json.snapshot.downloadUrl,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(dlZip2.status, 200);
+    const tRestoreStart = Date.now();
+    const fastRestore = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent(zipExport2.json.snapshot.name),
+        'X-Restore-Job-Id': restoreJobId
+      },
+      body: dlZip2.raw
+    });
+    const restoreElapsed = Date.now() - tRestoreStart;
+    assert.strictEqual(fastRestore.status, 200, `Fast async ZIP restore failed: ${JSON.stringify(fastRestore.json)}`);
+    assert.ok(restoreElapsed < 4000, `ZIP restore should complete rapidly without hanging (took ${restoreElapsed}ms)`);
+    const progRes = await httpRequest({
+      port,
+      reqPath: `/api/admin/database/restore/progress/${restoreJobId}`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(progRes.status, 200);
+    assert.strictEqual(progRes.json.done, true, 'Restore progress endpoint must report done=true after completion');
+    assert.strictEqual(progRes.json.percent, 100, 'Restore progress endpoint must reach 100%');
+
+    console.log(`✓ 8. Mobile Single-Row Header, Main Sections First, Live TV Beside Notifications, Zero-Thrash Nav & Fast Async ZIP Restore (${restoreElapsed}ms) verified`);
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

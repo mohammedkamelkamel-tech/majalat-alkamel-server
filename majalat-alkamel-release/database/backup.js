@@ -167,8 +167,8 @@ function createBackupSnapshot(db, backupsDir, label = 'manual') {
 function createSafetyPreRestoreSnapshot(db, backupsDir) {
   const resolvedDir = path.resolve(backupsDir);
   fs.mkdirSync(resolvedDir, { recursive: true });
-  db.persist(true);
 
+  // Export live DB buffer ONCE (no redundant double persist + double WASM export)
   const currentBuf = db.exportBuffer();
   const currentHash = crypto.createHash('sha256').update(currentBuf).digest('hex');
   const nowMs = Date.now();
@@ -194,9 +194,22 @@ function createSafetyPreRestoreSnapshot(db, backupsDir) {
     }
   }
 
-  const snap = createBackupSnapshot(db, resolvedDir, 'pre-restore');
+  const fileName = `alkamel-pre-restore-${formatBackupStamp()}.db`;
+  const fullPath = resolveSafeBackupPath(resolvedDir, fileName);
+  fs.writeFileSync(fullPath, currentBuf);
+  pruneOldBackups(resolvedDir);
   pruneExcessPreRestoreBackups(resolvedDir);
-  return snap;
+  const meta = classifyBackupFileName(fileName);
+  return {
+    name: fileName,
+    extension: meta.extension,
+    format: meta.format,
+    formatLabel: meta.formatLabel,
+    isPreRestore: meta.isPreRestore,
+    path: fullPath,
+    sizeBytes: currentBuf.length,
+    createdAt: new Date().toISOString()
+  };
 }
 
 function deleteBackupSnapshot(backupsDir, fileName) {
@@ -1208,8 +1221,10 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
     const pendingParentLinks = [];
 
     if (hasContentData) {
+      db.prepare('UPDATE library_items SET parent_item_id = NULL').run();
       db.prepare('DELETE FROM library_items').run();
       db.prepare('DELETE FROM library_paths').run();
+      db.prepare('UPDATE sections SET parent_id = NULL').run();
       db.prepare('DELETE FROM sections').run();
 
       const insertSection = db.prepare(`
@@ -1644,13 +1659,31 @@ function importEstra7ahJsonIntoDb(db, normalized, copiedImageMap) {
     }
   });
 
-  runImport();
-  db.persist(true);
-  if (typeof db.reloadFromDisk === 'function') {
-    db.reloadFromDisk();
+  // Single batched transaction commits & persists magazine.db atomically ONCE (no redundant double-persist or full reloadFromDisk!)
+  // Temporarily relax FK checks outside the transaction (SQLite requires PRAGMA foreign_keys outside tx) so nested sections/episodes/watch_history never fail on full replacement
+  const prevSuppress = Boolean(db._suppressPersist);
+  db._suppressPersist = true;
+  try {
+    db.exec('PRAGMA foreign_keys = OFF;');
+  } finally {
+    db._suppressPersist = prevSuppress;
+  }
+  try {
+    runImport();
+  } finally {
+    const prevSup2 = Boolean(db._suppressPersist);
+    db._suppressPersist = true;
+    try {
+      db.exec('PRAGMA foreign_keys = ON;');
+    } finally {
+      db._suppressPersist = prevSup2;
+    }
+  }
+  if (db._dirty && typeof db.persist === 'function') {
+    db.persist(true);
   }
 
-  // Hard verification directly against live SQLite magazine.db AFTER persist + reload!
+  // Hard verification directly against live SQLite magazine.db AFTER atomic commit & persist!
   const verifiedSections = safeCount(db, 'sections');
   const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
   const verifiedSubSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
@@ -1811,15 +1844,20 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
   }
 
   // Apply DB restore (JSON import or SQLite binary swap)
-  let restoreDetails = {};
   let finalSizeBytes = buffer.length;
+  let restoreDetails = {};
 
   if (normalizedJson) {
     restoreDetails = importEstra7ahJsonIntoDb(db, normalizedJson, copiedImageMap);
-    finalSizeBytes = db.exportBuffer().length;
+    try {
+      finalSizeBytes = (db._filePath && fs.existsSync(db._filePath))
+        ? fs.statSync(db._filePath).size
+        : buffer.length;
+    } catch (_szErr) {
+      finalSizeBytes = buffer.length;
+    }
   } else if (sqliteEntry) {
     const sqlRes = db.restoreFromBuffer(sqliteEntry.data);
-    if (typeof db.reloadFromDisk === 'function') db.reloadFromDisk();
     finalSizeBytes = sqlRes.sizeBytes;
     const totalSecs = safeCount(db, 'sections');
     const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
@@ -1867,6 +1905,230 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
   };
 }
 
+function yieldEventLoopTick() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * Non-blocking async ZIP backup restore with real-time progress reporting:
+ * 1. Parses & validates archive in memory
+ * 2. Captures (or reuses) single-write pre-restore safety snapshot
+ * 3. Runs batched SQLite DB transaction FIRST (instant atomic commit, decoupled from image I/O)
+ * 4. Extracts SecsImag/ & ExtsImage/ asynchronously in small non-blocking chunks via fs.promises
+ */
+async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 'upload.zip', options = {}) {
+  const report = typeof options.onProgress === 'function' ? options.onProgress : () => {};
+  const t0 = Date.now();
+  report({ stage: 'parse', percent: 10, message: 'جاري فك ضغط وفحص ملف النسخة الاحتياطية...' });
+  await yieldEventLoopTick();
+
+  const entries = readZipEntries(buffer, { tolerant: true });
+  if (entries.length === 0) {
+    throw new Error('أرشيف ZIP فارغ ولا يحتوي على بيانات للاستعادة.');
+  }
+
+  let jsonEntry = entries.find((e) => !e.isDir && /(^|\/)db\/estra7ah\.json$/i.test(e.name))
+    || entries.find((e) => !e.isDir && /(^|\/)estra7ah\.json$/i.test(e.name));
+
+  const sqliteEntry = entries.find((e) =>
+    !e.isDir &&
+    !e.corrupt &&
+    /\.(db|sqlite|sqlite3)$/i.test(e.name) &&
+    e.data.length >= 100 &&
+    e.data.subarray(0, 16).equals(SQLITE_HEADER)
+  );
+
+  if (!jsonEntry && !sqliteEntry) {
+    throw new Error('أرشيف ZIP غير صالح: لم يتم العثور على db/estra7ah.json أو قاعدة بيانات SQLite سليمة داخل الأرشيف.');
+  }
+
+  // Pre-collect validated image entries & filenames in memory so DB import maps exact poster URLs
+  // while actual disk writes are decoupled into async non-blocking chunks
+  const imageHintSets = {
+    secsImages: new Set(),
+    secsStems: new Set(),
+    extsImages: new Set(),
+    extsStems: new Set()
+  };
+  const validMediaEntries = [];
+  const plannedImageMap = new Map();
+  let skippedFiles = 0;
+
+  for (const entry of entries) {
+    if (entry.isDir) continue;
+    const lowerPath = entry.name.toLowerCase();
+    const isMediaFolder = /(^|\/)(secsimag|extsimage|posters|uploads\/posters)\//i.test(lowerPath);
+    if (!isMediaFolder) continue;
+
+    if (entry.corrupt || entry.data.length === 0) {
+      skippedFiles++;
+      continue;
+    }
+
+    const safeFileName = sanitizeImageBaseName(entry.name);
+    if (!safeFileName || !isValidImageBuffer(safeFileName, entry.data)) {
+      skippedFiles++;
+      continue;
+    }
+
+    const lowerFile = safeFileName.toLowerCase();
+    const stem = lowerFile.replace(/\.[^.]+$/, '');
+    const normStem = normalizeTextNorm(stem);
+    if (/(^|\/)secsimag\//i.test(lowerPath)) {
+      imageHintSets.secsImages.add(lowerFile);
+      if (stem) imageHintSets.secsStems.add(stem);
+      if (normStem) imageHintSets.secsStems.add(normStem);
+    }
+    if (/(^|\/)extsimage\//i.test(lowerPath)) {
+      imageHintSets.extsImages.add(lowerFile);
+      if (stem) imageHintSets.extsStems.add(stem);
+      if (normStem) imageHintSets.extsStems.add(normStem);
+    }
+    plannedImageMap.set(lowerFile, safeFileName);
+    validMediaEntries.push({ safeFileName, data: entry.data });
+  }
+
+  report({ stage: 'validate', percent: 22, message: 'جاري تحليل الأقسام والعناصر والتحقق من سلامتها...' });
+  await yieldEventLoopTick();
+
+  let normalizedJson = null;
+  if (jsonEntry) {
+    if (jsonEntry.corrupt || jsonEntry.data.length === 0) {
+      if (!sqliteEntry) {
+        throw new Error('ملف db/estra7ah.json داخل الأرشيف تالف أو فارغ.');
+      }
+      jsonEntry = null;
+    } else {
+      const parsedJson = parseEstra7ahJsonBuffer(jsonEntry.data);
+      normalizedJson = normalizeIncomingPayload(parsedJson, imageHintSets);
+      const totalMapped =
+        normalizedJson.sections.length +
+        normalizedJson.items.length +
+        normalizedJson.extensions.length +
+        normalizedJson.liveChannels.length +
+        normalizedJson.newsItems.length;
+
+      if (totalMapped <= 0) {
+        if (sqliteEntry) {
+          normalizedJson = null;
+        } else {
+          const keysHint = normalizedJson.detectedTopKeys.length > 0
+            ? ` (المفاتيح المكتشفة في الملف: ${normalizedJson.detectedTopKeys.join(', ')})`
+            : '';
+          throw new Error(`ملف db/estra7ah.json لا يحتوي على أي أقسام أو عناصر قابلة للاستعادة${keysHint}.`);
+        }
+      }
+    }
+  }
+
+  if (!normalizedJson && sqliteEntry && typeof db.validateBuffer === 'function') {
+    db.validateBuffer(sqliteEntry.data);
+  }
+
+  report({ stage: 'safety_backup', percent: 34, message: 'جاري حفظ نسخة أمان تلقائية قبل الاستعادة...' });
+  await yieldEventLoopTick();
+  const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
+
+  // Batched DB transaction FIRST (decoupled from disk image extraction!)
+  report({ stage: 'import_db', percent: 50, message: 'جاري إدراج الأقسام والعناصر في قاعدة البيانات (دفعة واحدة)...' });
+  await yieldEventLoopTick();
+
+  const postersDir = options.postersDir ? path.resolve(options.postersDir) : '';
+  let restoreDetails = {};
+  let finalSizeBytes = buffer.length;
+
+  if (normalizedJson) {
+    restoreDetails = importEstra7ahJsonIntoDb(db, normalizedJson, postersDir ? plannedImageMap : new Map());
+    try {
+      finalSizeBytes = (db._filePath && fs.existsSync(db._filePath))
+        ? fs.statSync(db._filePath).size
+        : buffer.length;
+    } catch (_szErr) {
+      finalSizeBytes = buffer.length;
+    }
+  } else if (sqliteEntry) {
+    const sqlRes = db.restoreFromBuffer(sqliteEntry.data);
+    finalSizeBytes = sqlRes.sizeBytes;
+    const totalSecs = safeCount(db, 'sections');
+    const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
+    const subSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
+    restoreDetails = {
+      restoredSqliteEntry: sqliteEntry.name,
+      sectionsCount: totalSecs,
+      rootSectionsCount: rootSecs,
+      subSectionsCount: subSecs,
+      itemsCount: safeCount(db, 'library_items'),
+      orphanItemsCount: 0,
+      orphanSectionCreated: false,
+      liveChannelsCount: safeCount(db, 'live_channels'),
+      newsItemsCount: safeCount(db, 'news_items')
+    };
+  }
+
+  // Decoupled async chunked image extraction (non-blocking, yields every 8 files)
+  let imagesRestored = 0;
+  if (postersDir && validMediaEntries.length > 0) {
+    await fs.promises.mkdir(postersDir, { recursive: true });
+    const totalImages = validMediaEntries.length;
+    const CHUNK_SIZE = 8;
+    report({ stage: 'extract_images', percent: 65, message: `جاري استخراج الصور (0 / ${totalImages})...` });
+
+    for (let i = 0; i < totalImages; i += CHUNK_SIZE) {
+      const chunk = validMediaEntries.slice(i, i + CHUNK_SIZE);
+      await Promise.all(chunk.map(async (img) => {
+        const destPath = path.resolve(postersDir, img.safeFileName);
+        if (!destPath.startsWith(postersDir + path.sep)) {
+          skippedFiles++;
+          return;
+        }
+        try {
+          await fs.promises.writeFile(destPath, img.data);
+          imagesRestored++;
+        } catch (_writeErr) {
+          skippedFiles++;
+        }
+      }));
+      const doneCount = Math.min(totalImages, i + chunk.length);
+      const pct = 65 + Math.round((doneCount / totalImages) * 27);
+      report({ stage: 'extract_images', percent: pct, message: `جاري استخراج الصور (${doneCount} / ${totalImages})...` });
+      await yieldEventLoopTick();
+    }
+  }
+
+  const verifiedSections = Number(restoreDetails.sectionsCount || 0);
+  const verifiedRootSections = Number(restoreDetails.rootSectionsCount || 0);
+  const verifiedSubSections = Number(restoreDetails.subSectionsCount || 0);
+  const verifiedItems = Number(restoreDetails.itemsCount || 0);
+  const orphanItemsCount = Number(restoreDetails.orphanItemsCount || 0);
+  const orphanWarning = orphanItemsCount > 0
+    ? `تنبيه: تم العثور على ${orphanItemsCount} عنصر يتيم بلا قسم مطابق وتم وضعه في قسم «محتوى مستعاد».`
+    : '';
+  const elapsedMs = Date.now() - t0;
+  const summaryMessage = `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر، ${imagesRestored} صورة${orphanWarning ? ` — ${orphanWarning}` : ''}`;
+
+  report({ stage: 'finalizing', percent: 95, message: 'جاري تحديث الذاكرة والفهرس السريع...' });
+
+  return {
+    ok: true,
+    format: 'zip',
+    restoredFrom: sourceName,
+    sizeBytes: finalSizeBytes,
+    elapsedMs,
+    safetyBackupName: safetySnapshot.name,
+    safetyBackupReused: Boolean(safetySnapshot.reused),
+    imagesRestored,
+    skippedFiles,
+    sectionsCount: verifiedSections,
+    rootSectionsCount: verifiedRootSections,
+    subSectionsCount: verifiedSubSections,
+    itemsCount: verifiedItems,
+    orphanItemsCount,
+    orphanWarning,
+    message: summaryMessage,
+    ...restoreDetails
+  };
+}
+
 function restoreBackupBuffer(db, backupsDir, buffer, sourceName = 'upload', options = {}) {
   const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
   const looksZip = isZipBuffer(buf) || String(sourceName || '').toLowerCase().endsWith('.zip');
@@ -1881,9 +2143,6 @@ function restoreBackupBuffer(db, backupsDir, buffer, sourceName = 'upload', opti
 
   const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
   const result = db.restoreFromBuffer(buf);
-  if (typeof db.reloadFromDisk === 'function') {
-    db.reloadFromDisk();
-  }
 
   const verifiedSections = safeCount(db, 'sections');
   const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
@@ -1908,6 +2167,52 @@ function restoreBackupBuffer(db, backupsDir, buffer, sourceName = 'upload', opti
   };
 }
 
+async function restoreBackupBufferAsync(db, backupsDir, buffer, sourceName = 'upload', options = {}) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  const looksZip = isZipBuffer(buf) || String(sourceName || '').toLowerCase().endsWith('.zip');
+  if (looksZip) {
+    return restoreZipBackupBufferAsync(db, backupsDir, buf, sourceName, options);
+  }
+  const report = typeof options.onProgress === 'function' ? options.onProgress : () => {};
+  const t0 = Date.now();
+  report({ stage: 'validate', percent: 20, message: 'جاري فحص سلامة ملف قاعدة البيانات (.db)...' });
+  await yieldEventLoopTick();
+  if (typeof db.validateBuffer === 'function') {
+    db.validateBuffer(buf);
+  }
+  report({ stage: 'safety_backup', percent: 45, message: 'جاري حفظ نسخة أمان تلقائية قبل الاستعادة...' });
+  await yieldEventLoopTick();
+  const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
+
+  report({ stage: 'import_db', percent: 75, message: 'جاري استبدال وتفعيل قاعدة البيانات...' });
+  await yieldEventLoopTick();
+  const result = db.restoreFromBuffer(buf);
+
+  const verifiedSections = safeCount(db, 'sections');
+  const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
+  const verifiedSubSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
+  const verifiedItems = safeCount(db, 'library_items');
+
+  report({ stage: 'finalizing', percent: 95, message: 'جاري تحديث الذاكرة والكاش...' });
+  return {
+    ok: true,
+    format: 'db',
+    restoredFrom: sourceName,
+    sizeBytes: result.sizeBytes,
+    elapsedMs: Date.now() - t0,
+    safetyBackupName: safetySnapshot.name,
+    safetyBackupReused: Boolean(safetySnapshot.reused),
+    sectionsCount: verifiedSections,
+    rootSectionsCount: verifiedRootSections,
+    subSectionsCount: verifiedSubSections,
+    itemsCount: verifiedItems,
+    imagesRestored: 0,
+    orphanItemsCount: 0,
+    orphanWarning: '',
+    message: `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر`
+  };
+}
+
 function restoreBackupSnapshot(db, backupsDir, fileName, options = {}) {
   const fullPath = resolveSafeBackupPath(backupsDir, fileName);
   if (!fullPath || !fs.existsSync(fullPath)) {
@@ -1915,6 +2220,15 @@ function restoreBackupSnapshot(db, backupsDir, fileName, options = {}) {
   }
   const buffer = fs.readFileSync(fullPath);
   return restoreBackupBuffer(db, backupsDir, buffer, path.basename(fullPath), options);
+}
+
+async function restoreBackupSnapshotAsync(db, backupsDir, fileName, options = {}) {
+  const fullPath = resolveSafeBackupPath(backupsDir, fileName);
+  if (!fullPath || !fs.existsSync(fullPath)) {
+    throw new Error('ملف النسخة الاحتياطية المطلوب غير موجود.');
+  }
+  const buffer = await fs.promises.readFile(fullPath);
+  return restoreBackupBufferAsync(db, backupsDir, buffer, path.basename(fullPath), options);
 }
 
 module.exports = {
@@ -1926,6 +2240,9 @@ module.exports = {
   createZipBackupSnapshot,
   deleteBackupSnapshot,
   restoreZipBackupBuffer,
+  restoreZipBackupBufferAsync,
   restoreBackupBuffer,
-  restoreBackupSnapshot
+  restoreBackupBufferAsync,
+  restoreBackupSnapshot,
+  restoreBackupSnapshotAsync
 };

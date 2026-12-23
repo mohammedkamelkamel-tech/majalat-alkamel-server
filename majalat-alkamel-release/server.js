@@ -62,7 +62,9 @@ const {
   createZipBackupSnapshot,
   deleteBackupSnapshot,
   restoreBackupBuffer,
-  restoreBackupSnapshot
+  restoreBackupBufferAsync,
+  restoreBackupSnapshot,
+  restoreBackupSnapshotAsync
 } = require('./database');
 
 const {
@@ -2894,6 +2896,10 @@ app.get('/api/public/config', (_req, res) => {
   const serverHost = getConfiguredHost();
   const primaryLanUrl = getPrimaryServerUrl();
   const news = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 5').all();
+  const liveChannelsCount = getCachedQuery('active_live_count', () => {
+    const row = db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get();
+    return Number(row?.cnt || 0);
+  }, 15000);
   res.json({
     siteName: getSetting(db, 'site_name', 'استراحة الكامل'),
     siteSubtitle: getSetting(db, 'site_subtitle', 'المكتبة'),
@@ -2905,6 +2911,7 @@ app.get('/api/public/config', (_req, res) => {
     defaultTheme: getSetting(db, 'default_theme', 'dark'),
     accentColor: getSetting(db, 'accent_color', '#00d2ff'),
     showLiveButton: getSetting(db, 'show_live_button', '1') !== '0',
+    liveChannelsCount,
     showNewBadge: getSetting(db, 'show_new_badge', '1') !== '0',
     showViewsCounter: getSetting(db, 'show_views_counter', '1') !== '0',
     globalAllowDownloads: getSetting(db, 'global_allow_downloads', '1') !== '0',
@@ -3580,34 +3587,45 @@ app.get('/api/library/browse', (req, res) => {
     });
   }
 
-  // Case C: Root ("المكتبة") — Includes pinned featured, recently watched, and most viewed filtered by user's allowed sections
-  const allVisibleSecs = db.prepare(
-    'SELECT * FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC'
-  ).all().filter((s) => !isSectionEffectivelyHidden(s) && isSectionAllowedForUser(authUser, s));
-  const allowedVisibleIds = new Set(allVisibleSecs.map((s) => Number(s.id)));
-  const topSections = allVisibleSecs.filter((s) => !s.parent_id || !allowedVisibleIds.has(Number(s.parent_id)));
-  const cards = sortCards(topSections.map((s) => serializeSectionCard(s, false)), sortMode);
+  // Case C: Root ("المكتبة") — Short-TTL cached sections + pinned featured, plus recently watched & max-4 most viewed
+  const rootScopeKey = authUser
+    ? `u:${authUser.id}:${Array.isArray(authUser.allowedSectionIds) ? authUser.allowedSectionIds.join(',') : 'all'}`
+    : 'guest';
+  const cards = getCachedQuery(`home_root_secs:${rootScopeKey}:${sortMode}`, () => {
+    const allVisibleSecs = db.prepare(
+      'SELECT * FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC'
+    ).all().filter((s) => !isSectionEffectivelyHidden(s) && isSectionAllowedForUser(authUser, s));
+    const allowedVisibleIds = new Set(allVisibleSecs.map((s) => Number(s.id)));
+    const topSections = allVisibleSecs.filter((s) => !s.parent_id || !allowedVisibleIds.has(Number(s.parent_id)));
+    return sortCards(topSections.map((s) => serializeSectionCard(s, false)), sortMode);
+  }, 15000);
   const pagedRoot = applyListPagination(cards, req.query);
 
-  const pinnedRows = db.prepare(`
-    SELECT i.* FROM library_items i
-    INNER JOIN sections s ON s.id = i.section_id
-    WHERE s.is_hidden = 0 AND i.is_hidden = 0 AND i.is_featured = 1
-    ORDER BY i.featured_order ASC, i.updated_at DESC, i.id DESC
-    LIMIT 16
-  `).all();
-  const secCache = new Map();
-  const getSec = (sid) => {
-    if (!secCache.has(sid)) secCache.set(sid, db.prepare('SELECT * FROM sections WHERE id = ?').get(sid));
-    return secCache.get(sid);
-  };
-  const pinnedFeatured = [];
-  for (const it of pinnedRows) {
-    if (pinnedFeatured.length >= 8) break;
-    const sRow = getSec(it.section_id);
-    if (!sRow || isSectionEffectivelyHidden(sRow) || !isSectionAllowedForUser(authUser, sRow)) continue;
-    pinnedFeatured.push(serializeItemCard(it, sRow, null, { favoriteIds: favSet }));
-  }
+  const cachedPinnedRows = getCachedQuery(`home_root_pinned:${rootScopeKey}`, () => {
+    const pinnedRows = db.prepare(`
+      SELECT i.* FROM library_items i
+      INNER JOIN sections s ON s.id = i.section_id
+      WHERE s.is_hidden = 0 AND i.is_hidden = 0 AND i.is_featured = 1
+      ORDER BY i.featured_order ASC, i.updated_at DESC, i.id DESC
+      LIMIT 16
+    `).all();
+    const secCache = new Map();
+    const getSec = (sid) => {
+      if (!secCache.has(sid)) secCache.set(sid, db.prepare('SELECT * FROM sections WHERE id = ?').get(sid));
+      return secCache.get(sid);
+    };
+    const filtered = [];
+    for (const it of pinnedRows) {
+      if (filtered.length >= 8) break;
+      const sRow = getSec(it.section_id);
+      if (!sRow || isSectionEffectivelyHidden(sRow) || !isSectionAllowedForUser(authUser, sRow)) continue;
+      filtered.push({ item: it, section: sRow });
+    }
+    return filtered;
+  }, 15000);
+  const pinnedFeatured = cachedPinnedRows.map(({ item, section }) =>
+    serializeItemCard(item, section, null, { favoriteIds: favSet })
+  );
 
   const recentlyWatched = ownerKey ? getRecentlyWatchedList(authUser, ownerKey, 6) : [];
   const mvRes = getHomeMostViewedShowcase(authUser, ownerKey, { limit: 4 });
@@ -6171,9 +6189,48 @@ const rawBackupUploadMiddleware = express.raw({
   limit: '100mb'
 });
 
-app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), rawBackupUploadMiddleware, (req, res) => {
+const restoreProgressJobs = new Map();
+function setRestoreJobProgress(jobId, payload) {
+  if (!jobId) return;
+  const now = Date.now();
+  restoreProgressJobs.set(jobId, {
+    jobId,
+    stage: String(payload.stage || 'working'),
+    percent: Math.max(0, Math.min(100, Number(payload.percent || 0))),
+    message: String(payload.message || ''),
+    done: Boolean(payload.done),
+    error: payload.error ? String(payload.error) : '',
+    updatedAtMs: now
+  });
+  // Prune stale job entries (> 10 minutes)
+  if (restoreProgressJobs.size > 30) {
+    for (const [k, v] of restoreProgressJobs.entries()) {
+      if (now - Number(v.updatedAtMs || 0) > 10 * 60 * 1000) restoreProgressJobs.delete(k);
+    }
+  }
+}
+
+app.get('/api/admin/database/restore/progress/:jobId', requireAdminAuth, requirePermission('database'), (req, res) => {
+  const jobId = String(req.params.jobId || '').trim().slice(0, 64);
+  const status = restoreProgressJobs.get(jobId);
+  res.setHeader('Cache-Control', 'no-store');
+  if (!status) {
+    return res.json({ jobId, stage: 'pending', percent: 5, message: 'جاري تهيئة عملية الاستعادة...', done: false, error: '' });
+  }
+  res.json(status);
+});
+
+app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), rawBackupUploadMiddleware, async (req, res) => {
+  const rawJobId = String(req.headers['x-restore-job-id'] || req.body?.jobId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const onProgress = (prog) => {
+    if (rawJobId) setRestoreJobProgress(rawJobId, prog);
+  };
+
   try {
-    const restoreOpts = { postersDir: activePostersDir, uploadsDir: activeUploadsDir };
+    if (rawJobId) {
+      setRestoreJobProgress(rawJobId, { stage: 'start', percent: 8, message: 'استلام ملف النسخة الاحتياطية...' });
+    }
+    const restoreOpts = { postersDir: activePostersDir, uploadsDir: activeUploadsDir, onProgress };
     let result;
 
     if (Buffer.isBuffer(req.body) && req.body.length > 0) {
@@ -6185,30 +6242,30 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       if (req.body.length > 100 * 1024 * 1024) {
         return res.status(400).json({ error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (100MB).' });
       }
-      result = restoreBackupBuffer(db, activeBackupsDir, req.body, fileName, restoreOpts);
+      result = await restoreBackupBufferAsync(db, activeBackupsDir, req.body, fileName, restoreOpts);
     } else {
       const backupName = String(req.body?.backupName || '').trim();
       const backupBase64 = String(req.body?.backupBase64 || '').trim();
       const fileName = String(req.body?.fileName || 'uploaded-backup.db').trim();
 
       if (backupName) {
-        result = restoreBackupSnapshot(db, activeBackupsDir, backupName, restoreOpts);
+        result = await restoreBackupSnapshotAsync(db, activeBackupsDir, backupName, restoreOpts);
       } else if (backupBase64) {
         const cleaned = backupBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
         const buf = Buffer.from(cleaned, 'base64');
         if (buf.length > 100 * 1024 * 1024) {
           return res.status(400).json({ error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (100MB).' });
         }
-        result = restoreBackupBuffer(db, activeBackupsDir, buf, fileName, restoreOpts);
+        result = await restoreBackupBufferAsync(db, activeBackupsDir, buf, fileName, restoreOpts);
       } else {
         return res.status(400).json({ error: 'يرجى تحديد نسخة محفوظة أو رفع ملف نسخة احتياطية (.zip أو .db) للاستعادة.' });
       }
     }
 
-    // Invalidate all in-memory & search caches immediately so restored sections/posters appear without server restart
+    // Immediately invalidate ALL in-memory, query, browse & poster caches so restored sections/posters appear instantly
+    try { invalidateQueryCache(); } catch (_qCacheErr) { /* non-fatal */ }
     try { clearImageMetaCache(); } catch (_imgCacheErr) { /* non-fatal */ }
     try { clearAllScanErrors(db); } catch (_scanCacheErr) { /* non-fatal */ }
-    try { rebuildAllSearchIndexes(db); } catch (_idxErr) { /* non-fatal */ }
     serverRuntime.lastSyncSummary = null;
 
     const verifiedSections = Number(result.sectionsCount || result.sectionsImported || 0);
@@ -6217,6 +6274,19 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     const verifiedItems = Number(result.itemsCount || ((result.itemsImported || 0) + (result.extensionsImported || 0)));
     const verifiedImages = Number(result.imagesRestored || 0);
     const orphanItemsCount = Number(result.orphanItemsCount || 0);
+
+    // Rebuild search index inline when small (<= 300 items, takes < 15ms) or asynchronously in background for huge archives
+    if (verifiedItems <= 300) {
+      try { rebuildAllSearchIndexes(db); } catch (_idxErr) { /* non-fatal */ }
+    } else {
+      setImmediate(() => {
+        try {
+          rebuildAllSearchIndexes(db);
+          invalidateQueryCache();
+        } catch (_idxErr) { /* non-fatal */ }
+      });
+    }
+
     const orphanWarning = String(result.orphanWarning || (orphanItemsCount > 0 ? `تنبيه: تم وضع ${orphanItemsCount} عنصر يتيم في «محتوى مستعاد».` : ''));
     const summaryText = result.message || `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر، ${verifiedImages} صورة${orphanWarning ? ` — ${orphanWarning}` : ''}`;
     const safetyTag = result.safetyBackupName
@@ -6230,6 +6300,9 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       `${summaryText} — المصدر: ${result.restoredFrom}${safetyTag}`,
       'warn'
     );
+    if (rawJobId) {
+      setRestoreJobProgress(rawJobId, { stage: 'done', percent: 100, message: summaryText, done: true });
+    }
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
@@ -6245,6 +6318,9 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       sizeFormatted: formatFileSize(result.sizeBytes) || `${result.sizeBytes} B`
     });
   } catch (err) {
+    if (rawJobId) {
+      setRestoreJobProgress(rawJobId, { stage: 'error', percent: 100, message: err.message || 'فشل الاستعادة', done: true, error: err.message || 'فشل الاستعادة' });
+    }
     logger.error('فشل استعادة النسخة الاحتياطية', err, { actor: req.adminUser.username });
     res.status(400).json({ error: err.message || 'فشل استعادة النسخة الاحتياطية.' });
   }

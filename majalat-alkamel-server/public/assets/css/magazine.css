@@ -4889,31 +4889,32 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
 
 @media (max-width: 767px) {
   .topbar {
-    --topbar-h: auto;
-    height: auto;
-    min-height: 0;
+    --topbar-h: 54px;
+    height: 54px;
+    min-height: 54px;
   }
 
   .topbar-inner {
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: flex-start;
-    height: auto;
-    min-height: 0;
-    padding: 8px 10px 9px;
-    gap: 8px;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    height: 54px;
+    min-height: 54px;
+    padding: 0 8px;
+    gap: 4px;
   }
 
   .topbar-start {
     position: relative;
-    width: 100%;
-    flex: none;
+    flex: 1 1 auto;
+    width: auto;
     min-width: 0;
-    min-height: 44px;
+    min-height: 40px;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 0 48px;
+    padding: 0 36px 0 4px;
     gap: 0;
   }
 
@@ -4923,6 +4924,9 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
     top: 50%;
     transform: translateY(-50%);
     z-index: 2;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
   }
 
   .brand {
@@ -4930,21 +4934,21 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
     max-width: 100%;
     justify-content: center;
     text-align: center;
-    gap: 9px;
-    padding: 2px 6px;
+    gap: 6px;
+    padding: 0 2px;
     overflow: visible;
   }
 
   .brand-mark {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
     flex-shrink: 0;
   }
 
   .brand-mark svg {
-    width: 21px;
-    height: 21px;
+    width: 17px;
+    height: 17px;
   }
 
   .brand-text {
@@ -4954,7 +4958,7 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   }
 
   .brand-name {
-    font-size: 1.04rem;
+    font-size: 0.92rem;
     font-weight: 900;
     white-space: nowrap;
     overflow: visible;
@@ -4967,21 +4971,15 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   }
 
   .topbar-actions {
-    width: 100%;
+    width: auto;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
+    justify-content: flex-end;
+    gap: 4px;
     flex-shrink: 0;
-    padding-top: 7px;
-    border-top: 1px solid var(--border);
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-
-  .topbar-actions::-webkit-scrollbar {
-    display: none;
+    padding-top: 0;
+    border-top: none;
+    overflow: visible;
   }
 
   .topbar-actions > * {
@@ -4989,28 +4987,51 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   }
 
   .topbar-actions .icon-btn {
-    width: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+  }
+
+  .topbar-actions .icon-btn svg {
+    width: 17px;
+    height: 17px;
   }
 
   .topbar-actions .chat-topbar-btn,
-  .topbar-actions .user-account-btn,
-  .topbar-actions .btn {
-    min-height: 40px;
+  .topbar-actions .user-account-btn {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 6px;
+    border-radius: 9px;
+    gap: 0;
+  }
+
+  .topbar-actions .chat-topbar-label,
+  .topbar-actions .chat-online-pill,
+  .topbar-actions .user-account-label,
+  .topbar-actions .user-account-name,
+  .topbar-actions .admin-pill {
+    display: none;
+  }
+
+  .topbar-actions .user-avatar-chip {
+    width: 24px;
+    height: 24px;
+    font-size: 0.72rem;
   }
 
   .app-shell {
-    padding: 12px 10px 44px;
-    gap: 14px;
+    padding: 8px 8px 36px;
+    gap: 10px;
   }
 
   .news-bar {
-    padding: 0 10px;
-    margin-top: 10px;
+    padding: 0 8px;
+    margin-top: 8px;
   }
 
   .mobile-search-bar {
-    padding: 10px;
+    padding: 8px;
   }
 
   .search-suggestions {
@@ -5019,8 +5040,8 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
 
   .mobile-sections-strip {
     gap: 6px;
-    margin-bottom: 10px;
-    padding-bottom: 4px;
+    margin-bottom: 8px;
+    padding-bottom: 2px;
     -webkit-overflow-scrolling: touch;
   }
 
@@ -5149,22 +5170,22 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   .cards-grid,
   .cards-grid.pinned-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 8px;
   }
 
   .content-card {
     min-width: 0;
-    border-radius: 12px;
+    border-radius: 10px;
   }
 
   .card-body {
-    padding: 9px 10px 10px;
-    gap: 4px;
+    padding: 8px 9px 9px;
+    gap: 3px;
   }
 
   .card-title {
-    font-size: 0.85rem;
-    line-height: 1.35;
+    font-size: 0.84rem;
+    line-height: 1.32;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -5173,30 +5194,31 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   }
 
   .card-subtitle {
-    font-size: 0.72rem;
+    font-size: 0.71rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .poster-fallback {
-    padding: 12px;
-    gap: 8px;
+    padding: 10px;
+    gap: 6px;
   }
 
   .poster-fallback-icon {
-    width: 44px;
-    height: 44px;
-    border-radius: 13px;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
   }
 
   .poster-fallback-icon svg {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
   }
 
+  /* Avoid double-titled cards on mobile (card-body already renders .card-title cleanly below) */
   .poster-fallback-title {
-    font-size: 0.83rem;
+    display: none;
   }
 
   .card-badges-top,
@@ -5398,27 +5420,36 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
 
 @media (max-width: 480px) {
   .topbar {
-    --topbar-h: auto;
+    --topbar-h: 52px;
+    height: 52px;
+    min-height: 52px;
   }
 
   .topbar-inner {
-    padding: 7px 8px 8px;
-    gap: 7px;
+    height: 52px;
+    min-height: 52px;
+    padding: 0 6px;
+    gap: 3px;
   }
 
   .topbar-start {
-    min-height: 40px;
-    padding: 0 42px;
+    min-height: 36px;
+    padding: 0 34px 0 2px;
+  }
+
+  .mobile-menu-btn {
+    width: 32px;
+    height: 32px;
   }
 
   .brand-mark {
-    width: 34px;
-    height: 34px;
-    border-radius: 9px;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
   }
 
   .brand-name {
-    font-size: 0.98rem;
+    font-size: 0.86rem;
     white-space: nowrap;
     overflow: visible;
     text-overflow: clip;
@@ -5429,41 +5460,38 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   }
 
   .topbar-actions {
-    gap: 5px;
-    padding-top: 6px;
+    gap: 3px;
+    padding-top: 0;
   }
 
-  .topbar .icon-btn {
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
+  .topbar-actions .icon-btn {
+    width: 31px;
+    height: 31px;
+    border-radius: 8px;
   }
 
-  .topbar .icon-btn svg {
-    width: 18px;
-    height: 18px;
+  .topbar-actions .icon-btn svg {
+    width: 16px;
+    height: 16px;
   }
 
-  .chat-topbar-btn {
-    min-height: 38px;
-    padding: 4px 8px;
-    gap: 4px;
-  }
-
-  .chat-topbar-label,
-  .user-account-name {
+  /* Keep tiny phones strictly single-row with zero overflow; theme toggle remains available */
+  #themeToggleBtn {
     display: none;
   }
 
-  .user-account-btn {
-    min-height: 38px;
-    padding: 4px 6px;
+  .topbar-actions .chat-topbar-btn,
+  .topbar-actions .user-account-btn {
+    min-height: 31px;
+    height: 31px;
+    padding: 0 5px;
+    border-radius: 8px;
   }
 
-  .user-avatar-chip {
-    width: 26px;
-    height: 26px;
-    font-size: 0.74rem;
+  .topbar-actions .user-avatar-chip {
+    width: 22px;
+    height: 22px;
+    font-size: 0.7rem;
   }
 }
 
@@ -5701,3 +5729,149 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
     transition: opacity 0.12s linear;
   }
 }
+
+/* ============================================================================
+   Live TV Topbar Button Beside Notifications + Main Sections First on Home Page
+   ============================================================================ */
+.top-live-btn {
+  position: relative;
+  color: #f43f5e;
+}
+
+.top-live-btn:hover {
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+.top-live-dot {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  border: 1.5px solid var(--surface, #0f172a);
+  pointer-events: none;
+}
+
+.main-content {
+  display: flex;
+  flex-direction: column;
+}
+
+.home-sections-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 2px 2px 0;
+}
+
+.home-sections-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.home-sections-heading {
+  margin: 0;
+  font-size: 1.04rem;
+  font-weight: 800;
+  color: var(--text, #f8fafc);
+  line-height: 1.3;
+}
+
+.filters-toggle-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.filters-bar.is-collapsed {
+  display: none !important;
+}
+
+/* Home Page (route-root): Main Sections FIRST right below header; showcases next; welcome banner at bottom */
+body.route-root #mobileSectionsStrip {
+  display: none !important;
+}
+
+body.route-root #homeSectionsHeader {
+  order: 1;
+}
+
+body.route-root #cardsGrid {
+  order: 2;
+  margin-bottom: 16px;
+}
+
+body.route-root #loadMoreWrap {
+  order: 3;
+}
+
+body.route-root #mostViewedSection {
+  order: 4;
+}
+
+body.route-root #recentWatchedSection {
+  order: 5;
+}
+
+body.route-root #pinnedFeaturedSection {
+  order: 6;
+}
+
+body.route-root .view-header {
+  order: 7;
+  margin-top: 4px;
+}
+
+body.route-root #searchFiltersBar {
+  order: 8;
+}
+
+body.route-root #welcomeBanner {
+  order: 9;
+  margin-top: 6px;
+  margin-bottom: 0;
+}
+
+/* On mobile Home Page, hide redundant view-header unless user expands filters/sort */
+@media (max-width: 767px) {
+  body.route-root:not(.home-tools-open) .view-header {
+    display: none;
+  }
+
+  .view-header {
+    padding: 9px 10px;
+    gap: 8px;
+    margin-bottom: 8px;
+    border-radius: 10px;
+  }
+
+  .filters-bar {
+    padding: 8px;
+    margin-bottom: 8px;
+    border-radius: 10px;
+  }
+
+  .pinned-section {
+    padding: 10px 8px;
+    margin-bottom: 12px;
+    border-radius: 10px;
+  }
+
+  .welcome-banner {
+    padding: 10px 12px;
+    gap: 10px;
+    border-radius: 10px;
+  }
+}
+
+/* Outside Home Page, keep welcome banner tucked away so section content is immediate */
+body:not(.route-root) #welcomeBanner {
+  display: none;
+}
+
