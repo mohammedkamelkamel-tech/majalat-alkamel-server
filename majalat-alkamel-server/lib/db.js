@@ -991,6 +991,14 @@ function ensureSchemaTables(db) {
 
   // Performance indexes for fast large-library search, filtering, sorting, sessions, and report queries
   db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sections_parent_hidden_sort ON sections(parent_id, is_hidden, sort_order, id);
+    CREATE INDEX IF NOT EXISTS idx_sections_hidden_views ON sections(is_hidden, views DESC, id);
+    CREATE INDEX IF NOT EXISTS idx_items_sec_parent_hidden_act ON library_items(section_id, parent_item_id, is_hidden, latest_activity_ms DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_items_parent_hidden_id ON library_items(parent_item_id, is_hidden, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_items_hidden_type_parent_views ON library_items(is_hidden, item_type, parent_item_id, views DESC);
+    CREATE INDEX IF NOT EXISTS idx_items_sec_hidden_feat ON library_items(section_id, is_hidden, is_featured, featured_order);
+    CREATE INDEX IF NOT EXISTS idx_items_sec_hidden_views ON library_items(section_id, is_hidden, views DESC);
+    CREATE INDEX IF NOT EXISTS idx_live_active_views ON live_channels(is_active, views DESC);
     CREATE INDEX IF NOT EXISTS idx_items_hidden_section_year_cat ON library_items(is_hidden, section_id, release_year, category);
     CREATE INDEX IF NOT EXISTS idx_items_hidden_views ON library_items(is_hidden, views DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_items_hidden_activity ON library_items(is_hidden, latest_activity_ms DESC, id DESC);

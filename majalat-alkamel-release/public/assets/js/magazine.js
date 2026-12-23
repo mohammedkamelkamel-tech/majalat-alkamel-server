@@ -59,8 +59,26 @@
     toastTimer: null,
     user: null,
     accountTab: 'profile',
-    pendingAvatarDataUrl: ''
+    pendingAvatarDataUrl: '',
+    pagination: { page: 1, limit: 16, total: 0, totalPages: 1, hasMore: false },
+    loadingMore: false,
+    loadMoreObserver: null
   };
+  function getBrowsePageSize() {
+    return window.innerWidth <= 768 ? 16 : 24;
+  }
+  const cardElementDataMap = new WeakMap();
+
+  function clearGridContainer(container) {
+    if (!container) return;
+    const imgs = container.querySelectorAll('img');
+    for (let i = 0; i < imgs.length; i += 1) {
+      imgs[i].onload = null;
+      imgs[i].onerror = null;
+      imgs[i].removeAttribute('src');
+    }
+    container.replaceChildren();
+  }
 
   // DOM References
   const el = {
@@ -138,6 +156,10 @@
     itemsCountBadge: document.getElementById('itemsCountBadge'),
     breadcrumbsNav: document.getElementById('breadcrumbsNav'),
     cardsGrid: document.getElementById('cardsGrid'),
+    loadMoreWrap: document.getElementById('loadMoreWrap'),
+    loadMoreMeta: document.getElementById('loadMoreMeta'),
+    loadMoreBtn: document.getElementById('loadMoreBtn'),
+    loadMoreSentinel: document.getElementById('loadMoreSentinel'),
 
     playerModal: document.getElementById('playerModal'),
     playerModalTitle: document.getElementById('playerModalTitle'),
@@ -733,6 +755,7 @@
       const isFav = Boolean(res.isFavorite);
       if (isFav) state.favoriteIds.add(safeId);
       else state.favoriteIds.delete(safeId);
+      invalidateRouteCache();
       syncFavoriteButtonsForItem(safeId, isFav);
       updateFavoritesBadgeUi();
       showToast(isFav ? `تمت إضافة «${itemTitle || 'العنصر'}» إلى المفضلة` : 'تمت الإزالة من المفضلة');
@@ -757,6 +780,7 @@
         headers: { 'X-Requested-With': 'XMLHttpRequest' }
       });
       delete state.progressMap[String(safeId)];
+      invalidateRouteCache();
       state.recentlyWatched = (state.recentlyWatched || []).filter((x) => Number(x.id) !== safeId);
       if (state.route.mode === 'recent') {
         state.items = (state.items || []).filter((x) => Number(x.id) !== safeId);
@@ -777,6 +801,7 @@
         headers: { 'X-Requested-With': 'XMLHttpRequest' }
       });
       state.progressMap = {};
+      invalidateRouteCache();
       state.recentlyWatched = [];
       if (state.route.mode === 'recent') {
         state.items = [];
@@ -984,6 +1009,7 @@
           img.src = it.posterUrl;
           img.alt = it.title || '';
           img.loading = 'lazy';
+          img.decoding = 'async';
           btn.appendChild(img);
         } else {
           const fallback = document.createElement('span');
@@ -1094,10 +1120,11 @@
   // ========================================================================
   // Optimized Card & Skeleton Rendering (Zero Fake Content, Smooth Lazy Images)
   // ========================================================================
-  function renderSkeletonGrid(count = 8) {
-    el.cardsGrid.replaceChildren();
+  function renderSkeletonGrid(count = 6) {
+    clearGridContainer(el.cardsGrid);
+    const safeCount = window.innerWidth <= 768 ? Math.min(count, 4) : count;
     const frag = document.createDocumentFragment();
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < safeCount; i++) {
       const card = document.createElement('div');
       card.className = 'skeleton-card';
       card.setAttribute('aria-hidden', 'true');
@@ -1141,35 +1168,38 @@
     const article = document.createElement('button');
     article.type = 'button';
     article.className = 'content-card';
-    article.style.animationDelay = `${Math.min(index, 12) * 22}ms`;
     article.setAttribute('aria-label', `${card.title}${card.subtitle ? ' — ' + card.subtitle : ''}`);
 
     const posterBox = document.createElement('div');
     posterBox.className = 'poster-box';
 
-    const shimmer = document.createElement('div');
-    shimmer.className = 'poster-shimmer';
-    posterBox.appendChild(shimmer);
-
     if (card.posterUrl) {
+      const shimmer = document.createElement('div');
+      shimmer.className = 'poster-shimmer';
+      posterBox.appendChild(shimmer);
+
       const img = document.createElement('img');
       img.className = 'poster-img';
       img.alt = card.title || 'غلاف';
       img.decoding = 'async';
-      img.loading = index < 4 ? 'eager' : 'lazy';
+      img.loading = 'lazy';
       if ('fetchPriority' in img) {
-        img.fetchPriority = index < 4 ? 'high' : 'auto';
+        img.fetchPriority = index < 2 ? 'high' : 'low';
       }
 
-      img.addEventListener('load', () => {
+      img.onload = () => {
         img.classList.add('is-loaded');
         posterBox.classList.add('img-ready');
-      });
-      img.addEventListener('error', () => {
+        if (shimmer.parentNode) shimmer.remove();
+      };
+      img.onerror = () => {
+        img.onload = null;
+        img.onerror = null;
         img.remove();
+        if (shimmer.parentNode) shimmer.remove();
         posterBox.classList.add('has-fallback');
         posterBox.insertBefore(buildPosterFallback(card), posterBox.firstChild);
-      });
+      };
 
       img.src = card.posterUrl;
       posterBox.appendChild(img);
@@ -1218,18 +1248,19 @@
       countPill.className = 'poster-meta-pill';
       countPill.textContent = `${formatNumber(card.childCount)} عنصر`;
       bottomRow.appendChild(countPill);
-    } else if (card.type === 'movie' && card.movieAssets) {
-      const ma = card.movieAssets;
-      if (Array.isArray(ma.subtitles) && ma.subtitles.length > 0) {
+    } else if (card.type === 'movie' && (card.subtitleCount || card.videoCount || card.movieAssets)) {
+      const subCount = Number(card.subtitleCount ?? (Array.isArray(card.movieAssets?.subtitles) ? card.movieAssets.subtitles.length : 0));
+      const vidCount = Number(card.videoCount ?? (Array.isArray(card.movieAssets?.videos) ? card.movieAssets.videos.length : 0));
+      if (subCount > 0) {
         const subPill = document.createElement('span');
         subPill.className = 'badge badge-sub';
-        subPill.textContent = ma.subtitles.length > 1 ? `${formatNumber(ma.subtitles.length)} ترجمة` : 'مترجم';
+        subPill.textContent = subCount > 1 ? `${formatNumber(subCount)} ترجمة` : 'مترجم';
         bottomRow.appendChild(subPill);
       }
-      if (Array.isArray(ma.videos) && ma.videos.length > 1) {
+      if (vidCount > 1) {
         const vidPill = document.createElement('span');
         vidPill.className = 'poster-meta-pill';
-        vidPill.textContent = `${formatNumber(ma.videos.length)} فيديو`;
+        vidPill.textContent = `${formatNumber(vidCount)} فيديو`;
         bottomRow.appendChild(vidPill);
       } else if (card.fileSizeFormatted) {
         const sizePill = document.createElement('span');
@@ -1255,7 +1286,7 @@
       posterBox.appendChild(bottomRow);
     }
 
-    // Favorite heart toggle button on all non-folder item cards
+    // Favorite heart toggle button on all non-folder item cards (handled via grid event delegation)
     if (card.kind === 'item' && card.type !== 'folder') {
       const itemId = Number(card.itemId || card.id);
       const isFav = Boolean(card.isFavorite || state.favoriteIds.has(itemId));
@@ -1269,10 +1300,6 @@
       favBtn.setAttribute('aria-pressed', isFav ? 'true' : 'false');
       favBtn.title = isFav ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة';
       favBtn.appendChild(createHeartSvg(isFav));
-      favBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        toggleFavoriteForItem(itemId, card.title);
-      });
       posterBox.appendChild(favBtn);
 
       // Allow removing an item directly from Recently Watched view
@@ -1280,13 +1307,10 @@
         const rmBtn = document.createElement('button');
         rmBtn.type = 'button';
         rmBtn.className = 'card-remove-recent-btn';
+        rmBtn.setAttribute('data-remove-recent-id', String(itemId));
         rmBtn.setAttribute('aria-label', 'إزالة من آخر المشاهدات');
         rmBtn.title = 'إزالة من آخر المشاهدات';
         rmBtn.textContent = '×';
-        rmBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          removeFromRecentWatched(itemId);
-        });
         posterBox.appendChild(rmBtn);
       }
     }
@@ -1347,9 +1371,45 @@
     }
 
     article.append(posterBox, body);
-
-    article.addEventListener('click', () => handleCardActivate(card));
+    cardElementDataMap.set(article, card);
     return article;
+  }
+
+  function handleDelegatedCardGridClick(ev) {
+    const target = ev.target;
+    if (!target || typeof target.closest !== 'function') return;
+
+    const favBtn = target.closest('.card-fav-btn[data-fav-item-id]');
+    if (favBtn) {
+      ev.stopPropagation();
+      const cardEl = favBtn.closest('.content-card');
+      const card = cardEl ? cardElementDataMap.get(cardEl) : null;
+      const itemId = Number(favBtn.getAttribute('data-fav-item-id') || 0);
+      if (itemId > 0) toggleFavoriteForItem(itemId, card ? card.title : '');
+      return;
+    }
+
+    const rmBtn = target.closest('.card-remove-recent-btn[data-remove-recent-id]');
+    if (rmBtn) {
+      ev.stopPropagation();
+      const itemId = Number(rmBtn.getAttribute('data-remove-recent-id') || 0);
+      if (itemId > 0) removeFromRecentWatched(itemId);
+      return;
+    }
+
+    const cardEl = target.closest('.content-card');
+    if (cardEl) {
+      const card = cardElementDataMap.get(cardEl);
+      if (card) handleCardActivate(card);
+    }
+  }
+
+  function bindCardGridDelegation() {
+    [el.cardsGrid, el.mostViewedGrid, el.recentWatchedGrid, el.pinnedFeaturedGrid]
+      .filter(Boolean)
+      .forEach((grid) => {
+        grid.addEventListener('click', handleDelegatedCardGridClick);
+      });
   }
 
   function renderRecentWatched() {
@@ -1359,12 +1419,12 @@
       : [];
     if (!list.length) {
       el.recentWatchedSection.classList.add('hidden');
-      el.recentWatchedGrid.replaceChildren();
+      clearGridContainer(el.recentWatchedGrid);
       return;
     }
     el.recentWatchedSection.classList.remove('hidden');
     if (el.recentCountChip) el.recentCountChip.textContent = formatNumber(list.length);
-    el.recentWatchedGrid.replaceChildren();
+    clearGridContainer(el.recentWatchedGrid);
     const frag = document.createDocumentFragment();
     list.forEach((card, idx) => {
       frag.appendChild(buildContentCard({ ...card, _showRemoveRecent: true }, idx));
@@ -1376,15 +1436,17 @@
     if (!el.mostViewedSection || !el.mostViewedGrid) return;
     const list = state.route.mode === 'root' && Array.isArray(state.mostViewed)
       ? state.mostViewed
+          .filter((card) => card && (card.kind === 'section' || card.type === 'folder'))
+          .slice(0, 4)
       : [];
     if (!list.length) {
       el.mostViewedSection.classList.add('hidden');
-      el.mostViewedGrid.replaceChildren();
+      clearGridContainer(el.mostViewedGrid);
       return;
     }
     el.mostViewedSection.classList.remove('hidden');
     if (el.mostViewedCountChip) el.mostViewedCountChip.textContent = formatNumber(list.length);
-    el.mostViewedGrid.replaceChildren();
+    clearGridContainer(el.mostViewedGrid);
     const frag = document.createDocumentFragment();
     list.forEach((card, idx) => {
       frag.appendChild(buildContentCard(card, idx));
@@ -1400,13 +1462,13 @@
 
     if (!list.length) {
       el.pinnedFeaturedSection.classList.add('hidden');
-      el.pinnedFeaturedGrid.replaceChildren();
+      clearGridContainer(el.pinnedFeaturedGrid);
       return;
     }
 
     el.pinnedFeaturedSection.classList.remove('hidden');
     if (el.pinnedCountChip) el.pinnedCountChip.textContent = formatNumber(list.length);
-    el.pinnedFeaturedGrid.replaceChildren();
+    clearGridContainer(el.pinnedFeaturedGrid);
     const frag = document.createDocumentFragment();
     list.forEach((card, idx) => {
       frag.appendChild(buildContentCard(card, idx));
@@ -1415,7 +1477,7 @@
   }
 
   function renderEmptyState(titleText, descText, showResetBtn = true) {
-    el.cardsGrid.replaceChildren();
+    clearGridContainer(el.cardsGrid);
     const panel = document.createElement('div');
     panel.className = 'state-panel';
 
@@ -1493,9 +1555,34 @@
     el.backBtn.classList.toggle('hidden', state.route.mode === 'root');
   }
 
+  function updateLoadMoreUi() {
+    if (!el.loadMoreWrap) return;
+    const total = Number(state.pagination?.total || state.items.length || 0);
+    const shown = state.items.length;
+    const hasMore = Boolean(state.pagination?.hasMore && shown < total);
+
+    if (!shown || !hasMore) {
+      el.loadMoreWrap.classList.add('hidden');
+      return;
+    }
+
+    el.loadMoreWrap.classList.remove('hidden');
+    if (el.loadMoreMeta) {
+      el.loadMoreMeta.textContent = `عرض ${formatNumber(shown)} من أصل ${formatNumber(total)} عنصر`;
+    }
+    if (el.loadMoreBtn) {
+      const pageSize = getBrowsePageSize();
+      el.loadMoreBtn.disabled = Boolean(state.loadingMore);
+      el.loadMoreBtn.textContent = state.loadingMore
+        ? 'جاري تحميل المزيد...'
+        : `تحميل المزيد (${formatNumber(Math.min(pageSize, total - shown))} عنصر)`;
+    }
+  }
+
   function renderCardsGrid() {
     const items = state.items || [];
-    el.itemsCountBadge.textContent = `${formatNumber(items.length)} عنصر`;
+    const totalCount = Number(state.pagination?.total || items.length || 0);
+    el.itemsCountBadge.textContent = `${formatNumber(totalCount)} عنصر`;
     renderBreadcrumbs();
     renderRecentWatched();
     renderMostViewed();
@@ -1506,6 +1593,7 @@
     updateFavoritesBadgeUi();
 
     if (!items.length) {
+      if (el.loadMoreWrap) el.loadMoreWrap.classList.add('hidden');
       if (state.route.mode === 'favorites') {
         renderEmptyState(
           'قائمة المفضلة فارغة حالياً',
@@ -1549,13 +1637,29 @@
       return;
     }
 
-    el.cardsGrid.replaceChildren();
+    clearGridContainer(el.cardsGrid);
     const frag = document.createDocumentFragment();
     const isRecentMode = state.route.mode === 'recent';
     items.forEach((card, idx) => {
       frag.appendChild(buildContentCard(isRecentMode ? { ...card, _showRemoveRecent: true } : card, idx));
     });
     el.cardsGrid.appendChild(frag);
+    updateLoadMoreUi();
+  }
+
+  function appendMoreCards(newItems) {
+    if (!Array.isArray(newItems) || !newItems.length) {
+      updateLoadMoreUi();
+      return;
+    }
+    const startIdx = state.items.length - newItems.length;
+    const frag = document.createDocumentFragment();
+    const isRecentMode = state.route.mode === 'recent';
+    newItems.forEach((card, i) => {
+      frag.appendChild(buildContentCard(isRecentMode ? { ...card, _showRemoveRecent: true } : card, startIdx + i));
+    });
+    el.cardsGrid.appendChild(frag);
+    updateLoadMoreUi();
   }
 
   // ========================================================================
@@ -1670,14 +1774,11 @@
     el.sectionSearchInput.placeholder = `ابحث داخل قسم «${secName}» وأقسامه الفرعية...`;
   }
 
-  async function loadCurrentRoute(pushHash = false) {
-    const token = ++state.activeRequestToken;
-    if (pushHash) updateUrlHash(true);
-
-    renderSkeletonGrid(state.route.mode === 'root' ? 6 : 8);
-
+  function buildBrowseQueryParams(page = 1, limit = getBrowsePageSize()) {
     const params = new URLSearchParams();
     params.set('sort', state.sort);
+    params.set('page', String(page));
+    params.set('limit', String(limit));
 
     if (state.route.mode === 'section' && state.route.sectionId) {
       params.set('sectionId', String(state.route.sectionId));
@@ -1696,41 +1797,114 @@
     } else if (state.route.mode === 'item' && state.route.itemId) {
       params.set('itemId', String(state.route.itemId));
     }
+    return params;
+  }
+
+  const ROUTE_CACHE_TTL_MS = 25000;
+  const ROUTE_CACHE_STALE_MS = 8000;
+  const ROUTE_CACHE_MAX = 20;
+  const routeCache = new Map();
+
+  function invalidateRouteCache() {
+    routeCache.clear();
+  }
+
+  function readRouteCache(key) {
+    const entry = routeCache.get(key);
+    if (!entry) return null;
+    const age = Date.now() - entry.ts;
+    if (age > ROUTE_CACHE_TTL_MS) {
+      routeCache.delete(key);
+      return null;
+    }
+    return { data: entry.data, isStale: age > ROUTE_CACHE_STALE_MS };
+  }
+
+  function writeRouteCache(key, data) {
+    if (routeCache.size >= ROUTE_CACHE_MAX) {
+      const oldestKey = routeCache.keys().next().value;
+      if (oldestKey !== undefined) routeCache.delete(oldestKey);
+    }
+    routeCache.set(key, { ts: Date.now(), data });
+  }
+
+  function applyBrowseData(data) {
+    const pageSize = getBrowsePageSize();
+    state.items = Array.isArray(data.items) ? data.items : [];
+    state.pinnedFeatured = Array.isArray(data.pinnedFeatured) ? data.pinnedFeatured : [];
+    state.recentlyWatched = Array.isArray(data.recentlyWatched) ? data.recentlyWatched : [];
+    state.mostViewed = Array.isArray(data.mostViewed) ? data.mostViewed : [];
+    state.searchElapsedMs = typeof data.elapsedMs === 'number' ? data.elapsedMs : null;
+    const totalFromServer = Number(data.pagination?.total ?? data.counts?.total ?? state.items.length);
+    state.pagination = {
+      page: Number(data.pagination?.page || 1),
+      limit: Number(data.pagination?.limit || pageSize),
+      total: totalFromServer,
+      totalPages: Number(data.pagination?.totalPages || 1),
+      hasMore: Boolean(data.pagination?.hasMore && state.items.length < totalFromServer)
+    };
+    state.breadcrumbs = Array.isArray(data.breadcrumbs) && data.breadcrumbs.length
+      ? data.breadcrumbs
+      : [{ kind: 'root', id: null, title: 'المكتبة' }];
+    state.parentTarget = data.parentTarget || null;
+
+    // Keep local favoriteIds set hydrated from server cards
+    if (state.route.mode === 'favorites') {
+      state.favoriteIds = new Set(state.items.map((x) => Number(x.id)));
+    } else {
+      for (const it of [...state.items, ...state.pinnedFeatured, ...state.recentlyWatched, ...state.mostViewed]) {
+        if (it && it.kind === 'item') {
+          if (it.isFavorite) state.favoriteIds.add(Number(it.id));
+        }
+      }
+    }
+
+    // Determine top-level and leaf active section for nested sidebar highlight
+    const sectionCrumbs = state.breadcrumbs.filter((c) => c.kind === 'section');
+    state.activeSectionId = sectionCrumbs.length ? Number(sectionCrumbs[0].id) : null;
+    state.activeLeafSectionId = sectionCrumbs.length ? Number(sectionCrumbs[sectionCrumbs.length - 1].id) : null;
+
+    renderDynamicSections();
+    renderCardsGrid();
+  }
+
+  async function loadCurrentRoute(pushHash = false, opts = {}) {
+    const token = ++state.activeRequestToken;
+    const pageSize = getBrowsePageSize();
+    state.loadingMore = false;
+    state.pagination = { page: 1, limit: pageSize, total: 0, totalPages: 1, hasMore: false };
+    if (el.loadMoreWrap) el.loadMoreWrap.classList.add('hidden');
+    if (pushHash) updateUrlHash(true);
+
+    const params = buildBrowseQueryParams(1, pageSize);
+    const cacheKey = `${state.user ? state.user.id : 'guest'}|${params.toString()}`;
+    const cached = opts.forceRefresh ? null : readRouteCache(cacheKey);
+
+    if (cached) {
+      applyBrowseData(cached.data);
+      if (!cached.isStale) return;
+      // Background stale-while-revalidate refresh without flashing skeletons
+      apiFetch(`/api/library/browse?${params.toString()}`)
+        .then((fresh) => {
+          writeRouteCache(cacheKey, fresh);
+          if (token === state.activeRequestToken) {
+            applyBrowseData(fresh);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
+    renderSkeletonGrid(state.route.mode === 'root' ? 4 : 6);
 
     try {
       const data = await apiFetch(`/api/library/browse?${params.toString()}`);
       if (token !== state.activeRequestToken) return;
-
-      state.items = Array.isArray(data.items) ? data.items : [];
-      state.pinnedFeatured = Array.isArray(data.pinnedFeatured) ? data.pinnedFeatured : [];
-      state.recentlyWatched = Array.isArray(data.recentlyWatched) ? data.recentlyWatched : [];
-      state.mostViewed = Array.isArray(data.mostViewed) ? data.mostViewed : [];
-      state.searchElapsedMs = typeof data.elapsedMs === 'number' ? data.elapsedMs : null;
-      state.breadcrumbs = Array.isArray(data.breadcrumbs) && data.breadcrumbs.length
-        ? data.breadcrumbs
-        : [{ kind: 'root', id: null, title: 'المكتبة' }];
-      state.parentTarget = data.parentTarget || null;
-
-      // Keep local favoriteIds set hydrated from server cards
-      if (state.route.mode === 'favorites') {
-        state.favoriteIds = new Set(state.items.map((x) => Number(x.id)));
-      } else {
-        for (const it of [...state.items, ...state.pinnedFeatured, ...state.recentlyWatched, ...state.mostViewed]) {
-          if (it && it.kind === 'item') {
-            if (it.isFavorite) state.favoriteIds.add(Number(it.id));
-          }
-        }
-      }
-
-      // Determine top-level and leaf active section for nested sidebar highlight
-      const sectionCrumbs = state.breadcrumbs.filter((c) => c.kind === 'section');
-      state.activeSectionId = sectionCrumbs.length ? Number(sectionCrumbs[0].id) : null;
-      state.activeLeafSectionId = sectionCrumbs.length ? Number(sectionCrumbs[sectionCrumbs.length - 1].id) : null;
-
-      renderDynamicSections();
-      renderCardsGrid();
+      writeRouteCache(cacheKey, data);
+      applyBrowseData(data);
     } catch (err) {
       if (token !== state.activeRequestToken) return;
+      if (el.loadMoreWrap) el.loadMoreWrap.classList.add('hidden');
       if (err && (err.status === 403 || err.code === 'FORBIDDEN_SECTION')) {
         state.items = [];
         state.pinnedFeatured = [];
@@ -1744,6 +1918,66 @@
         return;
       }
       renderEmptyState('تعذر تحميل المحتوى من السيرفر', err.message || 'تأكد من تشغيل السيرفر المحلي وإعادة المحاولة.', true);
+    }
+  }
+
+  async function loadMoreCards() {
+    if (state.loadingMore || !state.pagination?.hasMore) return;
+    const token = state.activeRequestToken;
+    const pageSize = getBrowsePageSize();
+    const nextPage = Number(state.pagination.page || 1) + 1;
+    state.loadingMore = true;
+    updateLoadMoreUi();
+
+    try {
+      const params = buildBrowseQueryParams(nextPage, pageSize);
+      const data = await apiFetch(`/api/library/browse?${params.toString()}`);
+      if (token !== state.activeRequestToken) return;
+
+      const incoming = Array.isArray(data.items) ? data.items : [];
+      const existingKeys = new Set(state.items.map((x) => `${x.kind || 'item'}:${x.id}`));
+      const uniqueIncoming = incoming.filter((x) => !existingKeys.has(`${x.kind || 'item'}:${x.id}`));
+
+      for (const it of uniqueIncoming) {
+        if (it && it.kind === 'item' && it.isFavorite) {
+          state.favoriteIds.add(Number(it.id));
+        }
+      }
+
+      state.items = [...state.items, ...uniqueIncoming];
+      const totalFromServer = Number(data.pagination?.total ?? data.counts?.total ?? state.items.length);
+      state.pagination = {
+        page: nextPage,
+        limit: Number(data.pagination?.limit || pageSize),
+        total: totalFromServer,
+        totalPages: Number(data.pagination?.totalPages || Math.ceil(totalFromServer / pageSize)),
+        hasMore: Boolean(data.pagination?.hasMore && uniqueIncoming.length > 0 && state.items.length < totalFromServer)
+      };
+      state.loadingMore = false;
+      appendMoreCards(uniqueIncoming);
+    } catch (_err) {
+      if (token !== state.activeRequestToken) return;
+      state.loadingMore = false;
+      updateLoadMoreUi();
+    }
+  }
+
+  function initProgressivePagination() {
+    if (el.loadMoreBtn) {
+      el.loadMoreBtn.addEventListener('click', () => {
+        loadMoreCards();
+      });
+    }
+    if ('IntersectionObserver' in window && el.loadMoreSentinel) {
+      if (state.loadMoreObserver) state.loadMoreObserver.disconnect();
+      state.loadMoreObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && state.pagination?.hasMore && !state.loadingMore) {
+            loadMoreCards();
+          }
+        }
+      }, { rootMargin: '280px 0px' });
+      state.loadMoreObserver.observe(el.loadMoreSentinel);
     }
   }
 
@@ -2166,6 +2400,8 @@
           img.className = 'player-info-poster';
           img.src = posterUrl;
           img.alt = item.title || 'غلاف الفيلم';
+          img.loading = 'lazy';
+          img.decoding = 'async';
           el.playerInfoCard.appendChild(img);
         } else {
           const fallback = document.createElement('div');
@@ -3362,6 +3598,7 @@
           img.src = imgUrl;
           img.alt = imgObj.name || '';
           img.loading = 'lazy';
+          img.decoding = 'async';
           btn.appendChild(img);
 
           btn.addEventListener('click', () => {
@@ -4394,6 +4631,8 @@
         cover.className = 'image-lightbox-img';
         cover.style.maxHeight = '260px';
         cover.style.borderRadius = '12px';
+        cover.loading = 'lazy';
+        cover.decoding = 'async';
         cover.src = item.posterUrl;
         cover.alt = item.title || '';
         box.appendChild(cover);
@@ -4470,6 +4709,8 @@
         cover.className = 'image-lightbox-img';
         cover.style.maxHeight = '220px';
         cover.style.borderRadius = '12px';
+        cover.loading = 'lazy';
+        cover.decoding = 'async';
         cover.src = item.posterUrl;
         cover.alt = item.title || '';
         box.appendChild(cover);
@@ -4834,6 +5075,7 @@
       img.src = user.avatarUrl;
       img.alt = user.displayName || user.username || 'صورة المستخدم';
       img.loading = 'lazy';
+      img.decoding = 'async';
       container.appendChild(img);
     } else if (user) {
       const ch = (user.displayName || user.username || 'م').trim().charAt(0).toUpperCase();
@@ -4934,8 +5176,9 @@
       };
       populateSearchFilterSelects();
     }
+    invalidateRouteCache();
     renderDynamicSections();
-    await loadCurrentRoute(false);
+    await loadCurrentRoute(false, { forceRefresh: true });
   }
 
   function openLoginModal() {
@@ -5566,8 +5809,9 @@
       if (sectionsRes && Array.isArray(sectionsRes.sections)) {
         state.sections = sectionsRes.sections;
       }
+      invalidateRouteCache();
       await loadSearchFacets();
-      await loadCurrentRoute(false);
+      await loadCurrentRoute(false, { forceRefresh: true });
       showToast(rescanMessage || 'تم تحديث عرض المكتبة من السيرفر');
     } finally {
       el.refreshLibraryBtn.disabled = false;
@@ -5576,6 +5820,8 @@
   }
 
   function bindEvents() {
+    bindCardGridDelegation();
+
     el.brandHomeLink.addEventListener('click', (ev) => {
       ev.preventDefault();
       navigateToRoot();
@@ -5868,6 +6114,7 @@
   async function bootstrap() {
     bindEvents();
     initNetworkRecoveryMonitor();
+    initProgressivePagination();
 
     // Load live server config, auth state, root sections, favorites, facets, and playback progress in parallel
     state.progressMap = readLocalProgressMap();

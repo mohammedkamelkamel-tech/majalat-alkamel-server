@@ -193,6 +193,7 @@
       img.src = avatarUrl;
       img.alt = name || 'مستخدم';
       img.loading = 'lazy';
+      img.decoding = 'async';
       wrap.appendChild(img);
     } else {
       const firstChar = Array.from(String(name || 'ض').trim())[0] || 'ض';

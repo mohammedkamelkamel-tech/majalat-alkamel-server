@@ -8,7 +8,7 @@
   <title>استراحة الكامل</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico" />
   <link rel="apple-touch-icon" href="/assets/straha-logo.png" />
-  <link rel="stylesheet" href="/assets/css/magazine.css?v=20261222-3" />
+  <link rel="stylesheet" href="/assets/css/magazine.css?v=20261222-6" />
 </head>
 <body>
   <a class="skip-link" href="#mainContent">الانتقال مباشرة إلى المحتوى</a>
@@ -34,7 +34,7 @@
 
         <a href="#/" id="brandHomeLink" class="brand" aria-label="العودة إلى الصفحة الرئيسية لاستراحة الكامل">
           <span class="brand-mark">
-            <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="brand-logo-img" width="42" height="42" />
+            <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="brand-logo-img" width="42" height="42" decoding="async" />
           </span>
           <span class="brand-text">
             <span id="brandTitle" class="brand-name">استراحة الكامل</span>
@@ -372,7 +372,7 @@
       <!-- Unified Welcome Banner with استراحة الكامل Logo -->
       <section id="welcomeBanner" class="welcome-banner" aria-label="بانر الترحيب في استراحة الكامل">
         <div class="welcome-banner-logo-wrap">
-          <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="welcome-banner-logo" width="64" height="64" />
+          <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="welcome-banner-logo" width="64" height="64" loading="lazy" decoding="async" />
         </div>
         <div class="welcome-banner-body">
           <h2 class="welcome-banner-title">مرحباً بكم في استراحة الكامل</h2>
@@ -529,6 +529,13 @@
       <section id="cardsGrid" class="cards-grid" aria-live="polite" aria-label="بطاقات المحتوى">
         <!-- Dynamically rendered cards or skeleton loaders -->
       </section>
+
+      <!-- Progressive Pagination & Auto Incremental Load Bar (All Sections & Folders) -->
+      <div id="loadMoreWrap" class="load-more-wrap hidden" aria-live="polite">
+        <span id="loadMoreMeta" class="load-more-meta"></span>
+        <button id="loadMoreBtn" type="button" class="btn btn-primary load-more-btn">تحميل المزيد</button>
+        <div id="loadMoreSentinel" class="load-more-sentinel" aria-hidden="true"></div>
+      </div>
     </main>
   </div>
 
@@ -556,7 +563,7 @@
     <div class="drawer-header">
       <div class="brand">
         <span class="brand-mark">
-          <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="brand-logo-img" width="40" height="40" />
+          <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="brand-logo-img" width="40" height="40" loading="lazy" decoding="async" />
         </span>
         <span class="brand-text">
           <span id="drawerBrandTitle" class="brand-name">استراحة الكامل</span>
@@ -1061,8 +1068,8 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="/assets/js/magazine.js?v=20261222-3" defer></script>
-  <script src="/assets/js/chat.js" defer></script>
-  <script src="/assets/js/notifications.js" defer></script>
+  <script src="/assets/js/magazine.js?v=20261222-6" defer></script>
+  <script src="/assets/js/chat.js?v=20261222-4" defer></script>
+  <script src="/assets/js/notifications.js?v=20261222-4" defer></script>
 </body>
 </html>

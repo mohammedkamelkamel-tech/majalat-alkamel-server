@@ -670,7 +670,30 @@ async function runPhase9Tests() {
     });
     assert.strictEqual(rootBrowseA.status, 200);
     assert.ok(Array.isArray(rootBrowseA.json.recentlyWatched) && rootBrowseA.json.recentlyWatched.length >= 1);
-    assert.ok(Array.isArray(rootBrowseA.json.mostViewed) && rootBrowseA.json.mostViewed[0].id === movieUniverse.id);
+    assert.ok(
+      Array.isArray(rootBrowseA.json.mostViewed)
+      && rootBrowseA.json.mostViewed.length >= 1
+      && rootBrowseA.json.mostViewed.length <= 4,
+      'Home mostViewed showcase must contain 1..4 sections/series folders'
+    );
+    assert.ok(
+      rootBrowseA.json.mostViewed.every((c) => c.kind === 'section' || c.type === 'folder'),
+      'Home mostViewed showcase must exclude individual movies and episodes'
+    );
+    assert.strictEqual(
+      rootBrowseA.json.mostViewed[0].kind,
+      'section',
+      'Top Home mostViewed card must be the movies section rolled up from its items'
+    );
+    assert.strictEqual(
+      rootBrowseA.json.mostViewed[0].id,
+      moviesSectionId,
+      'Movies section with 9 aggregated views must rank #1 in Home mostViewed'
+    );
+    assert.ok(
+      Number(rootBrowseA.json.mostViewed[0].views || 0) >= 9,
+      'Movies section aggregated views must include child movie views (>= 9)'
+    );
 
     // =========================================================================
     // REQ 11: Sorting Results by Name, Date, Views, and Year

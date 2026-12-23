@@ -456,6 +456,253 @@ async function run() {
     });
     assert.ok(backupRes.status === 200 || backupRes.status === 201, `Backup failed: ${backupRes.status} ${backupRes.body}`);
     console.log('✓ 7. Admin Dashboard, Library Paths, Period Reports, CSV Export & Backup verified');
+
+    // 3g. Global Mobile UI, Progressive Pagination, TTL Cache Invalidation, Gzip & Static Cache Headers
+    const pageSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie },
+      body: { name: 'قسم اختبارات التصفح والسرعة', sectionType: 'articles', contentMode: 'manual', autoScanEnabled: false }
+    });
+    assert.strictEqual(pageSec.status, 201);
+    const pageSecId = pageSec.json.section.id;
+
+    // Seed 5 items to verify multi-page pagination and TTL cache invalidation
+    for (let i = 1; i <= 5; i += 1) {
+      const created = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/admin/items',
+        headers: { Cookie: adminCookie },
+        body: { sectionId: pageSecId, itemType: 'article', title: `مقال اختباري ${i}`, articleBody: `محتوى المقال ${i}` }
+      });
+      assert.strictEqual(created.status, 201);
+    }
+
+    const p1 = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${pageSecId}&page=1&limit=2` });
+    assert.strictEqual(p1.status, 200);
+    assert.strictEqual(p1.json.items.length, 2, 'Page 1 limit=2 must return 2 items');
+    assert.strictEqual(p1.json.pagination.total, 5, 'Pagination total must be 5');
+    assert.strictEqual(p1.json.pagination.hasMore, true, 'Page 1 must report hasMore=true');
+
+    const p2 = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${pageSecId}&page=2&limit=2` });
+    assert.strictEqual(p2.status, 200);
+    assert.strictEqual(p2.json.items.length, 2, 'Page 2 limit=2 must return 2 items');
+    assert.strictEqual(p2.json.pagination.hasMore, true, 'Page 2 must report hasMore=true');
+
+    const p3 = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${pageSecId}&page=3&limit=2` });
+    assert.strictEqual(p3.status, 200);
+    assert.strictEqual(p3.json.items.length, 1, 'Page 3 limit=2 must return final 1 item');
+    assert.strictEqual(p3.json.pagination.hasMore, false, 'Final page must report hasMore=false');
+
+    const seenIds = new Set([...p1.json.items, ...p2.json.items, ...p3.json.items].map((it) => it.id));
+    assert.strictEqual(seenIds.size, 5, 'Paginated pages must cover all 5 items with zero duplicates');
+
+    // Verify TTL counter cache invalidates immediately on new item creation
+    const beforeRoot = await httpRequest({ port, reqPath: '/api/library/browse?page=1&limit=50' });
+    assert.strictEqual(beforeRoot.status, 200);
+    const secCardBefore = beforeRoot.json.items.find((s) => s.id === pageSecId);
+    assert.ok(secCardBefore && secCardBefore.itemsCount === 5, 'Root section card must show itemsCount=5');
+
+    const sixthItem = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: { Cookie: adminCookie },
+      body: { sectionId: pageSecId, itemType: 'article', title: 'مقال اختباري 6', articleBody: 'اختبار إبطال الكاش' }
+    });
+    assert.strictEqual(sixthItem.status, 201);
+
+    const afterRoot = await httpRequest({ port, reqPath: '/api/library/browse?page=1&limit=50' });
+    const secCardAfter = afterRoot.json.items.find((s) => s.id === pageSecId);
+    assert.ok(secCardAfter && secCardAfter.itemsCount === 6, 'TTL counter cache must invalidate immediately after write');
+
+    // Verify Admin sections & items pagination
+    const adminPaged = await httpRequest({
+      port,
+      reqPath: `/api/admin/sections?parentId=${pageSecId}&itemsPage=1&itemsLimit=2`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(adminPaged.status, 200);
+    assert.strictEqual(adminPaged.json.items.length, 2);
+    assert.strictEqual(adminPaged.json.itemsPagination.total, 6);
+    assert.strictEqual(adminPaged.json.itemsPagination.hasMore, true);
+
+    // Verify Gzip compression + Static Cache-Control headers
+    const gzipAdmin = await httpRequest({
+      port,
+      reqPath: '/admin',
+      headers: { 'Accept-Encoding': 'gzip' }
+    });
+    assert.strictEqual(gzipAdmin.status, 200);
+    assert.strictEqual(gzipAdmin.headers['content-encoding'], 'gzip', '/admin must support gzip compression');
+
+    const logoRes = await httpRequest({ port, reqPath: '/assets/straha-logo.png' });
+    assert.strictEqual(logoRes.status, 200);
+    assert.ok(
+      String(logoRes.headers['cache-control'] || '').includes('max-age=604800'),
+      `Static image must use long-lived Cache-Control (got: ${logoRes.headers['cache-control']})`
+    );
+
+    // Verify Global Mobile UI, Home Most Viewed (4-card sections/series only) & SPA Route Cache
+    const seriesSecRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie },
+      body: { name: 'قسم مسلسلات الأكثر مشاهدة', sectionType: 'series', contentMode: 'manual', autoScanEnabled: false }
+    });
+    assert.strictEqual(seriesSecRes.status, 201);
+    const seriesSecId = seriesSecRes.json.section.id;
+
+    // Create 2 series folders and episodes with views + 3 extra viewed sections (> 4 total candidates)
+    const seriesFolder1Res = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: { Cookie: adminCookie },
+      body: { sectionId: seriesSecId, itemType: 'folder', title: 'مسلسل الفجر الذهبي' }
+    });
+    assert.strictEqual(seriesFolder1Res.status, 201);
+    const seriesFolder1Id = seriesFolder1Res.json.item.id;
+
+    const ep1Res = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: { Cookie: adminCookie },
+      body: { sectionId: seriesSecId, parentItemId: seriesFolder1Id, itemType: 'video', title: 'الحلقة 01' }
+    });
+    assert.strictEqual(ep1Res.status, 201);
+    const ep1Id = ep1Res.json.item.id;
+
+    const seriesFolder2Res = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: { Cookie: adminCookie },
+      body: { sectionId: seriesSecId, itemType: 'folder', title: 'مسلسل الأمل' }
+    });
+    assert.strictEqual(seriesFolder2Res.status, 201);
+    const seriesFolder2Id = seriesFolder2Res.json.item.id;
+
+    const ep2Res = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: { Cookie: adminCookie },
+      body: { sectionId: seriesSecId, parentItemId: seriesFolder2Id, itemType: 'video', title: 'الحلقة 01 - الأمل' }
+    });
+    assert.strictEqual(ep2Res.status, 201);
+    const ep2Id = ep2Res.json.item.id;
+
+    // Give ep1 6 views, ep2 4 views, single movie 10 views (movie must NOT appear as an individual card!)
+    for (let i = 0; i < 6; i += 1) {
+      await httpRequest({ port, method: 'POST', reqPath: `/api/library/item/${ep1Id}/view` });
+    }
+    for (let i = 0; i < 4; i += 1) {
+      await httpRequest({ port, method: 'POST', reqPath: `/api/library/item/${ep2Id}/view` });
+    }
+    for (let i = 0; i < 10; i += 1) {
+      await httpRequest({ port, method: 'POST', reqPath: `/api/library/item/${movieId}/view` });
+    }
+    for (let i = 0; i < 3; i += 1) {
+      await httpRequest({ port, method: 'POST', reqPath: `/api/library/section/${pageSecId}/view` });
+    }
+
+    const extraSecIds = [];
+    for (let k = 1; k <= 2; k += 1) {
+      const exSec = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/admin/sections',
+        headers: { Cookie: adminCookie },
+        body: { name: `قسم إضافي ${k}`, sectionType: 'general', contentMode: 'manual', autoScanEnabled: false }
+      });
+      assert.strictEqual(exSec.status, 201);
+      extraSecIds.push(exSec.json.section.id);
+      await httpRequest({ port, method: 'POST', reqPath: `/api/library/section/${exSec.json.section.id}/view` });
+    }
+
+    const homeMvRes = await httpRequest({ port, reqPath: '/api/library/browse?page=1&limit=20' });
+    assert.strictEqual(homeMvRes.status, 200);
+    const homeMv = homeMvRes.json.mostViewed || [];
+    assert.strictEqual(homeMv.length, 4, `Home mostViewed must be capped at strictly 4 cards (got ${homeMv.length})`);
+    assert.ok(
+      homeMv.every((c) => c.kind === 'section' || c.type === 'folder'),
+      'Home mostViewed must ONLY contain sections or series folders (zero individual movies/episodes)'
+    );
+    assert.ok(
+      !homeMv.some((c) => c.kind === 'item' && (c.id === movieId || c.id === ep1Id || c.id === ep2Id)),
+      'Individual movie/episode cards must be excluded from Home mostViewed'
+    );
+    for (let i = 1; i < homeMv.length; i += 1) {
+      assert.ok(
+        Number(homeMv[i - 1].views || 0) >= Number(homeMv[i].views || 0),
+        'Home mostViewed cards must be sorted descending by aggregated total views'
+      );
+    }
+    const f1Card = homeMv.find((c) => c.kind === 'item' && c.id === seriesFolder1Id);
+    assert.ok(f1Card && Number(f1Card.views) >= 6, 'Series folder 1 must appear with aggregated child episode views >= 6');
+
+    // Clicking any Home mostViewed card must open its section or folder directly
+    const openF1 = await httpRequest({ port, reqPath: `/api/library/browse?itemId=${seriesFolder1Id}` });
+    assert.strictEqual(openF1.status, 200);
+    assert.ok((openF1.json.items || []).some((it) => it.id === ep1Id), 'Opening series folder must show its episode');
+
+    // Expanded "عرض الأكثر مشاهدة" filter must still work without breaking the 4-card Home cap
+    const expandedMv = await httpRequest({ port, reqPath: '/api/library/browse?filter=most_viewed&page=1&limit=20' });
+    assert.strictEqual(expandedMv.status, 200);
+    assert.ok((expandedMv.json.items || []).length >= 3, 'Expanded most_viewed view must return full ranked list');
+
+    // Verify Brotli (br) compression + long Cache-Control on static CSS & JS
+    const brBrowse = await httpRequest({
+      port,
+      reqPath: '/api/library/browse?page=1&limit=20',
+      headers: { 'Accept-Encoding': 'br, gzip' }
+    });
+    assert.strictEqual(brBrowse.status, 200);
+    assert.strictEqual(brBrowse.headers['content-encoding'], 'br', 'API must support Brotli (br) compression');
+
+    const cssStatic = await httpRequest({ port, reqPath: '/assets/css/magazine.css?v=20261222-6', headers: { 'Accept-Encoding': 'br' } });
+    assert.strictEqual(cssStatic.status, 200);
+    assert.strictEqual(cssStatic.headers['content-encoding'], 'br', 'Static CSS must support Brotli compression');
+    assert.ok(
+      String(cssStatic.headers['cache-control'] || '').includes('max-age=604800'),
+      `Versioned static CSS must have long Cache-Control (got: ${cssStatic.headers['cache-control']})`
+    );
+
+    const jsStatic = await httpRequest({ port, reqPath: '/assets/js/magazine.js?v=20261222-6' });
+    assert.strictEqual(jsStatic.status, 200);
+    assert.ok(
+      String(jsStatic.headers['cache-control'] || '').includes('max-age=604800'),
+      `Versioned static JS must have long Cache-Control (got: ${jsStatic.headers['cache-control']})`
+    );
+
+    // Verify slim browse JSON payload strips heavy movieAssets arrays & raw disk paths
+    const browseMovieSec = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${pubSecId}&page=1&limit=20` });
+    assert.strictEqual(browseMovieSec.status, 200);
+    const slimMovieCard = (browseMovieSec.json.items || []).find((it) => it.id === movieId);
+    assert.ok(slimMovieCard, 'Movie card must exist in slim browse response');
+    assert.strictEqual(slimMovieCard.movieAssets, undefined, 'Browse card must omit heavy movieAssets array');
+    assert.strictEqual(slimMovieCard.winPath, undefined, 'Browse card must omit raw disk winPath');
+    assert.ok(Number(slimMovieCard.subtitleCount || 0) >= 1, 'Browse movie card must keep lightweight subtitleCount integer');
+
+    // Verify Global Mobile UI, Ultra-Lightweight CSS, Delegated DOM Cleanup & SPA Route Cache
+    const repoRoot = path.join(__dirname, '..');
+    const magCss = fs.readFileSync(path.join(repoRoot, 'public', 'assets', 'css', 'magazine.css'), 'utf8');
+    const magJs = fs.readFileSync(path.join(repoRoot, 'public', 'assets', 'js', 'magazine.js'), 'utf8');
+    const idxHtml = fs.readFileSync(path.join(repoRoot, 'public', 'index.html'), 'utf8');
+    const admHtml = fs.readFileSync(path.join(repoRoot, 'public', 'admin.html'), 'utf8');
+    assert.ok(magCss.includes('justify-content: center;') && magCss.includes('text-overflow: clip;'), 'magazine.css must center brand without truncation on mobile');
+    assert.ok(magCss.includes('grid-template-columns: repeat(2, minmax(0, 1fr))'), 'magazine.css must enforce unified 2-column mobile grid');
+    assert.ok(magCss.includes('backdrop-filter: none !important') && magCss.includes('content-visibility: auto'), 'magazine.css must disable heavy mobile blurs and use content-visibility containment');
+    assert.ok(idxHtml.includes('id="loadMoreWrap"') && magJs.includes('IntersectionObserver'), 'Portal must support progressive pagination with IntersectionObserver');
+    assert.ok(magJs.includes('routeCache') && magJs.includes('.slice(0, 4)'), 'Portal must include SPA routeCache and 4-card Most Viewed safeguard');
+    assert.ok(magJs.includes('clearGridContainer') && magJs.includes('bindCardGridDelegation') && magJs.includes('cardElementDataMap'), 'Portal must use delegated card events and DOM image memory cleanup');
+    assert.ok(admHtml.includes('topbar-mobile-brand') && admHtml.includes('sec-card-bg-img') && admHtml.includes('loadMoreAdminSections'), 'Admin must include centered mobile brand, lazy card images, and progressive pagination');
+    console.log('✓ 8. Ultra-Lightweight Mobile UI, Brotli/Gzip, Long Cache-Control, Slim JSON, Delegated DOM Cleanup & 4-Card Most Viewed verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

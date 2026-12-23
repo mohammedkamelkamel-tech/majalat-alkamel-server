@@ -152,18 +152,29 @@ function createSecurityMiddleware(logger) {
 }
 
 /**
- * Zero-dependency HTTP gzip compression for compressible text/JSON/CSS/JS/VTT payloads >= 1 KB.
+ * Zero-dependency HTTP Brotli (br) + Gzip compression for compressible text/JSON/CSS/JS/VTT payloads >= 1 KB.
  * Skips binary streams, Range requests, and downloads so media streaming stays zero-overhead.
  */
-const COMPRESSIBLE_CONTENT_TYPE_RE = /^(?:text\/|application\/json|application\/javascript|application\/xml|image\/svg\+xml)/i;
+const COMPRESSIBLE_CONTENT_TYPE_RE = /^(?:text\/|application\/json|application\/javascript|application\/x-javascript|application\/xml|image\/svg\+xml)/i;
+
+function pickResponseEncoding(acceptEncodingHeader) {
+  const accept = String(acceptEncodingHeader || '');
+  if (/\bbr\b/i.test(accept) && typeof zlib.createBrotliCompress === 'function') {
+    return 'br';
+  }
+  if (/\bgzip\b/i.test(accept)) {
+    return 'gzip';
+  }
+  return '';
+}
 
 function createCompressionMiddleware(minBytes = 1024) {
   return (req, res, next) => {
-    const accept = String(req.headers['accept-encoding'] || '');
+    const selectedEncoding = pickResponseEncoding(req.headers['accept-encoding']);
     if (
       req.method === 'HEAD' ||
       req.headers.range ||
-      !/\bgzip\b/i.test(accept) ||
+      !selectedEncoding ||
       String(req.path || '').startsWith('/stream/') ||
       String(req.path || '').startsWith('/download/') ||
       String(req.path || '').startsWith('/api/stream/') ||
@@ -174,6 +185,97 @@ function createCompressionMiddleware(minBytes = 1024) {
     }
 
     const origSend = res.send.bind(res);
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    let streamDecisionMade = false;
+    let compressStream = null;
+
+    function initStreamCompressIfEligible(firstChunkLen = 0) {
+      if (streamDecisionMade) return Boolean(compressStream);
+      streamDecisionMade = true;
+
+      if (
+        res.headersSent ||
+        res.getHeader('Content-Encoding') ||
+        res.statusCode !== 200
+      ) {
+        return false;
+      }
+
+      const ctype = String(res.getHeader('Content-Type') || '');
+      if (!ctype || !COMPRESSIBLE_CONTENT_TYPE_RE.test(ctype)) {
+        return false;
+      }
+
+      const rawLen = res.getHeader('Content-Length');
+      const declaredLen = rawLen !== undefined ? Number(rawLen) : NaN;
+      if (Number.isFinite(declaredLen) && declaredLen < minBytes) {
+        return false;
+      }
+      if (!Number.isFinite(declaredLen) && firstChunkLen > 0 && firstChunkLen < minBytes) {
+        return false;
+      }
+
+      res.removeHeader('Content-Length');
+      res.setHeader('Content-Encoding', selectedEncoding);
+      res.setHeader('Vary', 'Accept-Encoding');
+
+      compressStream = selectedEncoding === 'br'
+        ? zlib.createBrotliCompress({
+            params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 }
+          })
+        : zlib.createGzip({ level: 6 });
+
+      compressStream.on('data', (chunk) => {
+        origWrite(chunk);
+      });
+      compressStream.on('drain', () => {
+        res.emit('drain');
+      });
+      compressStream.on('end', () => {
+        origEnd();
+      });
+      compressStream.on('error', () => {
+        try { origEnd(); } catch (_e) { /* ignore */ }
+      });
+      res.once('close', () => {
+        if (compressStream && !compressStream.destroyed) {
+          try { compressStream.destroy(); } catch (_e) { /* ignore */ }
+        }
+      });
+      return true;
+    }
+
+    res.write = function compressedWrite(chunk, encoding, cb) {
+      const len = Buffer.isBuffer(chunk) ? chunk.length : (typeof chunk === 'string' ? Buffer.byteLength(chunk, encoding) : 0);
+      if (initStreamCompressIfEligible(len)) {
+        return compressStream.write(chunk, encoding, cb);
+      }
+      return origWrite(chunk, encoding, cb);
+    };
+
+    res.end = function compressedEnd(chunk, encoding, cb) {
+      if (typeof chunk === 'function') {
+        cb = chunk;
+        chunk = undefined;
+        encoding = undefined;
+      } else if (typeof encoding === 'function') {
+        cb = encoding;
+        encoding = undefined;
+      }
+      const len = Buffer.isBuffer(chunk) ? chunk.length : (typeof chunk === 'string' ? Buffer.byteLength(chunk, encoding) : 0);
+      if (initStreamCompressIfEligible(len)) {
+        if (cb) compressStream.once('end', cb);
+        if (chunk !== undefined) {
+          compressStream.end(chunk, encoding);
+        } else {
+          compressStream.end();
+        }
+        return res;
+      }
+      return origEnd(chunk, encoding, cb);
+    };
+
     res.send = function compressedSend(body) {
       if (
         res.headersSent ||
@@ -183,10 +285,12 @@ function createCompressionMiddleware(minBytes = 1024) {
         res.statusCode === 206 ||
         res.statusCode === 304
       ) {
+        streamDecisionMade = true;
         return origSend(body);
       }
       const ctype = String(res.getHeader('Content-Type') || '');
       if (ctype && !COMPRESSIBLE_CONTENT_TYPE_RE.test(ctype)) {
+        streamDecisionMade = true;
         return origSend(body);
       }
       let buf = null;
@@ -195,19 +299,30 @@ function createCompressionMiddleware(minBytes = 1024) {
       } else if (typeof body === 'string') {
         buf = Buffer.from(body, 'utf8');
       } else {
+        streamDecisionMade = true;
         return origSend(body);
       }
       if (buf.length < minBytes) {
+        streamDecisionMade = true;
         return origSend(body);
       }
       try {
-        const gz = zlib.gzipSync(buf, { level: 6 });
-        if (gz.length >= buf.length) return origSend(body);
-        res.setHeader('Content-Encoding', 'gzip');
+        const compressed = selectedEncoding === 'br'
+          ? zlib.brotliCompressSync(buf, {
+              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 }
+            })
+          : zlib.gzipSync(buf, { level: 6 });
+        if (compressed.length >= buf.length) {
+          streamDecisionMade = true;
+          return origSend(body);
+        }
+        streamDecisionMade = true;
+        res.setHeader('Content-Encoding', selectedEncoding);
         res.setHeader('Vary', 'Accept-Encoding');
-        res.setHeader('Content-Length', gz.length);
-        return origSend(gz);
+        res.setHeader('Content-Length', compressed.length);
+        return origSend(compressed);
       } catch (_e) {
+        streamDecisionMade = true;
         return origSend(body);
       }
     };

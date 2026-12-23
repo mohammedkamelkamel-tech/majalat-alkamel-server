@@ -613,7 +613,8 @@
         img.src = ann.imageUrl;
         img.alt = ann.title || 'صورة الإعلان';
         img.className = 'ann-popup-image';
-        img.loading = 'eager';
+        img.loading = 'lazy';
+        img.decoding = 'async';
         dom.popupMediaWrap.appendChild(img);
         dom.popupMediaWrap.classList.remove('hidden');
       } else {

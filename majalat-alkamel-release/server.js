@@ -212,6 +212,112 @@ const serverRuntime = {
   skipConfigFileSave: false
 };
 
+// ============================================================================
+// 1b. In-Memory TTL Query, Counter & Pagination Helpers (Auto-Invalidated)
+// ============================================================================
+const QUERY_CACHE_DEFAULT_TTL_MS = 15000;
+const QUERY_CACHE_MAX_ENTRIES = 320;
+const queryCacheStore = new Map();
+let queryCacheVersion = 1;
+
+function getCachedQuery(key, loader, ttlMs = QUERY_CACHE_DEFAULT_TTL_MS) {
+  const now = Date.now();
+  const entry = queryCacheStore.get(key);
+  if (entry && entry.expiresAt > now) {
+    return entry.value;
+  }
+  const value = loader();
+  if (queryCacheStore.size >= QUERY_CACHE_MAX_ENTRIES) {
+    const oldestKey = queryCacheStore.keys().next().value;
+    if (oldestKey !== undefined) queryCacheStore.delete(oldestKey);
+  }
+  queryCacheStore.set(key, { value, expiresAt: now + Math.max(1000, Number(ttlMs) || QUERY_CACHE_DEFAULT_TTL_MS) });
+  return value;
+}
+
+function invalidateQueryCache(prefix = '') {
+  queryCacheVersion += 1;
+  if (!prefix) {
+    queryCacheStore.clear();
+    return;
+  }
+  for (const key of queryCacheStore.keys()) {
+    if (String(key).startsWith(prefix)) {
+      queryCacheStore.delete(key);
+    }
+  }
+}
+
+function getCachedSetting(key, fallback = '') {
+  if (!db) return fallback;
+  return getCachedQuery(`setting:${key}`, () => getSetting(db, key, fallback), 20000);
+}
+
+function cachedFileExists(filePath) {
+  const target = String(filePath || '');
+  if (!target) return false;
+  return getCachedQuery(`fs:${target}`, () => {
+    try {
+      return fs.existsSync(target);
+    } catch (_e) {
+      return false;
+    }
+  }, 15000);
+}
+
+function applyListPagination(list, reqQuery = {}, { pageParam = 'page', limitParam = 'limit', offsetParam = 'offset', maxLimit = 250 } = {}) {
+  const arr = Array.isArray(list) ? list : [];
+  const total = arr.length;
+  const rawLimit = reqQuery?.[limitParam];
+  const rawPage = reqQuery?.[pageParam];
+  const rawOffset = reqQuery?.[offsetParam];
+  const hasExplicitPaging = (rawLimit !== undefined && String(rawLimit).trim() !== '')
+    || (rawPage !== undefined && String(rawPage).trim() !== '')
+    || (rawOffset !== undefined && String(rawOffset).trim() !== '');
+
+  if (!hasExplicitPaging) {
+    return {
+      items: arr,
+      pagination: {
+        page: 1,
+        limit: total || 36,
+        offset: 0,
+        total,
+        totalPages: 1,
+        hasMore: false,
+        returned: total
+      }
+    };
+  }
+
+  const parsedLimit = Number.parseInt(String(rawLimit ?? '36'), 10);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit > 0
+    ? Math.min(maxLimit, Math.max(1, parsedLimit))
+    : 36;
+  const parsedPage = Number.parseInt(String(rawPage ?? '1'), 10);
+  const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+  const parsedOffset = rawOffset !== undefined && String(rawOffset).trim() !== ''
+    ? Number.parseInt(String(rawOffset), 10)
+    : (page - 1) * limit;
+  const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+  const sliced = arr.slice(offset, offset + limit);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const currentPage = Math.floor(offset / limit) + 1;
+
+  return {
+    items: sliced,
+    pagination: {
+      page: currentPage,
+      limit,
+      offset,
+      total,
+      totalPages,
+      hasMore: offset + sliced.length < total,
+      returned: sliced.length
+    }
+  };
+}
+
 function recordClientActivity(req) {
   const ip = extractClientIp(req);
   if (!ip) return;
@@ -623,7 +729,7 @@ function getProtectedServerDirs() {
 }
 
 function getAllowedDownloadExtensionsSetting() {
-  return getSetting(db, 'allowed_download_extensions', DEFAULT_ALLOWED_DOWNLOAD_EXTENSIONS.join(','));
+  return getCachedSetting('allowed_download_extensions', DEFAULT_ALLOWED_DOWNLOAD_EXTENSIONS.join(','));
 }
 
 function isDiskPathAuthorized(targetPath) {
@@ -893,35 +999,39 @@ function ensurePrimaryMoviesSection() {
 // 5. Serialization, Counting & Breadcrumb Helpers
 // ============================================================================
 function getSectionPosterInfo(sec) {
-  if (sec.poster_path) {
-    const safe = path.basename(sec.poster_path);
-    if (fs.existsSync(path.join(activePostersDir, safe)) || fs.existsSync(path.join(POSTERS_DIR, safe))) {
-      return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}` };
+  if (!sec) return { hasPoster: false, posterUrl: '' };
+  const cacheKey = `sec_poster:${sec.id}:${sec.poster_path || ''}:${sec.scan_paths_json || ''}:${activePostersDir}`;
+  return getCachedQuery(cacheKey, () => {
+    if (sec.poster_path) {
+      const safe = path.basename(sec.poster_path);
+      if (cachedFileExists(path.join(activePostersDir, safe)) || cachedFileExists(path.join(POSTERS_DIR, safe))) {
+        return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}` };
+      }
     }
-  }
-  const paths = parseScanPaths(sec.scan_paths_json);
-  for (const p of paths) {
-    const norm = normalizeDiskPath(p);
-    if (norm && fs.existsSync(norm)) {
-      try {
-        const entries = fs.readdirSync(norm, { withFileTypes: true });
-        const found = findFolderPosterFile(entries, norm);
-        if (found) return { hasPoster: true, posterUrl: `/api/section-poster/${sec.id}` };
-      } catch (_e) { /* ignore */ }
+    const paths = parseScanPaths(sec.scan_paths_json);
+    for (const p of paths) {
+      const norm = normalizeDiskPath(p);
+      if (norm && cachedFileExists(norm)) {
+        try {
+          const entries = fs.readdirSync(norm, { withFileTypes: true });
+          const found = findFolderPosterFile(entries, norm);
+          if (found) return { hasPoster: true, posterUrl: `/api/section-poster/${sec.id}` };
+        } catch (_e) { /* ignore */ }
+      }
     }
-  }
-  return { hasPoster: false, posterUrl: '' };
+    return { hasPoster: false, posterUrl: '' };
+  }, 15000);
 }
 
 function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
   if (item.custom_poster_path) {
     const safe = path.basename(item.custom_poster_path);
-    if (fs.existsSync(path.join(activePostersDir, safe)) || fs.existsSync(path.join(POSTERS_DIR, safe))) {
+    if (cachedFileExists(path.join(activePostersDir, safe)) || cachedFileExists(path.join(POSTERS_DIR, safe))) {
       return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}`, source: 'custom' };
     }
   }
   if (item.item_type === 'image') {
-    if (item.full_path && fs.existsSync(item.full_path)) {
+    if (item.full_path && cachedFileExists(item.full_path)) {
       const cacheBust = `${item.disk_mtime_ms || item.file_size || 1}`;
       return { hasPoster: true, posterUrl: `/api/image/${item.id}?variant=mobile&v=${encodeURIComponent(cacheBust)}`, source: 'image' };
     }
@@ -930,7 +1040,7 @@ function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
     }
   }
   const activeDiskPoster = item.selected_poster_path || item.disk_poster_path;
-  if (activeDiskPoster && fs.existsSync(activeDiskPoster)) {
+  if (activeDiskPoster && cachedFileExists(activeDiskPoster)) {
     const cacheBust = `${item.disk_mtime_ms || 1}_${path.basename(activeDiskPoster).length}`;
     return { hasPoster: true, posterUrl: `/api/item-poster/${item.id}?v=${encodeURIComponent(cacheBust)}`, source: 'disk' };
   }
@@ -945,14 +1055,49 @@ function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
   return { hasPoster: false, posterUrl: '', source: 'default' };
 }
 
+function getAllSectionSubCountsMap() {
+  return getCachedQuery('section_sub_counts_map', () => {
+    const map = new Map();
+    const ensure = (sid) => {
+      const id = Number(sid);
+      let entry = map.get(id);
+      if (!entry) {
+        entry = { subSectionsCount: 0, itemsCount: 0, latestActivityMs: 0 };
+        map.set(id, entry);
+      }
+      return entry;
+    };
+    const subRows = db.prepare(`
+      SELECT parent_id AS sid, COUNT(*) AS cnt
+      FROM sections
+      WHERE parent_id IS NOT NULL AND is_hidden = 0
+      GROUP BY parent_id
+    `).all();
+    for (const r of subRows) {
+      ensure(r.sid).subSectionsCount = Number(r.cnt || 0);
+    }
+    const itemRows = db.prepare(`
+      SELECT section_id AS sid,
+             SUM(CASE WHEN is_hidden = 0 THEN 1 ELSE 0 END) AS visible_cnt,
+             MAX(latest_activity_ms) AS max_act
+      FROM library_items
+      GROUP BY section_id
+    `).all();
+    for (const r of itemRows) {
+      const e = ensure(r.sid);
+      e.itemsCount = Number(r.visible_cnt || 0);
+      e.latestActivityMs = Number(r.max_act || 0);
+    }
+    return map;
+  }, 15000);
+}
+
 function getSectionSubCounts(sectionId) {
-  const childSections = db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id = ? AND is_hidden = 0').get(sectionId);
-  const directItems = db.prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE section_id = ? AND is_hidden = 0').get(sectionId);
-  const latestItem = db.prepare('SELECT MAX(latest_activity_ms) AS m FROM library_items WHERE section_id = ?').get(sectionId);
-  return {
-    subSectionsCount: Number(childSections?.cnt || 0),
-    itemsCount: Number(directItems?.cnt || 0),
-    latestActivityMs: Number(latestItem?.m || 0)
+  const countsMap = getAllSectionSubCountsMap();
+  return countsMap.get(Number(sectionId)) || {
+    subSectionsCount: 0,
+    itemsCount: 0,
+    latestActivityMs: 0
   };
 }
 
@@ -976,6 +1121,9 @@ function getSectionTypeLabel(t) {
 function serializeSectionCard(sec, includeAdminFields = false, adminUser = null) {
   const poster = getSectionPosterInfo(sec);
   const counts = getSectionSubCounts(sec.id);
+  const aggViews = getAggregatedViewsCache();
+  const ownViews = Number(sec.views || 0);
+  const totalViews = aggViews.sectionTotalViews.get(Number(sec.id)) ?? ownViews;
   const scanPaths = parseScanPaths(sec.scan_paths_json);
   const base = {
     kind: 'section',
@@ -992,7 +1140,8 @@ function serializeSectionCard(sec, includeAdminFields = false, adminUser = null)
     hasPoster: poster.hasPoster,
     gradient: sec.gradient || 'from-sky-700 via-slate-900 to-slate-950',
     icon: sec.icon || 'folder',
-    views: Number(sec.views || 0),
+    views: ownViews,
+    totalViews,
     childCount: counts.subSectionsCount + counts.itemsCount,
     subSectionsCount: counts.subSectionsCount,
     itemsCount: counts.itemsCount,
@@ -1228,7 +1377,7 @@ function serializeMovieAssets(item, allowDownloads) {
 function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {}) {
   const poster = getItemPosterInfo(item, parentItem, sectionRow);
   const displayTitle = String(item.custom_title || '').trim() || item.title;
-  const globalAllowDl = getSetting(db, 'global_allow_downloads', '1') !== '0';
+  const globalAllowDl = getCachedSetting('global_allow_downloads', '1') !== '0';
   const secAllowDl = sectionRow ? Boolean(sectionRow.allow_downloads) : true;
   const allowDownloads = globalAllowDl && secAllowDl;
   const hasDiskFile = Boolean(item.full_path && item.item_type !== 'folder');
@@ -1345,6 +1494,101 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
         : null,
     articleUrl: item.item_type === 'article' ? `/api/library/article/${item.id}` : null
   };
+}
+
+/**
+ * Slims browse/home list cards so mobile clients receive only the fields needed
+ * for rendering cards (stripping heavy movieAssets arrays, raw disk paths, and verbose metadata).
+ * Full item details are loaded on demand via GET /api/library/item/:id.
+ */
+function compactCardForBrowse(card) {
+  if (!card || typeof card !== 'object') return card;
+  if (card.kind === 'section') {
+    const out = {
+      kind: 'section',
+      id: card.id,
+      sectionId: card.sectionId,
+      parentId: card.parentId ?? null,
+      type: 'folder',
+      sectionType: card.sectionType,
+      sectionTypeLabel: card.sectionTypeLabel,
+      badgeLabel: card.badgeLabel,
+      title: card.title,
+      subtitle: card.subtitle || '',
+      posterUrl: card.posterUrl || null,
+      hasPoster: Boolean(card.hasPoster),
+      gradient: card.gradient,
+      icon: card.icon,
+      views: Number(card.views || 0),
+      totalViews: Number(card.totalViews ?? card.views ?? 0),
+      childCount: Number(card.childCount || 0),
+      subSectionsCount: Number(card.subSectionsCount || 0),
+      itemsCount: Number(card.itemsCount || 0),
+      isNew: Boolean(card.isNew),
+      latestActivityMs: Number(card.latestActivityMs || 0),
+      allowDownloads: Boolean(card.allowDownloads)
+    };
+    if (card.mostViewedEntity) out.mostViewedEntity = card.mostViewedEntity;
+    return out;
+  }
+
+  const desc = String(card.description || '').trim();
+  const ma = card.movieAssets;
+  const subtitleCount = ma && Array.isArray(ma.subtitles) ? ma.subtitles.length : Number(card.subtitleCount || 0);
+  const videoCount = ma && Array.isArray(ma.videos) ? ma.videos.length : Number(card.videoCount || 0);
+  const out = {
+    kind: 'item',
+    id: card.id,
+    itemId: card.itemId || card.id,
+    sectionId: card.sectionId,
+    parentItemId: card.parentItemId ?? null,
+    type: card.type,
+    badgeLabel: card.badgeLabel,
+    title: card.title,
+    subtitle: card.subtitle || '',
+    description: desc.length > 140 ? `${desc.slice(0, 137)}…` : desc,
+    category: card.category || '',
+    releaseYear: card.releaseYear ?? null,
+    isFavorite: Boolean(card.isFavorite),
+    posterUrl: card.posterUrl || null,
+    hasPoster: Boolean(card.hasPoster),
+    gradient: card.gradient,
+    icon: card.icon,
+    views: Number(card.views || 0),
+    childCount: Number(card.childCount || 0),
+    fileSize: Number(card.fileSize || 0),
+    fileSizeFormatted: card.fileSizeFormatted || '',
+    extension: card.extension || '',
+    isNew: Boolean(card.isNew),
+    isFeatured: Boolean(card.isFeatured),
+    isExclusive: Boolean(card.isExclusive),
+    sectionName: card.sectionName || '',
+    allowDownloads: Boolean(card.allowDownloads),
+    downloadAllowed: Boolean(card.downloadAllowed),
+    latestActivityMs: Number(card.latestActivityMs || 0)
+  };
+  if (card.totalViews !== undefined) out.totalViews = Number(card.totalViews || 0);
+  if (card.mostViewedEntity) out.mostViewedEntity = card.mostViewedEntity;
+  if (subtitleCount > 0) out.subtitleCount = subtitleCount;
+  if (videoCount > 0) out.videoCount = videoCount;
+  if (card.resumeProgress) out.resumeProgress = card.resumeProgress;
+  if (card.watchedAt) out.watchedAt = card.watchedAt;
+  if (card.favoritedAt) out.favoritedAt = card.favoritedAt;
+  if (card.externalUrl) out.externalUrl = card.externalUrl;
+  if (card.streamUrl) out.streamUrl = card.streamUrl;
+  if (card.mediaUrl) out.mediaUrl = card.mediaUrl;
+  if (card.downloadUrl) out.downloadUrl = card.downloadUrl;
+  if (card.articleUrl) out.articleUrl = card.articleUrl;
+  if (card.mobileImageUrl) out.mobileImageUrl = card.mobileImageUrl;
+  if (card.fullImageUrl) out.fullImageUrl = card.fullImageUrl;
+  if (card.previewType) out.previewType = card.previewType;
+  if (card.previewUrl) out.previewUrl = card.previewUrl;
+  if (card.fileInfoUrl) out.fileInfoUrl = card.fileInfoUrl;
+  return out;
+}
+
+function compactBrowseList(list) {
+  return Array.isArray(list) ? list.map(compactCardForBrowse) : [];
 }
 
 function buildSectionBreadcrumbs(sectionId) {
@@ -1999,6 +2243,210 @@ function getMostViewedList(authUser, ownerKey = '', { sectionId = null, category
   return { items };
 }
 
+function getAggregatedViewsCache() {
+  return getCachedQuery('agg_views_rollup', () => {
+    const visibleSections = db.prepare(
+      'SELECT id, parent_id, views, section_type, created_at FROM sections WHERE is_hidden = 0'
+    ).all();
+    const visibleItems = db.prepare(
+      'SELECT id, section_id, parent_item_id, item_type, views, latest_activity_ms FROM library_items WHERE is_hidden = 0'
+    ).all();
+
+    const childSectionsByParent = new Map();
+    const sectionOwnViews = new Map();
+    const sectionDirectItemsViews = new Map();
+    const sectionLatestMs = new Map();
+
+    for (const s of visibleSections) {
+      const sid = Number(s.id);
+      sectionOwnViews.set(sid, Number(s.views || 0));
+      sectionLatestMs.set(sid, parseIsoMs(s.created_at));
+      if (s.parent_id) {
+        const pid = Number(s.parent_id);
+        if (!childSectionsByParent.has(pid)) childSectionsByParent.set(pid, []);
+        childSectionsByParent.get(pid).push(sid);
+      }
+    }
+
+    const childItemsByParent = new Map();
+    const itemOwnViews = new Map();
+    const itemLatestMs = new Map();
+    const folderIds = [];
+
+    for (const it of visibleItems) {
+      const iid = Number(it.id);
+      const sid = Number(it.section_id);
+      const v = Number(it.views || 0);
+      const act = Number(it.latest_activity_ms || 0);
+      itemOwnViews.set(iid, v);
+      itemLatestMs.set(iid, act);
+      sectionDirectItemsViews.set(sid, (sectionDirectItemsViews.get(sid) || 0) + v);
+      if (act > (sectionLatestMs.get(sid) || 0)) sectionLatestMs.set(sid, act);
+      if (it.item_type === 'folder') folderIds.push(iid);
+      if (it.parent_item_id) {
+        const pid = Number(it.parent_item_id);
+        if (!childItemsByParent.has(pid)) childItemsByParent.set(pid, []);
+        childItemsByParent.get(pid).push(iid);
+      }
+    }
+
+    const folderTotalViews = new Map();
+    const folderLatestMs = new Map();
+    const computeFolderRollup = (fid, visiting = new Set()) => {
+      if (folderTotalViews.has(fid)) {
+        return { views: folderTotalViews.get(fid), latestMs: folderLatestMs.get(fid) || 0 };
+      }
+      if (visiting.has(fid)) return { views: 0, latestMs: 0 };
+      visiting.add(fid);
+      let total = itemOwnViews.get(fid) || 0;
+      let latest = itemLatestMs.get(fid) || 0;
+      const children = childItemsByParent.get(fid) || [];
+      for (const cid of children) {
+        const sub = computeFolderRollup(cid, visiting);
+        total += sub.views;
+        if (sub.latestMs > latest) latest = sub.latestMs;
+      }
+      visiting.delete(fid);
+      folderTotalViews.set(fid, total);
+      folderLatestMs.set(fid, latest);
+      return { views: total, latestMs: latest };
+    };
+    for (const fid of folderIds) {
+      computeFolderRollup(fid);
+    }
+
+    const sectionTotalViews = new Map();
+    const sectionRollupLatestMs = new Map();
+    const computeSectionRollup = (sid, visiting = new Set()) => {
+      if (sectionTotalViews.has(sid)) {
+        return { views: sectionTotalViews.get(sid), latestMs: sectionRollupLatestMs.get(sid) || 0 };
+      }
+      if (visiting.has(sid)) return { views: 0, latestMs: 0 };
+      visiting.add(sid);
+      let total = (sectionOwnViews.get(sid) || 0) + (sectionDirectItemsViews.get(sid) || 0);
+      let latest = sectionLatestMs.get(sid) || 0;
+      const subSecs = childSectionsByParent.get(sid) || [];
+      for (const subId of subSecs) {
+        const sub = computeSectionRollup(subId, visiting);
+        total += sub.views;
+        if (sub.latestMs > latest) latest = sub.latestMs;
+      }
+      visiting.delete(sid);
+      sectionTotalViews.set(sid, total);
+      sectionRollupLatestMs.set(sid, latest);
+      return { views: total, latestMs: latest };
+    };
+    for (const s of visibleSections) {
+      computeSectionRollup(Number(s.id));
+    }
+
+    return {
+      sectionTotalViews,
+      sectionRollupLatestMs,
+      folderTotalViews,
+      folderLatestMs
+    };
+  }, 15000);
+}
+
+/**
+ * Home Page "الأكثر مشاهدة" Showcase:
+ * STRICTLY max 4 cards representing ONLY Sections or Series/Collection Folders,
+ * ranked descending by total aggregated views (own views + descendant items/subsections).
+ * Individual episodes and single movies are completely excluded.
+ */
+function getHomeMostViewedShowcase(authUser, ownerKey = '', { limit = 4 } = {}) {
+  const safeLimit = Math.max(1, Math.min(4, Number.parseInt(limit, 10) || 4));
+  const scope = getAllowedSectionScope(authUser, null);
+  if (scope.errorStatus) return scope;
+  const { allowedIds, sectionMap } = scope;
+  if (allowedIds.length === 0) return { items: [] };
+
+  const agg = getAggregatedViewsCache();
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const candidates = [];
+
+  // 1) Visible allowed sections with positive total aggregated views
+  for (const sid of allowedIds) {
+    const secRow = sectionMap.get(sid);
+    if (!secRow) continue;
+    const totalViews = Number(agg.sectionTotalViews.get(sid) || 0);
+    if (totalViews <= 0) continue;
+    const latestMs = Math.max(
+      Number(agg.sectionRollupLatestMs.get(sid) || 0),
+      parseIsoMs(secRow.created_at)
+    );
+    candidates.push({
+      kind: 'section',
+      id: sid,
+      totalViews,
+      latestMs,
+      row: secRow
+    });
+  }
+
+  // 2) Visible top-level series/collection folders inside allowed sections (excludes individual movies/episodes)
+  const ph = allowedIds.map(() => '?').join(', ');
+  const folderRows = db.prepare(`
+    SELECT i.* FROM library_items i
+    WHERE i.is_hidden = 0
+      AND i.item_type = 'folder'
+      AND i.parent_item_id IS NULL
+      AND i.section_id IN (${ph})
+  `).all(...allowedIds);
+
+  for (const fRow of folderRows) {
+    const fid = Number(fRow.id);
+    const sRow = sectionMap.get(Number(fRow.section_id));
+    if (!sRow) continue;
+    const totalViews = Number(agg.folderTotalViews.get(fid) || 0);
+    if (totalViews <= 0) continue;
+    const latestMs = Math.max(
+      Number(agg.folderLatestMs.get(fid) || 0),
+      Number(fRow.latest_activity_ms || 0)
+    );
+    candidates.push({
+      kind: 'folder',
+      id: fid,
+      totalViews,
+      latestMs,
+      row: fRow,
+      sectionRow: sRow
+    });
+  }
+
+  candidates.sort((a, b) => (
+    (b.totalViews - a.totalViews)
+    || (b.latestMs - a.latestMs)
+    || (b.id - a.id)
+  ));
+
+  const top = candidates.slice(0, safeLimit);
+  const items = top.map((entry) => {
+    if (entry.kind === 'section') {
+      const card = serializeSectionCard(entry.row, false);
+      return {
+        ...card,
+        views: entry.totalViews,
+        totalViews: entry.totalViews,
+        ownViews: Number(entry.row.views || 0),
+        mostViewedEntity: 'section'
+      };
+    }
+    const card = serializeItemCard(entry.row, entry.sectionRow, null, { favoriteIds: favSet });
+    return {
+      ...card,
+      badgeLabel: entry.sectionRow && entry.sectionRow.section_type === 'series' ? 'مسلسل' : 'مجلد',
+      views: entry.totalViews,
+      totalViews: entry.totalViews,
+      ownViews: Number(entry.row.views || 0),
+      mostViewedEntity: 'series_folder'
+    };
+  });
+
+  return { items };
+}
+
 // ============================================================================
 // 6. Auth, Session Cookie, Login Rate Limiting & RBAC Permissions Middleware
 // ============================================================================
@@ -2272,12 +2720,22 @@ app.use((req, _res, next) => {
 });
 app.use(express.json({ limit: '28mb' }));
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    res.on('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        invalidateQueryCache();
+      }
+    });
+  }
+  next();
+});
 
 const serveActivePosters = (req, res, next) => {
-  express.static(activePostersDir, { maxAge: '1d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
+  express.static(activePostersDir, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
     if (err) return next(err);
     if (activePostersDir !== POSTERS_DIR) {
-      return express.static(POSTERS_DIR, { maxAge: '1d', etag: true, dotfiles: 'deny' })(req, res, next);
+      return express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, next);
     }
     return next();
   });
@@ -2286,16 +2744,26 @@ app.use('/uploads/posters', serveActivePosters);
 app.use('/uploads/avatars', express.static(AVATARS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
 app.use('/uploads/announcements', express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
 app.use('/posters', serveActivePosters);
-app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), {
-  maxAge: '1h',
-  etag: true,
-  dotfiles: 'deny',
-  setHeaders: (res, filePath) => {
-    if (filePath.endsWith('.js') || filePath.endsWith('.css')) {
-      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+app.use('/assets', (req, res, next) => {
+  const hasVersionToken = Boolean(req.query && req.query.v);
+  return express.static(path.join(PUBLIC_DIR, 'assets'), {
+    maxAge: '7d',
+    etag: true,
+    dotfiles: 'deny',
+    setHeaders: (staticRes, filePath) => {
+      if (/\.(png|jpe?g|webp|gif|svg|ico|woff2?|ttf)$/i.test(filePath)) {
+        staticRes.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+      } else if (/\.(css|js)$/i.test(filePath)) {
+        staticRes.setHeader(
+          'Cache-Control',
+          hasVersionToken
+            ? 'public, max-age=604800, stale-while-revalidate=86400'
+            : 'no-cache, must-revalidate'
+        );
+      }
     }
-  }
-}));
+  })(req, res, next);
+});
 app.use(express.static(PUBLIC_DIR, {
   index: 'index.html',
   dotfiles: 'deny',
@@ -2886,6 +3354,7 @@ app.get('/api/library/browse', (req, res) => {
         .filter(Boolean);
     }
     const sorted = sortMode === 'default' ? cards : sortCards(cards, sortMode);
+    const paged = applyListPagination(sorted, req.query);
     return res.json({
       mode: 'favorites',
       breadcrumbs: [
@@ -2893,14 +3362,16 @@ app.get('/api/library/browse', (req, res) => {
         { kind: 'virtual', id: null, title: 'المفضلة' }
       ],
       counts: { total: sorted.length, folders: 0 },
-      items: sorted
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
     });
   }
 
   if (filter === 'recent') {
     const effOwner = ownerKey || resolveClientDeviceId(req, res, true);
-    const cards = getRecentlyWatchedList(authUser, effOwner, 60);
+    const cards = getRecentlyWatchedList(authUser, effOwner, 120);
     const sorted = sortMode === 'default' ? cards : sortCards(cards, sortMode);
+    const paged = applyListPagination(sorted, req.query);
     return res.json({
       mode: 'recent',
       breadcrumbs: [
@@ -2908,7 +3379,8 @@ app.get('/api/library/browse', (req, res) => {
         { kind: 'virtual', id: null, title: 'آخر المشاهدات' }
       ],
       counts: { total: sorted.length, folders: 0 },
-      items: sorted
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
     });
   }
 
@@ -2918,12 +3390,13 @@ app.get('/api/library/browse', (req, res) => {
       category,
       year: yearRaw || null,
       itemType: itemTypeRaw,
-      limit: 80
+      limit: 120
     });
     if (mv.errorStatus) {
       return res.status(mv.errorStatus).json({ error: mv.errorCode, message: mv.errorMessage });
     }
     const sorted = sortMode === 'default' || sortMode === 'views' ? mv.items : sortCards(mv.items, sortMode);
+    const paged = applyListPagination(sorted, req.query);
     return res.json({
       mode: 'most_viewed',
       breadcrumbs: [
@@ -2931,7 +3404,8 @@ app.get('/api/library/browse', (req, res) => {
         { kind: 'virtual', id: null, title: 'الأكثر مشاهدة' }
       ],
       counts: { total: sorted.length, folders: 0 },
-      items: sorted
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
     });
   }
 
@@ -2983,7 +3457,7 @@ app.get('/api/library/browse', (req, res) => {
       elapsedMs: searchRes.elapsedMs,
       pagination: searchRes.pagination,
       counts: searchRes.counts,
-      items: searchRes.items
+      items: compactBrowseList(searchRes.items)
     });
   }
 
@@ -3010,6 +3484,7 @@ app.get('/api/library/browse', (req, res) => {
     }
 
     const sorted = filter === 'featured' && sortMode === 'default' ? cards : sortCards(cards, sortMode);
+    const paged = applyListPagination(sorted, req.query);
     const label = filter === 'exclusive' ? 'الحصريات' : 'العناصر المميزة';
     return res.json({
       mode: filter,
@@ -3022,7 +3497,8 @@ app.get('/api/library/browse', (req, res) => {
         total: sorted.length,
         folders: sorted.filter((c) => c.type === 'folder').length
       },
-      items: sorted
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
     });
   }
 
@@ -3046,6 +3522,7 @@ app.get('/api/library/browse', (req, res) => {
       children.map((c) => serializeItemCard(c, sectionRow, folderItem, { favoriteIds: favSet })),
       sortMode
     );
+    const paged = applyListPagination(cards, req.query);
     const breadcrumbs = buildItemBreadcrumbs(folderItem);
     const parentTarget = folderItem.parent_item_id
       ? { kind: 'item', id: folderItem.parent_item_id }
@@ -3053,11 +3530,12 @@ app.get('/api/library/browse', (req, res) => {
 
     return res.json({
       mode: 'item',
-      section: serializeSectionCard(sectionRow, false),
+      section: compactCardForBrowse(serializeSectionCard(sectionRow, false)),
       parentTarget,
       breadcrumbs,
       counts: { total: cards.length, folders: cards.filter((c) => c.type === 'folder').length },
-      items: cards
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
     });
   }
 
@@ -3084,6 +3562,7 @@ app.get('/api/library/browse', (req, res) => {
       ...topItems.map((it) => serializeItemCard(it, sectionRow, null, { favoriteIds: favSet }))
     ];
     const sorted = sortCards(cards, sortMode);
+    const paged = applyListPagination(sorted, req.query);
     const breadcrumbs = buildSectionBreadcrumbs(secId);
     const parentAllowed = sectionRow.parent_id && isSectionAllowedForUser(authUser, sectionRow.parent_id);
     const parentTarget = parentAllowed
@@ -3092,11 +3571,12 @@ app.get('/api/library/browse', (req, res) => {
 
     return res.json({
       mode: 'section',
-      section: serializeSectionCard(sectionRow, false),
+      section: compactCardForBrowse(serializeSectionCard(sectionRow, false)),
       parentTarget,
       breadcrumbs,
       counts: { total: sorted.length, folders: sorted.filter((c) => c.type === 'folder').length },
-      items: sorted
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
     });
   }
 
@@ -3107,13 +3587,14 @@ app.get('/api/library/browse', (req, res) => {
   const allowedVisibleIds = new Set(allVisibleSecs.map((s) => Number(s.id)));
   const topSections = allVisibleSecs.filter((s) => !s.parent_id || !allowedVisibleIds.has(Number(s.parent_id)));
   const cards = sortCards(topSections.map((s) => serializeSectionCard(s, false)), sortMode);
+  const pagedRoot = applyListPagination(cards, req.query);
 
   const pinnedRows = db.prepare(`
     SELECT i.* FROM library_items i
     INNER JOIN sections s ON s.id = i.section_id
     WHERE s.is_hidden = 0 AND i.is_hidden = 0 AND i.is_featured = 1
     ORDER BY i.featured_order ASC, i.updated_at DESC, i.id DESC
-    LIMIT 30
+    LIMIT 16
   `).all();
   const secCache = new Map();
   const getSec = (sid) => {
@@ -3122,15 +3603,15 @@ app.get('/api/library/browse', (req, res) => {
   };
   const pinnedFeatured = [];
   for (const it of pinnedRows) {
-    if (pinnedFeatured.length >= 12) break;
+    if (pinnedFeatured.length >= 8) break;
     const sRow = getSec(it.section_id);
     if (!sRow || isSectionEffectivelyHidden(sRow) || !isSectionAllowedForUser(authUser, sRow)) continue;
     pinnedFeatured.push(serializeItemCard(it, sRow, null, { favoriteIds: favSet }));
   }
 
-  const recentlyWatched = ownerKey ? getRecentlyWatchedList(authUser, ownerKey, 8) : [];
-  const mvRes = getMostViewedList(authUser, ownerKey, { limit: 8 });
-  const mostViewed = Array.isArray(mvRes.items) ? mvRes.items.filter((x) => Number(x.views || 0) > 0) : [];
+  const recentlyWatched = ownerKey ? getRecentlyWatchedList(authUser, ownerKey, 6) : [];
+  const mvRes = getHomeMostViewedShowcase(authUser, ownerKey, { limit: 4 });
+  const mostViewed = Array.isArray(mvRes.items) ? mvRes.items.slice(0, 4) : [];
 
   res.json({
     mode: 'root',
@@ -3144,10 +3625,11 @@ app.get('/api/library/browse', (req, res) => {
       mostViewed: mostViewed.length,
       favorites: favSet.size
     },
-    pinnedFeatured,
-    recentlyWatched,
-    mostViewed,
-    items: cards
+    pagination: pagedRoot.pagination,
+    pinnedFeatured: compactBrowseList(pinnedFeatured),
+    recentlyWatched: compactBrowseList(recentlyWatched),
+    mostViewed: compactBrowseList(mostViewed),
+    items: compactBrowseList(pagedRoot.items)
   });
 });
 
@@ -3746,6 +4228,7 @@ function handleItemDownload(req, res, videoIndex = null) {
     try {
       const ownerKey = resolveClientDeviceId(req, res, false);
       db.prepare('UPDATE library_items SET views = views + 1 WHERE id = ?').run(id);
+      invalidateQueryCache('agg_views');
       logWatchEvent(db, {
         itemId: item.id,
         sectionId: item.section_id,
@@ -5896,18 +6379,32 @@ app.get('/api/admin/sections', requireAdminAuth, (req, res) => {
   const currentSection = parentId ? db.prepare('SELECT * FROM sections WHERE id = ?').get(parentId) : null;
   const breadcrumbs = buildSectionBreadcrumbs(parentId);
 
+  const allSectionsSerialized = rows.map((r) => serializeSectionCard(r, true, req.adminUser));
+  const pagedSections = applyListPagination(allSectionsSerialized, req.query, {
+    pageParam: 'sectionsPage',
+    limitParam: 'sectionsLimit',
+    offsetParam: 'sectionsOffset'
+  });
+
   // Also include items inside currentSection if opened (for managing manual/auto items right under the section)
   let items = [];
   if (currentSection) {
     const rawItems = db.prepare('SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL ORDER BY id DESC').all(currentSection.id);
     items = sortCards(rawItems.map((it) => serializeItemCard(it, currentSection, null)), 'default');
   }
+  const pagedItems = applyListPagination(items, req.query, {
+    pageParam: 'itemsPage',
+    limitParam: 'itemsLimit',
+    offsetParam: 'itemsOffset'
+  });
 
   res.json({
     currentSection: currentSection ? serializeSectionCard(currentSection, true, req.adminUser) : null,
     breadcrumbs,
-    sections: rows.map((r) => serializeSectionCard(r, true, req.adminUser)),
-    items
+    sections: pagedSections.items,
+    sectionsPagination: pagedSections.pagination,
+    items: pagedItems.items,
+    itemsPagination: pagedItems.pagination
   });
 });
 
@@ -6250,14 +6747,30 @@ app.get('/api/admin/items', requireAdminAuth, (req, res) => {
   if (onlyFeatured) where.push('i.is_featured = 1');
   if (onlyExclusive) where.push('i.is_exclusive = 1');
 
+  const totalRow = db.prepare(`
+    SELECT COUNT(*) AS cnt
+    FROM library_items i
+    INNER JOIN sections s ON s.id = i.section_id
+    WHERE ${where.join(' AND ')}
+  `).get(params);
+  const totalCount = Number(totalRow?.cnt || 0);
+  const hasPaging = req.query.limit !== undefined || req.query.page !== undefined;
+  const limit = hasPaging
+    ? Math.min(250, Math.max(1, Number.parseInt(String(req.query.limit || '40'), 10) || 40))
+    : 250;
+  const page = hasPaging
+    ? Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1)
+    : 1;
+  const offset = (page - 1) * limit;
+
   const rows = db.prepare(`
     SELECT i.*, s.name AS section_name
     FROM library_items i
     INNER JOIN sections s ON s.id = i.section_id
     WHERE ${where.join(' AND ')}
     ORDER BY i.id DESC
-    LIMIT 250
-  `).all(params);
+    LIMIT @limit OFFSET @offset
+  `).all({ ...params, limit, offset });
 
   const secCache = new Map();
   const getSec = (sid) => {
@@ -6265,11 +6778,22 @@ app.get('/api/admin/items', requireAdminAuth, (req, res) => {
     return secCache.get(sid);
   };
 
+  const serialized = rows.map((r) => ({
+    ...serializeItemCard(r, getSec(r.section_id), null),
+    sectionName: r.section_name
+  }));
+
   res.json({
-    items: rows.map((r) => ({
-      ...serializeItemCard(r, getSec(r.section_id), null),
-      sectionName: r.section_name
-    }))
+    items: serialized,
+    pagination: {
+      page,
+      limit,
+      offset,
+      total: totalCount,
+      totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+      hasMore: offset + serialized.length < totalCount,
+      returned: serialized.length
+    }
   });
 });
 

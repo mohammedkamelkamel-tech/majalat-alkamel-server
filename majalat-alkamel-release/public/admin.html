@@ -418,6 +418,26 @@
       gap: 12px;
     }
     .topbar-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .topbar-mobile-brand {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 900;
+      font-size: 16px;
+      white-space: nowrap;
+      overflow: visible;
+    }
+    .topbar-mobile-brand img {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      object-fit: cover;
+      flex-shrink: 0;
+      box-shadow: 0 4px 12px rgba(2, 6, 23, 0.45);
+    }
     .menu-toggle {
       display: none;
       width: 40px;
@@ -672,6 +692,29 @@
       background-size: cover;
       background-position: center;
       z-index: 0;
+      overflow: hidden;
+    }
+    .sec-card-bg-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .admin-load-more {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 14px;
+      padding: 8px 0 4px;
+    }
+    .admin-load-more-meta {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 700;
     }
     .sec-card-scrim {
       position: absolute;
@@ -1242,27 +1285,43 @@
       .main-area { margin-right: 0; width: 100%; max-width: 100vw; }
       .menu-toggle { display: inline-flex; flex-shrink: 0; }
       .grid-2, .grid-3 { grid-template-columns: 1fr; }
-      .sections-grid { grid-template-columns: 1fr; }
+      .sections-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     }
 
     @media (max-width: 768px) {
       .topbar {
         flex-direction: column;
         align-items: stretch;
-        gap: 10px;
-        padding: 10px 12px;
+        gap: 9px;
+        padding: 9px 12px 10px;
       }
       .topbar-right {
+        position: relative;
         width: 100%;
+        flex-wrap: wrap;
+        justify-content: center;
         gap: 8px;
       }
+      .topbar-mobile-brand {
+        display: inline-flex;
+        width: 100%;
+        min-height: 42px;
+        padding: 0 48px;
+        justify-content: center;
+        align-items: center;
+        font-size: 16.5px;
+      }
       .menu-toggle {
+        position: absolute;
+        right: 0;
+        top: 0;
         width: 42px;
         height: 42px;
+        z-index: 2;
       }
       .top-search {
-        flex: 1;
-        width: auto;
+        flex: 1 1 100%;
+        width: 100%;
         max-width: none;
         min-width: 0;
         padding: 4px 6px 4px 10px;
@@ -1273,12 +1332,13 @@
       }
       .topbar-actions {
         width: 100%;
-        justify-content: flex-start;
+        justify-content: space-between;
         gap: 8px;
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
         scrollbar-width: none;
-        padding-bottom: 2px;
+        padding-top: 6px;
+        border-top: 1px solid var(--border);
       }
       .topbar-actions::-webkit-scrollbar { display: none; }
       .topbar-actions > * { flex-shrink: 0; }
@@ -1291,7 +1351,7 @@
         height: 40px;
       }
       .content-wrap {
-        padding: 14px 12px 52px;
+        padding: 14px 10px 52px;
       }
       .page-head {
         margin-bottom: 14px;
@@ -1300,7 +1360,7 @@
       .page-title { font-size: 20px; }
       .page-desc { font-size: 12.5px; }
       .panel, .sections-shell, .sections-port-panel {
-        padding: 14px 12px;
+        padding: 13px 10px;
         border-radius: 16px;
       }
       .sections-port-row {
@@ -1322,18 +1382,70 @@
       .port-url-item {
         min-width: 0;
       }
+      .sections-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
       .sec-card {
         height: auto;
-        min-height: 174px;
-        padding: 14px 14px 14px 56px;
+        min-height: 196px;
+        padding: 10px;
+        gap: 8px;
+        border-radius: 14px;
       }
-      .sec-title { font-size: 17.5px; }
+      .sec-actions-float {
+        position: relative;
+        left: auto;
+        top: auto;
+        bottom: auto;
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: center;
+        gap: 4px;
+        width: 100%;
+        flex-wrap: wrap;
+        z-index: 4;
+      }
+      .sec-actions-top {
+        flex-direction: row;
+        gap: 4px;
+      }
+      .sec-actions-order {
+        flex-direction: row;
+        gap: 3px;
+      }
+      .fab-circle {
+        width: 28px;
+        height: 28px;
+      }
+      .fab-mini {
+        width: 22px;
+        height: 22px;
+        font-size: 9px;
+      }
+      .sec-drag-hint { display: none; }
+      .sec-views { font-size: 10.5px; gap: 4px; }
+      .sec-icon-badge { width: 24px; height: 24px; border-radius: 7px; }
+      .sec-icon-badge svg { width: 13px; height: 13px; }
+      .sec-title {
+        font-size: 14.5px;
+        line-height: 1.3;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .sec-subcount { font-size: 11px; }
+      .sec-count-bar { font-size: 10.5px; padding: 2px 8px; margin-top: 4px; }
+      .sec-badges { gap: 4px; }
+      .sec-badges .pill { font-size: 9.5px; padding: 2px 6px; }
+      .sec-path-line { font-size: 10px; }
       .sections-footer-actions .btn {
         flex: 1 1 100%;
         justify-content: center;
       }
       .kpi-grid, .p13-kpi-grid {
-        grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 10px;
       }
       .modal-backdrop {
@@ -1561,6 +1673,10 @@
         <button class="menu-toggle" onclick="toggleSidebar(true)" aria-label="القائمة">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </button>
+        <a href="/admin" class="topbar-mobile-brand" onclick="event.preventDefault(); navigate('dashboard');" aria-label="استراحة الكامل — لوحة الإدارة">
+          <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" width="34" height="34" decoding="async" />
+          <span>استراحة الكامل</span>
+        </a>
         <form class="top-search" onsubmit="handleTopSearch(event)">
           <input id="topSearchInput" type="search" placeholder="ابحث في العناصر..." />
           <button type="submit" class="top-search-btn" aria-label="بحث">
@@ -2759,13 +2875,115 @@
     return 'تلقائي + يدوي';
   }
 
+  const ADMIN_SECTIONS_PAGE_SIZE = 24;
+  const ADMIN_ITEMS_PAGE_SIZE = 40;
+
+  function renderAdminSectionCardHtml(sec, idx, totalVisible) {
+    const hasAutoSync = sec.autoScanEnabled && sec.contentMode !== 'manual' && sec.scanPaths && sec.scanPaths.length > 0;
+    const isMainBadge = sec.sectionType === 'main' || sec.subSectionsCount > 0;
+    const hasAclRestriction = (sec.allowedPublishers && sec.allowedPublishers.length > 0) || (sec.allowedEditors && sec.allowedEditors.length > 0);
+    return `
+      <div
+        class="sec-card ${sec.isHidden ? 'hidden-sec' : ''}"
+        data-sec-id="${sec.id}"
+        draggable="true"
+        ondragstart="handleSecDragStart(event, ${sec.id})"
+        ondragover="handleSecDragOver(event)"
+        ondragleave="handleSecDragLeave(event)"
+        ondrop="handleSecDrop(event, ${sec.id})"
+        ondragend="handleSecDragEnd(event)"
+        onclick="openSectionBranch(${sec.id})"
+      >
+        <div class="sec-card-bg ${getGradClass(sec.gradient)}">
+          ${sec.hasPoster ? `<img class="sec-card-bg-img" src="${esc(sec.posterUrl)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />` : ''}
+        </div>
+        <div class="sec-card-scrim"></div>
+
+        <div class="sec-actions-float" onclick="event.stopPropagation()">
+          <div class="sec-actions-top">
+            <button class="fab-circle fab-red" title="حذف القسم" onclick="deleteSection(${sec.id}, '${escJsAttr(sec.title)}')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+            <button class="fab-circle fab-green" title="تعديل القسم والأيقونة والصلاحيات" onclick="openSectionEditor(${sec.id})">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </button>
+            <button class="fab-circle ${sec.isHidden ? 'fab-amber' : 'fab-slate'}" title="${sec.isHidden ? 'إظهار القسم للمشتركين' : 'إخفاء القسم عن المشتركين'}" onclick="toggleSectionVisibility(${sec.id}, ${sec.isHidden ? 'false' : 'true'})">
+              ${sec.isHidden
+                ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M1 1l22 22"/></svg>'
+                : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'}
+            </button>
+            ${hasAutoSync ? `
+              <button class="fab-circle fab-sky" title="فحص ومزامنة فورية لهذا القسم" onclick="syncSingleSection(${sec.id}, '${escJsAttr(sec.title)}')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </button>
+            ` : ''}
+          </div>
+          <div class="sec-actions-order">
+            <button class="fab-mini" title="تقديم للخلف" ${idx === 0 ? 'disabled' : ''} onclick="reorderSection(${sec.id}, 'up')">▲</button>
+            <button class="fab-mini" title="تأخير للأمام" ${idx === totalVisible - 1 ? 'disabled' : ''} onclick="reorderSection(${sec.id}, 'down')">▼</button>
+          </div>
+        </div>
+
+        <div class="sec-card-top">
+          <div class="sec-views">
+            <span class="sec-drag-hint" title="اسحب للترتيب">⋮⋮ ترتيب</span>
+            <span>عدد المشاهدات ${sec.views}</span>
+            ${sec.isHidden ? '<span class="pill pill-amber">مخفي</span>' : ''}
+            ${hasAclRestriction ? '<span class="pill pill-slate">صلاحيات مخصصة</span>' : ''}
+          </div>
+        </div>
+
+        <div class="sec-card-mid">
+          <div class="sec-title-row">
+            <span class="sec-icon-badge" aria-hidden="true">${renderSectionIconSvg(sec.icon)}</span>
+            <span class="sec-title">${esc(sec.title)}</span>
+            ${sec.subSectionsCount > 0 ? `<span class="sec-subcount">(${sec.subSectionsCount} فرعي)</span>` : ''}
+          </div>
+          ${sec.itemsCount > 0 ? `<div class="sec-count-bar">عدد العناصر ${sec.itemsCount}</div>` : ''}
+        </div>
+
+        <div class="sec-card-bot">
+          <div class="sec-badges">
+            <span class="pill ${isMainBadge ? 'pill-red' : 'pill-blue'}">${esc(sec.sectionTypeLabel)}</span>
+            <span class="pill pill-slate">${contentModeLabel(sec.contentMode)}</span>
+            ${(() => {
+              const effS = Number(sec.effectiveStreamSpeedKbps ?? sec.streamSpeedKbps ?? sec.viewSpeedKbps ?? 0);
+              const effD = Number(sec.effectiveDownloadSpeedKbps ?? sec.downloadSpeedKbps ?? 0);
+              const sSrc = sec.effectiveStreamSpeedSource === 'parent_section' ? ' (موروث)' : (sec.effectiveStreamSpeedSource === 'global' ? ' (عام)' : '');
+              const dSrc = sec.effectiveDownloadSpeedSource === 'parent_section' ? ' (موروث)' : (sec.effectiveDownloadSpeedSource === 'global' ? ' (عام)' : '');
+              const pills = [];
+              if (effS > 0) pills.push(`<span class="pill pill-slate">مشاهدة ${effS} KB/s${sSrc}</span>`);
+              if (effD > 0) pills.push(`<span class="pill pill-slate">تحميل ${effD} KB/s${dSrc}</span>`);
+              if (!pills.length) pills.push('<span class="pill pill-slate">سرعة مفتوحة</span>');
+              return pills.join('');
+            })()}
+            ${sec.allowDownloads === false ? '<span class="pill pill-amber">التنزيل معطّل</span>' : ''}
+            ${sec.contentMode !== 'auto' ? `<button type="button" class="pill pill-green" style="cursor:pointer;" onclick="event.stopPropagation(); openItemModal(null, ${sec.id})">+ محتوى</button>` : ''}
+          </div>
+          ${sec.scanPaths && sec.scanPaths.length > 0 ? `<div class="sec-path-line">${esc(sec.scanPaths.join(' , '))}</div>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
   async function renderSectionsView(el) {
-    const qs = state.sectionParentId ? `?parentId=${state.sectionParentId}` : '';
+    const params = new URLSearchParams();
+    if (state.sectionParentId) params.set('parentId', String(state.sectionParentId));
+    params.set('sectionsPage', '1');
+    params.set('sectionsLimit', String(ADMIN_SECTIONS_PAGE_SIZE));
+    params.set('itemsPage', '1');
+    params.set('itemsLimit', String(ADMIN_ITEMS_PAGE_SIZE));
     const [data, settingsPayload] = await Promise.all([
-      api(`/api/admin/sections${qs}`),
+      api(`/api/admin/sections?${params.toString()}`),
       api('/api/admin/settings').catch(() => null)
     ]);
-    state.sectionsData = data;
+    state.sectionsData = {
+      ...data,
+      sections: Array.isArray(data.sections) ? data.sections : [],
+      items: Array.isArray(data.items) ? data.items : [],
+      sectionsPagination: data.sectionsPagination || { page: 1, total: (data.sections || []).length, hasMore: false },
+      itemsPagination: data.itemsPagination || { page: 1, total: (data.items || []).length, hasMore: false }
+    };
     const netSettings = settingsPayload?.settings || {};
     const netRuntime = settingsPayload?.runtime || {};
     const secHost = netSettings.server_host || netRuntime.activeHost || '10.10.10.10';
@@ -2776,9 +2994,11 @@
       : [3000, 8080, 8090, 9090];
     const canManagePort = hasPerm('settings');
 
-    const currentSec = data.currentSection;
-    const crumbs = data.breadcrumbs || [{ kind: 'root', id: null, title: 'الرئيسية' }];
+    const currentSec = state.sectionsData.currentSection;
+    const crumbs = state.sectionsData.breadcrumbs || [{ kind: 'root', id: null, title: 'الرئيسية' }];
     const parentBackId = currentSec ? currentSec.parentId : null;
+    const totalSectionsCount = Number(state.sectionsData.sectionsPagination?.total ?? state.sectionsData.sections.length);
+    const totalDirectItemsCount = Number(state.sectionsData.itemsPagination?.total ?? state.sectionsData.items.length);
 
     el.innerHTML = `
       <div class="page-head">
@@ -2854,7 +3074,7 @@
           ` : ''}
         </div>
 
-        ${data.sections.length === 0 ? `
+        ${state.sectionsData.sections.length === 0 ? `
           <div class="empty-state">
             لا توجد أقسام فرعية داخل هذا المستوى حالياً. يمكنك إضافة قسم فرعي جديد أو استخدام الفحص التلقائي أو إضافة عناصر يدوياً.
           </div>
@@ -2863,91 +3083,11 @@
             اسحب أي بطاقة قسم وأفلتها في الموضع المطلوب لإعادة ترتيب الأقسام فوراً، أو استخدم أزرار الأسهم.
           </div>
           <div id="sectionsDragGrid" class="sections-grid">
-            ${data.sections.map((sec, idx) => {
-              const hasAutoSync = sec.autoScanEnabled && sec.contentMode !== 'manual' && sec.scanPaths && sec.scanPaths.length > 0;
-              const isMainBadge = sec.sectionType === 'main' || sec.subSectionsCount > 0;
-              const hasAclRestriction = (sec.allowedPublishers && sec.allowedPublishers.length > 0) || (sec.allowedEditors && sec.allowedEditors.length > 0);
-              return `
-                <div
-                  class="sec-card ${sec.isHidden ? 'hidden-sec' : ''}"
-                  data-sec-id="${sec.id}"
-                  draggable="true"
-                  ondragstart="handleSecDragStart(event, ${sec.id})"
-                  ondragover="handleSecDragOver(event)"
-                  ondragleave="handleSecDragLeave(event)"
-                  ondrop="handleSecDrop(event, ${sec.id})"
-                  ondragend="handleSecDragEnd(event)"
-                  onclick="openSectionBranch(${sec.id})"
-                >
-                  <div class="sec-card-bg ${sec.hasPoster ? '' : getGradClass(sec.gradient)}" style="${sec.hasPoster ? `background-image:url('${esc(sec.posterUrl)}')` : ''}"></div>
-                  <div class="sec-card-scrim"></div>
-
-                  <div class="sec-actions-float" onclick="event.stopPropagation()">
-                    <div class="sec-actions-top">
-                      <button class="fab-circle fab-red" title="حذف القسم" onclick="deleteSection(${sec.id}, '${escJsAttr(sec.title)}')">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                      </button>
-                      <button class="fab-circle fab-green" title="تعديل القسم والأيقونة والصلاحيات" onclick="openSectionEditor(${sec.id})">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-                      </button>
-                      <button class="fab-circle ${sec.isHidden ? 'fab-amber' : 'fab-slate'}" title="${sec.isHidden ? 'إظهار القسم للمشتركين' : 'إخفاء القسم عن المشتركين'}" onclick="toggleSectionVisibility(${sec.id}, ${sec.isHidden ? 'false' : 'true'})">
-                        ${sec.isHidden
-                          ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M1 1l22 22"/></svg>'
-                          : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'}
-                      </button>
-                      ${hasAutoSync ? `
-                        <button class="fab-circle fab-sky" title="فحص ومزامنة فورية لهذا القسم" onclick="syncSingleSection(${sec.id}, '${escJsAttr(sec.title)}')">
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                        </button>
-                      ` : ''}
-                    </div>
-                    <div class="sec-actions-order">
-                      <button class="fab-mini" title="تقديم للخلف" ${idx === 0 ? 'disabled' : ''} onclick="reorderSection(${sec.id}, 'up')">▲</button>
-                      <button class="fab-mini" title="تأخير للأمام" ${idx === data.sections.length - 1 ? 'disabled' : ''} onclick="reorderSection(${sec.id}, 'down')">▼</button>
-                    </div>
-                  </div>
-
-                  <div class="sec-card-top">
-                    <div class="sec-views">
-                      <span class="sec-drag-hint" title="اسحب للترتيب">⋮⋮ ترتيب</span>
-                      <span>عدد المشاهدات ${sec.views}</span>
-                      ${sec.isHidden ? '<span class="pill pill-amber">مخفي</span>' : ''}
-                      ${hasAclRestriction ? '<span class="pill pill-slate">صلاحيات مخصصة</span>' : ''}
-                    </div>
-                  </div>
-
-                  <div class="sec-card-mid">
-                    <div class="sec-title-row">
-                      <span class="sec-icon-badge" aria-hidden="true">${renderSectionIconSvg(sec.icon)}</span>
-                      <span class="sec-title">${esc(sec.title)}</span>
-                      ${sec.subSectionsCount > 0 ? `<span class="sec-subcount">(${sec.subSectionsCount} فرعي)</span>` : ''}
-                    </div>
-                    ${sec.itemsCount > 0 ? `<div class="sec-count-bar">عدد العناصر ${sec.itemsCount}</div>` : ''}
-                  </div>
-
-                  <div class="sec-card-bot">
-                    <div class="sec-badges">
-                      <span class="pill ${isMainBadge ? 'pill-red' : 'pill-blue'}">${esc(sec.sectionTypeLabel)}</span>
-                      <span class="pill pill-slate">${contentModeLabel(sec.contentMode)}</span>
-                      ${(() => {
-                        const effS = Number(sec.effectiveStreamSpeedKbps ?? sec.streamSpeedKbps ?? sec.viewSpeedKbps ?? 0);
-                        const effD = Number(sec.effectiveDownloadSpeedKbps ?? sec.downloadSpeedKbps ?? 0);
-                        const sSrc = sec.effectiveStreamSpeedSource === 'parent_section' ? ' (موروث)' : (sec.effectiveStreamSpeedSource === 'global' ? ' (عام)' : '');
-                        const dSrc = sec.effectiveDownloadSpeedSource === 'parent_section' ? ' (موروث)' : (sec.effectiveDownloadSpeedSource === 'global' ? ' (عام)' : '');
-                        const pills = [];
-                        if (effS > 0) pills.push(`<span class="pill pill-slate">مشاهدة ${effS} KB/s${sSrc}</span>`);
-                        if (effD > 0) pills.push(`<span class="pill pill-slate">تحميل ${effD} KB/s${dSrc}</span>`);
-                        if (!pills.length) pills.push('<span class="pill pill-slate">سرعة مفتوحة</span>');
-                        return pills.join('');
-                      })()}
-                      ${sec.allowDownloads === false ? '<span class="pill pill-amber">التنزيل معطّل</span>' : ''}
-                      ${sec.contentMode !== 'auto' ? `<button type="button" class="pill pill-green" style="cursor:pointer;" onclick="event.stopPropagation(); openItemModal(null, ${sec.id})">+ محتوى</button>` : ''}
-                    </div>
-                    ${sec.scanPaths && sec.scanPaths.length > 0 ? `<div class="sec-path-line">${esc(sec.scanPaths.join(' , '))}</div>` : ''}
-                  </div>
-                </div>
-              `;
-            }).join('')}
+            ${state.sectionsData.sections.map((sec, idx) => renderAdminSectionCardHtml(sec, idx, state.sectionsData.sections.length)).join('')}
+          </div>
+          <div id="adminSectionsLoadMore" class="admin-load-more" style="${state.sectionsData.sectionsPagination?.hasMore ? '' : 'display:none;'}">
+            <span class="admin-load-more-meta">عرض ${state.sectionsData.sections.length} من أصل ${totalSectionsCount} قسم</span>
+            <button type="button" class="btn btn-primary btn-sm" onclick="loadMoreAdminSections()">تحميل المزيد من الأقسام</button>
           </div>
         `}
 
@@ -2961,15 +3101,87 @@
       ${currentSec ? `
         <div class="panel" style="margin-top:18px;">
           <div class="panel-title">
-            <span>العناصر المباشرة داخل «${esc(currentSec.title)}» (${data.items.length})</span>
+            <span>العناصر المباشرة داخل «${esc(currentSec.title)}» (${totalDirectItemsCount})</span>
             ${currentSec.contentMode !== 'auto'
               ? `<button class="btn btn-sm btn-green" onclick="openItemModal(null, ${currentSec.id})">+ إضافة محتوى (صورة/فيديو/رابط/ملف)</button>`
               : `<span class="pill pill-amber">القسم مضبوط على تلقائي فقط</span>`}
           </div>
-          ${data.items.length === 0 ? '<div class="empty-state">لا توجد عناصر مباشرة في هذا القسم بعد.</div>' : renderItemsTableHtml(data.items)}
+          <div id="sectionDirectItemsHolder">
+            ${state.sectionsData.items.length === 0 ? '<div class="empty-state">لا توجد عناصر مباشرة في هذا القسم بعد.</div>' : renderItemsTableHtml(state.sectionsData.items)}
+          </div>
+          <div id="adminSecItemsLoadMore" class="admin-load-more" style="${state.sectionsData.itemsPagination?.hasMore ? '' : 'display:none;'}">
+            <span class="admin-load-more-meta">عرض ${state.sectionsData.items.length} من أصل ${totalDirectItemsCount} عنصر</span>
+            <button type="button" class="btn btn-primary btn-sm" onclick="loadMoreAdminSectionItems()">تحميل المزيد من العناصر</button>
+          </div>
         </div>
       ` : ''}
     `;
+  }
+
+  async function loadMoreAdminSections() {
+    const pg = state.sectionsData?.sectionsPagination;
+    if (!pg || !pg.hasMore) return;
+    const nextPage = Number(pg.page || 1) + 1;
+    const params = new URLSearchParams();
+    if (state.sectionParentId) params.set('parentId', String(state.sectionParentId));
+    params.set('sectionsPage', String(nextPage));
+    params.set('sectionsLimit', String(ADMIN_SECTIONS_PAGE_SIZE));
+    params.set('itemsPage', '1');
+    params.set('itemsLimit', '1');
+    try {
+      const more = await api(`/api/admin/sections?${params.toString()}`);
+      const existingIds = new Set(state.sectionsData.sections.map((s) => Number(s.id)));
+      const added = (more.sections || []).filter((s) => !existingIds.has(Number(s.id)));
+      state.sectionsData.sections = [...state.sectionsData.sections, ...added];
+      state.sectionsData.sectionsPagination = more.sectionsPagination || { page: nextPage, total: state.sectionsData.sections.length, hasMore: false };
+      const grid = document.getElementById('sectionsDragGrid');
+      if (grid) {
+        grid.innerHTML = state.sectionsData.sections
+          .map((sec, idx) => renderAdminSectionCardHtml(sec, idx, state.sectionsData.sections.length))
+          .join('');
+      }
+      const wrap = document.getElementById('adminSectionsLoadMore');
+      if (wrap) {
+        const total = Number(state.sectionsData.sectionsPagination.total || state.sectionsData.sections.length);
+        const hasMore = Boolean(state.sectionsData.sectionsPagination.hasMore && state.sectionsData.sections.length < total);
+        wrap.style.display = hasMore ? '' : 'none';
+        const meta = wrap.querySelector('.admin-load-more-meta');
+        if (meta) meta.textContent = `عرض ${state.sectionsData.sections.length} من أصل ${total} قسم`;
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
+  async function loadMoreAdminSectionItems() {
+    const pg = state.sectionsData?.itemsPagination;
+    if (!pg || !pg.hasMore || !state.sectionParentId) return;
+    const nextPage = Number(pg.page || 1) + 1;
+    const params = new URLSearchParams();
+    params.set('parentId', String(state.sectionParentId));
+    params.set('sectionsPage', '1');
+    params.set('sectionsLimit', '1');
+    params.set('itemsPage', String(nextPage));
+    params.set('itemsLimit', String(ADMIN_ITEMS_PAGE_SIZE));
+    try {
+      const more = await api(`/api/admin/sections?${params.toString()}`);
+      const existingIds = new Set(state.sectionsData.items.map((it) => Number(it.id)));
+      const added = (more.items || []).filter((it) => !existingIds.has(Number(it.id)));
+      state.sectionsData.items = [...state.sectionsData.items, ...added];
+      state.sectionsData.itemsPagination = more.itemsPagination || { page: nextPage, total: state.sectionsData.items.length, hasMore: false };
+      const holder = document.getElementById('sectionDirectItemsHolder');
+      if (holder) holder.innerHTML = renderItemsTableHtml(state.sectionsData.items);
+      const wrap = document.getElementById('adminSecItemsLoadMore');
+      if (wrap) {
+        const total = Number(state.sectionsData.itemsPagination.total || state.sectionsData.items.length);
+        const hasMore = Boolean(state.sectionsData.itemsPagination.hasMore && state.sectionsData.items.length < total);
+        wrap.style.display = hasMore ? '' : 'none';
+        const meta = wrap.querySelector('.admin-load-more-meta');
+        if (meta) meta.textContent = `عرض ${state.sectionsData.items.length} من أصل ${total} عنصر`;
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
   }
 
   function handleSecDragStart(e, secId) {
@@ -3399,7 +3611,7 @@
               <tr>
                 <td>
                   <div style="display:flex; align-items:center; gap:10px;">
-                    <div class="thumb-sm">${it.hasPoster ? `<img src="${esc(it.posterUrl)}" alt="" />` : esc(it.badgeLabel)}</div>
+                    <div class="thumb-sm">${it.hasPoster ? `<img src="${esc(it.posterUrl)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />` : esc(it.badgeLabel)}</div>
                     <div>
                       <div style="font-weight:800;">${esc(it.title)}</div>
                       <div style="font-size:11.5px; color:var(--muted);">${esc(it.sectionName || it.subtitle || '')}</div>
@@ -3462,8 +3674,14 @@
     if (mode === 'exclusive') params.set('exclusive', '1');
     if (mode === 'featured') params.set('featured', '1');
     if (state.searchQuery) params.set('q', state.searchQuery);
+    params.set('page', '1');
+    params.set('limit', String(ADMIN_ITEMS_PAGE_SIZE));
 
     const data = await api(`/api/admin/items?${params.toString()}`);
+    state.adminItemsList = Array.isArray(data.items) ? data.items : [];
+    state.adminItemsMode = mode;
+    state.adminItemsPagination = data.pagination || { page: 1, total: state.adminItemsList.length, hasMore: false };
+    const totalCount = Number(state.adminItemsPagination.total ?? state.adminItemsList.length);
     const titleMap = {
       all: 'بيانات العناصر والمحتوى',
       exclusive: 'الحصريات ⚡',
@@ -3509,18 +3727,22 @@
         </div>
 
         <div id="itemsTableHolder">
-          ${data.items.length === 0 ? '<div class="empty-state">لا توجد عناصر مطابقة للعرض حالياً.</div>' : renderItemsTableHtml(data.items)}
+          ${state.adminItemsList.length === 0 ? '<div class="empty-state">لا توجد عناصر مطابقة للعرض حالياً.</div>' : renderItemsTableHtml(state.adminItemsList)}
+        </div>
+        <div id="adminItemsLoadMore" class="admin-load-more" style="${state.adminItemsPagination.hasMore ? '' : 'display:none;'}">
+          <span class="admin-load-more-meta">عرض ${state.adminItemsList.length} من أصل ${totalCount} عنصر</span>
+          <button type="button" class="btn btn-primary btn-sm" onclick="loadMoreAdminItems()">تحميل المزيد</button>
         </div>
       </div>
     `;
   }
 
-  async function filterItemsTable(mode) {
+  function buildAdminItemsFilterParams(mode, page = 1) {
     const params = new URLSearchParams();
-    const q = document.getElementById('itemsSearch').value.trim();
-    const sid = document.getElementById('itemsSectionFilter').value;
-    const type = document.getElementById('itemsTypeFilter').value;
-    const source = document.getElementById('itemsSourceFilter').value;
+    const q = (document.getElementById('itemsSearch')?.value || '').trim();
+    const sid = document.getElementById('itemsSectionFilter')?.value || '';
+    const type = document.getElementById('itemsTypeFilter')?.value || 'all';
+    const source = document.getElementById('itemsSourceFilter')?.value || 'all';
     state.searchQuery = q;
     if (q) params.set('q', q);
     if (sid) params.set('sectionId', sid);
@@ -3528,10 +3750,52 @@
     if (source !== 'all') params.set('source', source);
     if (mode === 'exclusive') params.set('exclusive', '1');
     if (mode === 'featured') params.set('featured', '1');
+    params.set('page', String(page));
+    params.set('limit', String(ADMIN_ITEMS_PAGE_SIZE));
+    return params;
+  }
+
+  async function filterItemsTable(mode) {
+    const params = buildAdminItemsFilterParams(mode, 1);
     const data = await api(`/api/admin/items?${params.toString()}`);
-    document.getElementById('itemsTableHolder').innerHTML = data.items.length === 0
+    state.adminItemsList = Array.isArray(data.items) ? data.items : [];
+    state.adminItemsMode = mode;
+    state.adminItemsPagination = data.pagination || { page: 1, total: state.adminItemsList.length, hasMore: false };
+    document.getElementById('itemsTableHolder').innerHTML = state.adminItemsList.length === 0
       ? '<div class="empty-state">لا توجد نتائج مطابقة.</div>'
-      : renderItemsTableHtml(data.items);
+      : renderItemsTableHtml(state.adminItemsList);
+    const wrap = document.getElementById('adminItemsLoadMore');
+    if (wrap) {
+      const total = Number(state.adminItemsPagination.total ?? state.adminItemsList.length);
+      wrap.style.display = state.adminItemsPagination.hasMore ? '' : 'none';
+      const meta = wrap.querySelector('.admin-load-more-meta');
+      if (meta) meta.textContent = `عرض ${state.adminItemsList.length} من أصل ${total} عنصر`;
+    }
+  }
+
+  async function loadMoreAdminItems() {
+    const pg = state.adminItemsPagination;
+    if (!pg || !pg.hasMore) return;
+    const nextPage = Number(pg.page || 1) + 1;
+    const params = buildAdminItemsFilterParams(state.adminItemsMode || 'all', nextPage);
+    try {
+      const data = await api(`/api/admin/items?${params.toString()}`);
+      const existingIds = new Set((state.adminItemsList || []).map((it) => Number(it.id)));
+      const added = (data.items || []).filter((it) => !existingIds.has(Number(it.id)));
+      state.adminItemsList = [...(state.adminItemsList || []), ...added];
+      state.adminItemsPagination = data.pagination || { page: nextPage, total: state.adminItemsList.length, hasMore: false };
+      document.getElementById('itemsTableHolder').innerHTML = renderItemsTableHtml(state.adminItemsList);
+      const wrap = document.getElementById('adminItemsLoadMore');
+      if (wrap) {
+        const total = Number(state.adminItemsPagination.total ?? state.adminItemsList.length);
+        const hasMore = Boolean(state.adminItemsPagination.hasMore && state.adminItemsList.length < total);
+        wrap.style.display = hasMore ? '' : 'none';
+        const meta = wrap.querySelector('.admin-load-more-meta');
+        if (meta) meta.textContent = `عرض ${state.adminItemsList.length} من أصل ${total} عنصر`;
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
   }
 
   function handleDirectItemFile(input) {
@@ -4663,7 +4927,7 @@
               <tr>
                 <td>
                   <div class="user-cell">
-                    <div class="avatar-circle">${u.avatarUrl ? `<img src="${esc(u.avatarUrl)}" alt="${esc(u.displayName)}" />` : initial}</div>
+                    <div class="avatar-circle">${u.avatarUrl ? `<img src="${esc(u.avatarUrl)}" alt="${esc(u.displayName)}" loading="lazy" decoding="async" />` : initial}</div>
                     <div>
                       <div><strong>${esc(u.displayName || u.username)}</strong></div>
                       <div class="ltr" style="font-size:12px; color:var(--muted);">@${esc(u.username)}</div>
@@ -4704,7 +4968,7 @@
                 <tr>
                   <td>
                     <div class="user-cell">
-                      <div class="avatar-circle">${s.avatarUrl ? `<img src="${esc(s.avatarUrl)}" alt="${esc(s.displayName)}" />` : esc((s.displayName || s.username || '?').charAt(0).toUpperCase())}</div>
+                      <div class="avatar-circle">${s.avatarUrl ? `<img src="${esc(s.avatarUrl)}" alt="${esc(s.displayName)}" loading="lazy" decoding="async" />` : esc((s.displayName || s.username || '?').charAt(0).toUpperCase())}</div>
                       <div>
                         <div><strong>${esc(s.displayName)}</strong> ${s.isCurrent ? '<span class="pill pill-green">جلستك الحالية</span>' : ''}</div>
                         <div class="ltr" style="font-size:11.5px; color:var(--muted);">@${esc(s.username)} • ${esc(s.sessionId)}</div>
