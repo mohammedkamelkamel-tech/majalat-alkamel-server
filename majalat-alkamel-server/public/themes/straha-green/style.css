@@ -249,7 +249,15 @@ body.sg-body {
   margin-bottom: 0 !important;
   border: none !important;
   border-radius: 0 !important;
-  transition: opacity 0.35s ease;
+  animation: sgSlideReveal 0.32s ease;
+}
+
+.sg-hero-card-alt {
+  background: linear-gradient(135deg, #0d211b 0%, #102a20 52%, #0a1714 100%);
+}
+
+.sg-phone-frame-alt {
+  border-color: rgba(52, 224, 115, 0.55);
 }
 
 .sg-promo-slide-card:not(.is-active) {
@@ -270,10 +278,16 @@ body.sg-body {
   overflow: hidden;
   cursor: pointer;
   text-align: right;
+  animation: sgSlideReveal 0.32s ease;
 }
 
 .sg-promo-slide-btn:not(.is-active) {
   display: none;
+}
+
+@keyframes sgSlideReveal {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
 }
 
 .sg-promo-slide-img {
@@ -396,22 +410,18 @@ body.sg-body {
 
 .sg-wasaiti-viewport {
   position: relative;
-  overflow-x: auto;
-  overflow-y: hidden;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
+  overflow: hidden;
+  direction: ltr;
   margin-inline: -12px;
-  padding: 6px 12px 10px;
+  padding: 6px 0 10px;
   cursor: grab;
-  touch-action: pan-x pan-y;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sg-wasaiti-viewport:active {
   cursor: grabbing;
-}
-
-.sg-wasaiti-viewport::-webkit-scrollbar {
-  display: none;
 }
 
 .sg-wasaiti-track {
@@ -421,6 +431,9 @@ body.sg-body {
   gap: 12px;
   width: max-content;
   direction: ltr;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
 }
 
 .sg-wasaiti-card {

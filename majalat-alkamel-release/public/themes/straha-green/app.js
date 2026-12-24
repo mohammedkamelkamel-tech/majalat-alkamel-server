@@ -147,6 +147,7 @@
     }
     const res = await fetch(url, {
       credentials: 'same-origin',
+      cache: useCache ? 'default' : 'no-store',
       headers: { 'X-Alkamel-Device': DEVICE_ID },
       signal
     });
@@ -287,34 +288,85 @@
     `;
   }
 
-  function initWasaitiCarousel(viewport, track, count) {
+  function initWasaitiCarousel(viewport, track, roots) {
     if (state.wasaitiCleanup) {
       state.wasaitiCleanup();
       state.wasaitiCleanup = null;
     }
-    if (!viewport || !track || count <= 0) return;
+    const list = Array.isArray(roots) ? roots : [];
+    if (!viewport || !track || !list.length) return;
 
-    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const isLooped = count >= 2;
+    const CARD_GAP_PX = 12;
     let rafId = null;
     let lastTs = 0;
     let lastFocusCheck = 0;
     let paused = false;
     let resumeTimer = null;
-    let isPointerDown = false;
-    let startX = 0;
-    let startScrollLeft = 0;
+    let offsetPx = 0;
+    let loopWidth = 0;
+
+    let isMouseDragging = false;
+    let isTouchDragging = false;
+    let touchAxis = ''; // 'x' | 'y' | ''
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let dragStartOffset = 0;
     let movedPx = 0;
+
+    function buildLoopedTrack() {
+      clearContainerMedia(track);
+      const vpWidth = Math.max(viewport.clientWidth || window.innerWidth || 360, 320);
+      const estCardW = window.innerWidth >= 680 ? 264 : 218;
+      const estSingleSetW = list.length * (estCardW + CARD_GAP_PX);
+      const setsPerCycle = Math.max(1, Math.ceil((vpWidth + estCardW * 1.5) / Math.max(1, estSingleSetW)));
+
+      const cycleParts = [];
+      for (let s = 0; s < setsPerCycle; s += 1) {
+        const isDupSet = s > 0;
+        for (let i = 0; i < list.length; i += 1) {
+          cycleParts.push(renderWasaitiSectionCard(list[i], isDupSet));
+        }
+      }
+      const firstCycleHtml = cycleParts.join('');
+      const secondCycleHtml = [];
+      for (let s = 0; s < setsPerCycle; s += 1) {
+        for (let i = 0; i < list.length; i += 1) {
+          secondCycleHtml.push(renderWasaitiSectionCard(list[i], true));
+        }
+      }
+      track.innerHTML = firstCycleHtml + secondCycleHtml.join('');
+      bindFallbackImages(track);
+
+      const totalCards = track.children.length;
+      const halfCount = Math.floor(totalCards / 2);
+      if (halfCount > 0 && track.children[halfCount] && track.children[0]) {
+        const measured = track.children[halfCount].offsetLeft - track.children[0].offsetLeft;
+        loopWidth = measured > 20 ? measured : (track.scrollWidth / 2);
+      } else {
+        loopWidth = Math.max(estSingleSetW * setsPerCycle, track.scrollWidth / 2);
+      }
+    }
+
+    function applyTransform() {
+      if (loopWidth > 10) {
+        offsetPx = ((offsetPx % loopWidth) + loopWidth) % loopWidth;
+      } else {
+        offsetPx = 0;
+      }
+      track.style.transform = `translate3d(${(-offsetPx).toFixed(2)}px, 0, 0)`;
+    }
 
     function updateFocusedCard() {
       const cards = track.querySelectorAll('.sg-wasaiti-card');
       if (!cards.length) return;
       const vpRect = viewport.getBoundingClientRect();
+      if (vpRect.width <= 0) return;
       const vpCenter = vpRect.left + vpRect.width / 2;
       let bestCard = null;
       let bestDist = Infinity;
       for (let i = 0; i < cards.length; i += 1) {
         const r = cards[i].getBoundingClientRect();
+        if (r.right < vpRect.left - 40 || r.left > vpRect.right + 40) continue;
         const c = r.left + r.width / 2;
         const dist = Math.abs(c - vpCenter);
         if (dist < bestDist) {
@@ -332,7 +384,7 @@
       clearTimeout(resumeTimer);
     }
 
-    function scheduleResume(delayMs = 2200) {
+    function scheduleResume(delayMs = 1100) {
       clearTimeout(resumeTimer);
       resumeTimer = setTimeout(() => {
         paused = false;
@@ -340,55 +392,103 @@
       }, delayMs);
     }
 
-    const onTouchStart = () => pauseNow();
-    const onTouchEnd = () => scheduleResume(2200);
-    const onMouseEnter = () => pauseNow();
-    const onMouseLeave = () => {
-      isPointerDown = false;
-      scheduleResume(1200);
-    };
-    const onMouseDown = (e) => {
-      if (e.button !== 0) return;
-      isPointerDown = true;
+    const onTouchStart = (e) => {
+      if (!e.touches || !e.touches[0]) return;
+      isTouchDragging = true;
+      touchAxis = '';
       movedPx = 0;
-      startX = e.clientX;
-      startScrollLeft = viewport.scrollLeft;
+      dragStartX = e.touches[0].clientX;
+      dragStartY = e.touches[0].clientY;
+      dragStartOffset = offsetPx;
       pauseNow();
     };
-    const onMouseMove = (e) => {
-      if (!isPointerDown) return;
-      const dx = e.clientX - startX;
-      movedPx = Math.max(movedPx, Math.abs(dx));
-      viewport.scrollLeft = startScrollLeft - dx;
-      updateFocusedCard();
+
+    const onTouchMove = (e) => {
+      if (!isTouchDragging || !e.touches || !e.touches[0]) return;
+      const dx = e.touches[0].clientX - dragStartX;
+      const dy = e.touches[0].clientY - dragStartY;
+      if (!touchAxis) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        touchAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+      }
+      if (touchAxis === 'x') {
+        if (e.cancelable) e.preventDefault();
+        movedPx = Math.max(movedPx, Math.abs(dx));
+        offsetPx = dragStartOffset - dx;
+        applyTransform();
+        const now = performance.now();
+        if (now - lastFocusCheck > 90) {
+          lastFocusCheck = now;
+          updateFocusedCard();
+        }
+      }
     };
-    const onMouseUp = () => {
-      if (!isPointerDown) return;
-      isPointerDown = false;
+
+    const onTouchEnd = () => {
+      if (!isTouchDragging) return;
+      isTouchDragging = false;
+      touchAxis = '';
       if (movedPx > 8) {
         state.wasaitiSuppressClickUntil = Date.now() + 260;
       }
-      scheduleResume(2000);
+      updateFocusedCard();
+      scheduleResume(1100);
     };
-    const onScroll = () => {
-      if (isLooped) {
-        const half = track.scrollWidth / 2;
-        if (half > 40) {
-          if (viewport.scrollLeft >= half) {
-            viewport.scrollLeft -= half;
-          } else if (viewport.scrollLeft <= 1) {
-            viewport.scrollLeft += half - 2;
-          }
-        }
-      }
+
+    const onMouseEnter = () => pauseNow();
+    const onMouseLeave = () => {
+      if (!isMouseDragging) scheduleResume(900);
+    };
+    const onMouseDown = (e) => {
+      if (e.button !== 0) return;
+      isMouseDragging = true;
+      movedPx = 0;
+      dragStartX = e.clientX;
+      dragStartOffset = offsetPx;
+      pauseNow();
+    };
+    const onMouseMove = (e) => {
+      if (!isMouseDragging) return;
+      const dx = e.clientX - dragStartX;
+      movedPx = Math.max(movedPx, Math.abs(dx));
+      offsetPx = dragStartOffset - dx;
+      applyTransform();
       const now = performance.now();
       if (now - lastFocusCheck > 90) {
         lastFocusCheck = now;
         updateFocusedCard();
       }
     };
+    const onMouseUp = () => {
+      if (!isMouseDragging) return;
+      isMouseDragging = false;
+      if (movedPx > 8) {
+        state.wasaitiSuppressClickUntil = Date.now() + 260;
+      }
+      updateFocusedCard();
+      scheduleResume(1100);
+    };
+
+    let resizeTimer = null;
+    const onResize = () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        const prevRatio = loopWidth > 0 ? (offsetPx / loopWidth) : 0;
+        buildLoopedTrack();
+        offsetPx = prevRatio * loopWidth;
+        applyTransform();
+        updateFocusedCard();
+      }, 180);
+    };
+
+    buildLoopedTrack();
+    // Start slightly offset so cards peek symmetrically on both edges
+    offsetPx = Math.min(loopWidth * 0.15, 76);
+    applyTransform();
+    requestAnimationFrame(() => updateFocusedCard());
 
     viewport.addEventListener('touchstart', onTouchStart, { passive: true });
+    viewport.addEventListener('touchmove', onTouchMove, { passive: false });
     viewport.addEventListener('touchend', onTouchEnd, { passive: true });
     viewport.addEventListener('touchcancel', onTouchEnd, { passive: true });
     viewport.addEventListener('mouseenter', onMouseEnter);
@@ -396,28 +496,14 @@
     viewport.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
-    viewport.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onResize, { passive: true });
 
-    // Start positioned nicely so cards peek on both sides
-    if (isLooped) {
-      requestAnimationFrame(() => {
-        const firstCard = track.querySelector('.sg-wasaiti-card');
-        if (firstCard) {
-          const offset = Math.max(0, firstCard.offsetWidth * 0.35);
-          viewport.scrollLeft = offset;
-        }
-        updateFocusedCard();
-      });
-    } else {
-      updateFocusedCard();
-    }
-
-    const SPEED_PX_PER_SEC = 30;
+    const SPEED_PX_PER_SEC = 38;
     function step(ts) {
       rafId = requestAnimationFrame(step);
       const homeView = document.getElementById('sgHomeView');
       const homeHidden = !homeView || homeView.classList.contains('sg-hidden');
-      if (reduceMotion || paused || isPointerDown || document.hidden || homeHidden || !isLooped) {
+      if (paused || isMouseDragging || isTouchDragging || document.hidden || homeHidden || loopWidth <= 10) {
         lastTs = ts;
         return;
       }
@@ -425,16 +511,11 @@
         lastTs = ts;
         return;
       }
-      const dt = Math.min(0.05, (ts - lastTs) / 1000);
+      const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
       lastTs = ts;
-      const half = track.scrollWidth / 2;
-      if (half > viewport.clientWidth * 0.5) {
-        viewport.scrollLeft += SPEED_PX_PER_SEC * dt;
-        if (viewport.scrollLeft >= half) {
-          viewport.scrollLeft -= half;
-        }
-      }
-      if (ts - lastFocusCheck > 120) {
+      offsetPx += SPEED_PX_PER_SEC * dt;
+      applyTransform();
+      if (ts - lastFocusCheck > 110) {
         lastFocusCheck = ts;
         updateFocusedCard();
       }
@@ -444,7 +525,9 @@
     state.wasaitiCleanup = () => {
       if (rafId) cancelAnimationFrame(rafId);
       clearTimeout(resumeTimer);
+      clearTimeout(resizeTimer);
       viewport.removeEventListener('touchstart', onTouchStart);
+      viewport.removeEventListener('touchmove', onTouchMove);
       viewport.removeEventListener('touchend', onTouchEnd);
       viewport.removeEventListener('touchcancel', onTouchEnd);
       viewport.removeEventListener('mouseenter', onMouseEnter);
@@ -452,7 +535,7 @@
       viewport.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
-      viewport.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onResize);
     };
   }
 
@@ -477,15 +560,8 @@
     }
 
     if (countEl) countEl.textContent = `${roots.length} قسم`;
-    const primaryCards = roots.map((sec) => renderWasaitiSectionCard(sec, false)).join('');
-    // Duplicate track cleanly when >= 2 sections for infinite smooth marquee looping
-    const clonedCards = roots.length >= 2
-      ? roots.map((sec) => renderWasaitiSectionCard(sec, true)).join('')
-      : '';
-    track.innerHTML = primaryCards + clonedCards;
-    bindFallbackImages(track);
     wrap.classList.remove('sg-hidden');
-    initWasaitiCarousel(viewport, track, roots.length);
+    initWasaitiCarousel(viewport, track, roots);
   }
 
   function renderMostViewed(rawList) {
@@ -987,7 +1063,19 @@
     state.promoBanners.lineTimer = null;
   }
 
-  function setActivePromoSlide(index) {
+  function restartPromoSlideTimer() {
+    clearInterval(state.promoBanners.slideTimer);
+    state.promoBanners.slideTimer = null;
+    const items = state.promoBanners.slideItems || [];
+    if (items.length < 2) return;
+    const intervalMs = Math.max(2, Math.min(60, Number(state.promoBanners.intervalSec || 5))) * 1000;
+    state.promoBanners.slideTimer = setInterval(() => {
+      if (document.hidden || state.promoBanners.paused) return;
+      setActivePromoSlide(state.promoBanners.activeIndex + 1, false);
+    }, intervalMs);
+  }
+
+  function setActivePromoSlide(index, resetTimer = true) {
     const items = state.promoBanners.slideItems || [];
     if (!items.length) return;
     const total = items.length;
@@ -995,12 +1083,16 @@
     state.promoBanners.activeIndex = nextIdx;
 
     const heroCard = document.getElementById('sgHeroCard');
+    const heroCard2 = document.getElementById('sgHeroCard2');
     const customBtns = document.querySelectorAll('#sgPromoSlidesLayer .sg-promo-slide-btn');
     const dots = document.querySelectorAll('#sgBannerDots .sg-banner-dot');
+    const activeSlide = items[nextIdx];
 
     if (heroCard) {
-      const heroItem = items[nextIdx];
-      heroCard.classList.toggle('is-active', Boolean(heroItem && heroItem.kind === 'hero'));
+      heroCard.classList.toggle('is-active', Boolean(activeSlide && activeSlide.kind === 'hero'));
+    }
+    if (heroCard2) {
+      heroCard2.classList.toggle('is-active', Boolean(activeSlide && activeSlide.kind === 'hero2'));
     }
     customBtns.forEach((btn) => {
       const slideIdx = Number(btn.dataset.slidePos);
@@ -1013,9 +1105,11 @@
       dot.setAttribute('aria-selected', active ? 'true' : 'false');
     });
 
-    const activeSlide = items[nextIdx];
     if (activeSlide && activeSlide.kind === 'custom' && activeSlide.title) {
       setPromoRotatorLine(activeSlide.title);
+    }
+    if (resetTimer && total >= 2) {
+      restartPromoSlideTimer();
     }
   }
 
@@ -1051,6 +1145,7 @@
     const stage = document.getElementById('sgPromoStage');
     const layer = document.getElementById('sgPromoSlidesLayer');
     const heroCard = document.getElementById('sgHeroCard');
+    const heroCard2 = document.getElementById('sgHeroCard2');
     const prevBtn = document.getElementById('sgBannerPrevBtn');
     const nextBtn = document.getElementById('sgBannerNextBtn');
     const dotsEl = document.getElementById('sgBannerDots');
@@ -1071,6 +1166,9 @@
           targetUrl: s.targetUrl || ''
         });
       });
+    } else if (sliderEnabled && state.appPromo.showPromoCard) {
+      // Built-in secondary Alkamel promo slide so top banner always rotates cleanly even before custom uploads
+      slideItems.push({ kind: 'hero2', targetUrl: '#/most_viewed' });
     }
     state.promoBanners.slideItems = slideItems;
 
@@ -1079,11 +1177,15 @@
     if (!slideItems.length) {
       if (section) section.classList.add('sg-hidden');
       if (heroCard) heroCard.classList.add('sg-hidden');
+      if (heroCard2) heroCard2.classList.add('sg-hidden');
       return;
     }
 
+    const hasHero1 = slideItems.some((it) => it.kind === 'hero');
+    const hasHero2 = slideItems.some((it) => it.kind === 'hero2');
     if (section) section.classList.remove('sg-hidden');
-    if (heroCard) heroCard.classList.toggle('sg-hidden', !state.appPromo.showPromoCard);
+    if (heroCard) heroCard.classList.toggle('sg-hidden', !hasHero1);
+    if (heroCard2) heroCard2.classList.toggle('sg-hidden', !hasHero2);
 
     if (layer) {
       const customHtml = slideItems
@@ -1110,7 +1212,7 @@
         : '';
     }
 
-    setActivePromoSlide(0);
+    setActivePromoSlide(0, false);
 
     if (rotatorBtn && rotatorText) {
       const showRotator = sliderEnabled || state.appPromo.showPromoCard;
@@ -1129,10 +1231,7 @@
     }
 
     if (multi) {
-      state.promoBanners.slideTimer = setInterval(() => {
-        if (document.hidden || state.promoBanners.paused) return;
-        setActivePromoSlide(state.promoBanners.activeIndex + 1);
-      }, intervalSec * 1000);
+      restartPromoSlideTimer();
     }
 
     if (stage && !stage.dataset.swipeBound) {
@@ -1151,7 +1250,7 @@
             setActivePromoSlide(state.promoBanners.activeIndex + (dx > 0 ? -1 : 1));
           }
         }
-        setTimeout(() => { state.promoBanners.paused = false; }, 1800);
+        setTimeout(() => { state.promoBanners.paused = false; }, 1600);
       }, { passive: true });
     }
   }
@@ -1304,6 +1403,13 @@
       const el = document.getElementById(id);
       if (el) el.addEventListener('click', openAppModal);
     });
+    const heroCard2Btn = document.getElementById('sgHeroCard2Btn');
+    if (heroCard2Btn) {
+      heroCard2Btn.addEventListener('click', () => {
+        state.historyStack = [];
+        openSectionOrFolder({ filter: 'most_viewed', title: 'الأكثر مشاهدة' });
+      });
+    }
     const bannerPrevBtn = document.getElementById('sgBannerPrevBtn');
     const bannerNextBtn = document.getElementById('sgBannerNextBtn');
     const bannerDots = document.getElementById('sgBannerDots');

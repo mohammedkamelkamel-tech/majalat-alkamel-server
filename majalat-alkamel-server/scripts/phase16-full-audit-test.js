@@ -1327,13 +1327,18 @@ async function run() {
       greenHtmlSrc.includes('وسائطي') &&
       greenHtmlSrc.includes('id="sgWasaitiViewport"') &&
       greenHtmlSrc.includes('id="sgPromoSliderSection"') &&
+      greenHtmlSrc.includes('id="sgHeroCard2"') &&
       greenHtmlSrc.includes('id="sgPromoRotator"') &&
       greenJsSrc.includes('renderWasaitiSectionCard') &&
       greenJsSrc.includes('initWasaitiCarousel') &&
+      greenJsSrc.includes('translate3d(') &&
+      !greenJsSrc.includes('prefers-reduced-motion') &&
       greenJsSrc.includes('applyPromoBannerSlider') &&
       greenCssSrc.includes('.sg-wasaiti-card') &&
+      greenCssSrc.includes('overflow: hidden;') &&
+      greenCssSrc.includes('direction: ltr;') &&
       greenCssSrc.includes('.sg-promo-rotator'),
-      'Theme 2 must include Wasaiti animated sections carousel and top Promo Banner Slider with rotating promo lines'
+      'Theme 2 must include continuous translate3d Wasaiti carousel (unfrozen on mobile) and multi-slide top Promo Banner Slider'
     );
     assert.ok(
       !/الهامور|alhamoor/i.test(greenHtmlSrc + greenJsSrc + greenCssSrc),
@@ -1428,6 +1433,7 @@ async function run() {
 
     const pubCfgAfterBanner = await httpRequest({ port, reqPath: '/api/public/config' });
     assert.strictEqual(pubCfgAfterBanner.status, 200);
+    assert.ok(String(pubCfgAfterBanner.headers['cache-control'] || '').includes('no-store'), '/api/public/config must send Cache-Control: no-store');
     assert.strictEqual(pubCfgAfterBanner.json.promoBanners.enabled, true);
     assert.strictEqual(pubCfgAfterBanner.json.promoBanners.intervalSec, 7);
     assert.strictEqual(pubCfgAfterBanner.json.promoBanners.slides.length, 1, 'Only active banner slides should be returned publicly');

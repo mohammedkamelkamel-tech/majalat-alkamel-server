@@ -2844,7 +2844,7 @@
         headers['Content-Type'] = 'application/json; charset=utf-8';
       }
     }
-    const res = await fetch(url, { ...reqOpts, headers, credentials: 'same-origin' });
+    const res = await fetch(url, { cache: 'no-store', ...reqOpts, headers, credentials: 'same-origin' });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && !url.includes('/api/admin/auth/')) {
       clearSession();
@@ -6893,7 +6893,7 @@
         </div>
 
         <div class="panel notif-panel" id="promoBannerManagerPanel">
-          <h3>🖼️ صور البنر الإعلاني المتحرك (أعلى الواجهة الخضراء)</h3>
+          <h3>🖼️ صور البنر الإعلاني المتحرك (أعلى الواجهة الخضراء) <span class="muted" style="font-size:12px;font-weight:700;">— المفعّلة: ${promoBanners.filter((s) => s.isActive).length} / الإجمالي: ${promoBanners.length}</span></h3>
           <div class="form-grid notif-form-grid">
             <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="promoBannerSliderEnabled" ${settings.showPromoBannerSlider !== false ? 'checked' : ''} /> <span>تفعيل وإظهار سلايدر البنر الإعلاني المتحرك في أعلى الواجهة الخضراء</span></label>
             <div class="notif-field">
@@ -7223,7 +7223,7 @@
       if (!promoBanners.length) {
         const empty = document.createElement('div');
         empty.className = 'muted';
-        empty.textContent = 'لا توجد صور بنر مرفوعة حالياً — ستظهر البطاقة الترويجية الافتراضية لـ «استراحة الكامل» حتى ترفع صوراً هنا.';
+        empty.textContent = 'لا توجد صور بنر مرفوعة حالياً — يتنقل البنر تلقائياً بين البطاقتين الترويجيتين الافتراضيتين لـ «استراحة الكامل» حتى ترفع صوراً إعلانية هنا.';
         bannersListEl.appendChild(empty);
       } else {
         promoBanners.forEach((slide, idx) => {

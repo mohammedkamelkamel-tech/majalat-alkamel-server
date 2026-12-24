@@ -2867,7 +2867,7 @@ const serveActivePortalRoot = (req, res) => {
 app.get('/', serveActivePortalRoot);
 app.get('/index.html', serveActivePortalRoot);
 
-const ADMIN_UI_REV = '20261223-3';
+const ADMIN_UI_REV = '20261223-4';
 function serveAdminSpaPage(_req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
@@ -3004,6 +3004,7 @@ app.get('/status', (_req, res) => {
 });
 
 app.get('/api/public/config', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const serverHost = getConfiguredHost();
   const primaryLanUrl = getPrimaryServerUrl();
   const news = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 5').all();
