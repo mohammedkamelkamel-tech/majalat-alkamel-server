@@ -660,6 +660,31 @@ async function run() {
     assert.strictEqual(expandedMv.status, 200);
     assert.ok((expandedMv.json.items || []).length >= 3, 'Expanded most_viewed view must return full ranked list');
 
+    // Theme 2 "الأكثر مشاهدة" API (filter=most_viewed_titles): Series folders & individual Movies ONLY (zero sections / zero generic folders), sorted descending by views
+    const mvTitlesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=most_viewed_titles&page=1&limit=16' });
+    assert.strictEqual(mvTitlesRes.status, 200);
+    const mvTitles = mvTitlesRes.json.items || [];
+    assert.ok(mvTitles.length >= 2, `most_viewed_titles must return ranked series & movies (got ${mvTitles.length})`);
+    assert.ok(mvTitles.every((c) => c.kind !== 'section'), 'most_viewed_titles must NEVER include root/sub sections');
+    assert.ok(
+      mvTitles.some((c) => c.id === seriesFolder1Id && c.mostViewedEntity === 'series_folder'),
+      'most_viewed_titles must include watched series folder with aggregated episode views'
+    );
+    assert.ok(
+      mvTitles.some((c) => c.id === movieId && c.mostViewedEntity === 'movie'),
+      'most_viewed_titles must include watched individual movies'
+    );
+    assert.ok(
+      !mvTitles.some((c) => c.id === ep1Id || c.id === ep2Id),
+      'Individual episodes inside an included series folder must be rolled up under the series card'
+    );
+    for (let i = 1; i < mvTitles.length; i += 1) {
+      assert.ok(
+        Number(mvTitles[i - 1].views || 0) >= Number(mvTitles[i].views || 0),
+        'most_viewed_titles must be sorted descending by views'
+      );
+    }
+
     // Verify Brotli (br) compression + long Cache-Control on static CSS & JS
     const brBrowse = await httpRequest({
       port,
@@ -831,8 +856,8 @@ async function run() {
       greenJsRes.body.includes('toggleShellFullscreen') &&
       greenJsRes.body.includes('clearContainerMedia') &&
       greenJsRes.body.includes('routeCache') &&
-      greenJsRes.body.includes('.slice(0, 4)'),
-      'straha-green JS must unify all core APIs, real Main Sections, 4-card Most Viewed cap, fullscreen, routeCache & DOM media cleanup'
+      greenJsRes.body.includes('filter=most_viewed_titles'),
+      'straha-green JS must unify all core APIs, real Main Sections, horizontal Most Viewed series/movies, fullscreen, routeCache & DOM media cleanup'
     );
 
     // Activate built-in straha-green live & verify immediate switch + delete protection
@@ -1324,21 +1349,25 @@ async function run() {
     const greenJsSrc = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'straha-green', 'app.js'), 'utf8');
     const greenCssSrc = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'straha-green', 'style.css'), 'utf8');
     assert.ok(
-      greenHtmlSrc.includes('وسائطي') &&
+      greenHtmlSrc.includes('>الأقسام الرئيسية</h2>') &&
+      !greenHtmlSrc.includes('>وسائطي</h2>') &&
       greenHtmlSrc.includes('id="sgWasaitiViewport"') &&
       greenHtmlSrc.includes('id="sgPromoSliderSection"') &&
       greenHtmlSrc.includes('id="sgHeroCard2"') &&
       greenHtmlSrc.includes('id="sgPromoRotator"') &&
+      greenHtmlSrc.includes('class="sg-most-viewed-grid sg-row-scroll"') &&
       greenJsSrc.includes('renderWasaitiSectionCard') &&
       greenJsSrc.includes('initWasaitiCarousel') &&
       greenJsSrc.includes('translate3d(') &&
       !greenJsSrc.includes('prefers-reduced-motion') &&
+      greenJsSrc.includes('filter=most_viewed_titles') &&
       greenJsSrc.includes('applyPromoBannerSlider') &&
       greenCssSrc.includes('.sg-wasaiti-card') &&
       greenCssSrc.includes('overflow: hidden;') &&
       greenCssSrc.includes('direction: ltr;') &&
+      greenCssSrc.includes('overflow-x: auto;') &&
       greenCssSrc.includes('.sg-promo-rotator'),
-      'Theme 2 must include continuous translate3d Wasaiti carousel (unfrozen on mobile) and multi-slide top Promo Banner Slider'
+      'Theme 2 must show الأقسام الرئيسية heading, continuous translate3d carousel, horizontal Most Viewed series/movies row, and multi-slide top Promo Banner Slider'
     );
     assert.ok(
       !/الهامور|alhamoor/i.test(greenHtmlSrc + greenJsSrc + greenCssSrc),
@@ -1456,6 +1485,46 @@ async function run() {
     assert.strictEqual(delB2.status, 200);
 
     console.log('✓ 10. Admin Notifications, Promo Banner Slider & Theme 2 Wasaiti Carousel (ISO/field validation, appPromo, banners CRUD/reorder & RTL) verified');
+
+    // 3j. Browser History & Hash Back-Stack (Theme 1 + Theme 2 + WebView safe back navigation & scroll restoration)
+    const notifJsSrc = fs.readFileSync(path.join(repoRoot, 'public', 'assets', 'js', 'notifications.js'), 'utf8');
+    const chatJsSrc = fs.readFileSync(path.join(repoRoot, 'public', 'assets', 'js', 'chat.js'), 'utf8');
+    assert.ok(
+      magJs.includes("history.scrollRestoration = 'manual'") &&
+      magJs.includes('history.pushState(') &&
+      magJs.includes("addEventListener('popstate'") &&
+      magJs.includes("addEventListener('hashchange'") &&
+      magJs.includes('pushOverlayHistory') &&
+      magJs.includes('popOverlayHistory') &&
+      magJs.includes('window.AlkamelNav') &&
+      magJs.includes('handleHistoryNavigation') &&
+      magJs.includes('restoreScrollPosition'),
+      'Theme 1 (magazine.js) must implement full History/Hash stack, overlay back stack, popstate+hashchange, and scroll restoration'
+    );
+    assert.ok(
+      notifJsSrc.includes('AlkamelNav') && chatJsSrc.includes('AlkamelNav'),
+      'Theme 1 notifications.js and chat.js must integrate with window.AlkamelNav overlay back stack'
+    );
+    assert.ok(
+      greenHtmlSrc.includes('id="sgBreadcrumbs"') &&
+      greenCssSrc.includes('.sg-breadcrumbs') &&
+      greenJsSrc.includes("history.scrollRestoration = 'manual'") &&
+      greenJsSrc.includes('history.pushState(') &&
+      greenJsSrc.includes("addEventListener('popstate'") &&
+      greenJsSrc.includes("addEventListener('hashchange'") &&
+      greenJsSrc.includes('pushSgOverlay') &&
+      greenJsSrc.includes('popSgOverlay') &&
+      greenJsSrc.includes('handleSgBackStep') &&
+      greenJsSrc.includes('handleSgHistoryPop') &&
+      greenJsSrc.includes('renderSgBreadcrumbs') &&
+      greenJsSrc.includes('restoreSgScroll'),
+      'Theme 2 (straha-green) must implement full History/Hash stack, breadcrumbs, overlay back stack, popstate+hashchange, and scroll restoration'
+    );
+    assert.ok(
+      !/window\.close\s*\(/.test(magJs + notifJsSrc + chatJsSrc + greenJsSrc),
+      'Neither Theme 1 nor Theme 2 client scripts may call window.close()'
+    );
+    console.log('✓ 11. Real Browser History/Hash Back-Stack, Breadcrumbs, Overlay Back Closing & Scroll Restoration verified across both themes');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

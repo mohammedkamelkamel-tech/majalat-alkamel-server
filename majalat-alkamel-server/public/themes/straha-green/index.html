@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#081210" />
   <title>استراحة الكامل</title>
   <link rel="icon" type="image/png" href="/assets/straha-logo.png" />
-  <link rel="stylesheet" href="style.css?v=20261223-4" />
+  <link rel="stylesheet" href="style.css?v=20261223-6" />
 </head>
 <body class="sg-body">
   <!-- Top Sticky Header: Menu | Centered Brand | Notifications + LIVE -->
@@ -170,10 +170,10 @@
         </button>
       </div>
 
-      <!-- Animated Horizontal Sections Carousel ("وسائطي") Linked Directly to Real Database API -->
-      <section id="sgMainSectionsWrap" class="sg-shelf sg-wasaiti-section sg-hidden" aria-label="وسائطي — الأقسام الرئيسية" dir="rtl">
+      <!-- Animated Horizontal Sections Carousel ("الأقسام الرئيسية") Linked Directly to Real Database API -->
+      <section id="sgMainSectionsWrap" class="sg-shelf sg-wasaiti-section sg-hidden" aria-label="الأقسام الرئيسية" dir="rtl">
         <div class="sg-shelf-head sg-wasaiti-head">
-          <h2 class="sg-shelf-title sg-wasaiti-heading">وسائطي</h2>
+          <h2 class="sg-shelf-title sg-wasaiti-heading">الأقسام الرئيسية</h2>
           <span id="sgMainSectionsCount" class="sg-sections-count"></span>
         </div>
         <div id="sgWasaitiViewport" class="sg-wasaiti-viewport">
@@ -181,13 +181,13 @@
         </div>
       </section>
 
-      <!-- Most Viewed (Strictly Max 4 Sections/Series Cards) -->
+      <!-- Most Viewed (Series & Movies Only — Horizontal Scroll Row) -->
       <section id="sgMostViewedWrap" class="sg-shelf sg-hidden" aria-label="الأكثر مشاهدة">
         <div class="sg-shelf-head">
           <h2 class="sg-shelf-title">🔥 الأكثر مشاهدة</h2>
           <button type="button" class="sg-shelf-more-text" id="sgMostViewedAllBtn">عرض الكل ‹</button>
         </div>
-        <div id="sgMostViewedGrid" class="sg-most-viewed-grid"></div>
+        <div id="sgMostViewedGrid" class="sg-most-viewed-grid sg-row-scroll"></div>
       </section>
 
       <!-- Dynamic Latest Shelves ("الأحدث") Built Strictly From Real Database Sections -->
@@ -203,6 +203,7 @@
           <span class="sg-sub-count" id="sgBrowseCount"></span>
         </div>
       </div>
+      <nav id="sgBreadcrumbs" class="sg-breadcrumbs sg-hidden" aria-label="مسار التنقل"></nav>
       <div id="sgBrowseGrid" class="sg-grid"></div>
       <div id="sgBrowseMoreWrap" class="sg-more-wrap sg-hidden">
         <button type="button" class="sg-action-pill" id="sgBrowseMoreBtn">عرض المزيد</button>
@@ -359,6 +360,6 @@
 
   <div id="sgToast" class="sg-toast sg-hidden" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261223-4" defer></script>
+  <script src="app.js?v=20261223-6" defer></script>
 </body>
 </html>

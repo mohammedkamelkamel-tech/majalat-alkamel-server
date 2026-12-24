@@ -1144,11 +1144,15 @@
 
   function openChatModal() {
     if (!dom.modal) return;
+    const wasOpen = state.open;
     state.open = true;
     dom.modal.classList.remove('hidden');
     state.unreadByRoom.delete(state.activeRoomId);
     updateTopBadges();
     updateMobileLayout();
+    if (!wasOpen && window.AlkamelNav && typeof window.AlkamelNav.pushOverlay === 'function') {
+      window.AlkamelNav.pushOverlay('chatModal', () => closeChatModal(true));
+    }
     if (!state.bootstrapped) {
       bootstrapChat();
     } else {
@@ -1160,12 +1164,16 @@
     }
   }
 
-  function closeChatModal() {
+  function closeChatModal(fromPopstate = false) {
     if (!dom.modal) return;
+    const wasOpen = state.open;
     state.open = false;
     state.emojiOpen = false;
     renderEmojiPopover();
     dom.modal.classList.add('hidden');
+    if (wasOpen && window.AlkamelNav && typeof window.AlkamelNav.popOverlay === 'function') {
+      window.AlkamelNav.popOverlay('chatModal', fromPopstate);
+    }
   }
 
   function bindEvents() {

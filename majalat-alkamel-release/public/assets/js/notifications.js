@@ -423,17 +423,25 @@
 
   function openNotifModal() {
     if (!dom.notifModal) return;
+    const wasOpen = state.modalOpen;
     state.modalOpen = true;
     dom.notifModal.classList.remove('hidden');
     switchNotifTab(state.activeTab);
     renderNotificationList();
     syncPreferencesUI();
+    if (!wasOpen && window.AlkamelNav && typeof window.AlkamelNav.pushOverlay === 'function') {
+      window.AlkamelNav.pushOverlay('notifModal', () => closeNotifModal(true));
+    }
   }
 
-  function closeNotifModal() {
+  function closeNotifModal(fromPopstate = false) {
     if (!dom.notifModal) return;
+    const wasOpen = state.modalOpen;
     state.modalOpen = false;
     dom.notifModal.classList.add('hidden');
+    if (wasOpen && window.AlkamelNav && typeof window.AlkamelNav.popOverlay === 'function') {
+      window.AlkamelNav.popOverlay('notifModal', fromPopstate);
+    }
   }
 
   async function markSingleRead(id) {
@@ -569,11 +577,14 @@
     }
   }
 
-  function closeCurrentAnnouncement(trackDismiss = false) {
+  function closeCurrentAnnouncement(trackDismiss = false, fromPopstate = false) {
     clearAnnouncementTimer();
     const current = state.currentAnnouncement;
     state.currentAnnouncement = null;
     if (dom.popupModal) dom.popupModal.classList.add('hidden');
+    if (current && window.AlkamelNav && typeof window.AlkamelNav.popOverlay === 'function') {
+      window.AlkamelNav.popOverlay('popupModal', fromPopstate);
+    }
 
     if (current && trackDismiss) {
       recordLocalAnnouncementTouch(current.id, 'dismiss');
@@ -668,6 +679,9 @@
     }
 
     dom.popupModal.classList.remove('hidden');
+    if (window.AlkamelNav && typeof window.AlkamelNav.pushOverlay === 'function') {
+      window.AlkamelNav.pushOverlay('popupModal', () => closeCurrentAnnouncement(true, true));
+    }
 
     // Track impression both locally & server-side to prevent annoying repeats
     recordLocalAnnouncementTouch(ann.id, 'impression');

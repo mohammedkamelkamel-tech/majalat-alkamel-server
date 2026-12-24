@@ -55,7 +55,13 @@
   const state = {
     sections: [],
     shortcuts: [null, null, null],
-    browseCtx: { sectionId: null, itemId: null, filter: '', title: '', page: 1, hasMore: false, items: [] },
+    browseCtx: { sectionId: null, itemId: null, filter: '', title: '', page: 1, hasMore: false, items: [], breadcrumbs: [], parentTarget: null },
+    currentRoute: { view: 'home', sectionId: null, itemId: null, filter: '', title: '', q: '' },
+    navDepth: 0,
+    overlayStack: [],
+    scrollByHash: new Map(),
+    suppressNextPop: false,
+    lastHandledHash: '',
     historyStack: [],
     currentPlaylist: [],
     currentIndex: -1,
@@ -93,6 +99,218 @@
     wasaitiCleanup: null,
     wasaitiSuppressClickUntil: 0
   };
+
+  if ('scrollRestoration' in history) {
+    try { history.scrollRestoration = 'manual'; } catch (_e) {}
+  }
+
+  function buildSgHash(route) {
+    const r = route || { view: 'home' };
+    if (r.view === 'search') {
+      return r.q ? `#/search?q=${encodeURIComponent(r.q)}` : '#/search';
+    }
+    if (r.view === 'browse') {
+      if (r.itemId) return `#/item/${encodeURIComponent(r.itemId)}`;
+      if (r.sectionId) return `#/section/${encodeURIComponent(r.sectionId)}`;
+      if (r.filter) return `#/filter/${encodeURIComponent(r.filter)}`;
+    }
+    return '#/';
+  }
+
+  function parseSgHash(rawInput) {
+    const full = String(rawInput !== undefined ? rawInput : (window.location.hash || ''));
+    const base = full.split('__view=')[0].replace(/^#\/?/, '').trim();
+    if (!base) return { view: 'home', sectionId: null, itemId: null, filter: '', title: '', q: '' };
+    if (base.startsWith('search')) {
+      const qIdx = base.indexOf('?');
+      const params = qIdx >= 0 ? new URLSearchParams(base.slice(qIdx + 1)) : new URLSearchParams();
+      return { view: 'search', sectionId: null, itemId: null, filter: '', title: 'البحث', q: (params.get('q') || '').trim() };
+    }
+    const secM = base.match(/^section\/(\d+)/i);
+    if (secM) {
+      const found = (state.sections || []).find((s) => String(s.id) === String(secM[1]));
+      return { view: 'browse', sectionId: secM[1], itemId: null, filter: '', title: found ? getSectionTitle(found) : 'القسم', q: '' };
+    }
+    const itemM = base.match(/^item\/(\d+)/i);
+    if (itemM) {
+      return { view: 'browse', sectionId: null, itemId: itemM[1], filter: '', title: 'المحتوى', q: '' };
+    }
+    const filterM = base.match(/^filter\/([a-z0-9_]+)/i);
+    if (filterM) {
+      const f = filterM[1].toLowerCase();
+      const map = {
+        most_viewed_titles: 'الأكثر مشاهدة',
+        most_viewed: 'الأكثر مشاهدة',
+        favorites: 'المفضلة',
+        featured: 'المحتوى المميز',
+        exclusive: 'الحصريات'
+      };
+      return {
+        view: 'browse',
+        sectionId: null,
+        itemId: null,
+        filter: f === 'most_viewed' ? 'most_viewed_titles' : f,
+        title: map[f] || 'تصفح',
+        q: ''
+      };
+    }
+    const lower = base.toLowerCase();
+    if (['featured', 'exclusive', 'favorites', 'most_viewed', 'most_viewed_titles'].includes(lower)) {
+      const map = {
+        most_viewed_titles: 'الأكثر مشاهدة',
+        most_viewed: 'الأكثر مشاهدة',
+        favorites: 'المفضلة',
+        featured: 'المحتوى المميز',
+        exclusive: 'الحصريات'
+      };
+      return {
+        view: 'browse',
+        sectionId: null,
+        itemId: null,
+        filter: lower === 'most_viewed' ? 'most_viewed_titles' : lower,
+        title: map[lower] || 'تصفح',
+        q: ''
+      };
+    }
+    return { view: 'home', sectionId: null, itemId: null, filter: '', title: '', q: '' };
+  }
+
+  function saveCurrentSgScroll() {
+    const curHash = buildSgHash(state.currentRoute);
+    const y = Math.max(0, Math.round(window.scrollY || window.pageYOffset || 0));
+    state.scrollByHash.set(curHash, y);
+    try {
+      const curSt = history.state && history.state.sgNav ? history.state : null;
+      if (curSt && curSt.kind === 'route') {
+        history.replaceState({ ...curSt, scrollY: y }, '', window.location.hash || curHash);
+      }
+    } catch (_e) {}
+  }
+
+  function restoreSgScroll(targetY = 0) {
+    const y = Math.max(0, Number(targetY || 0));
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: y, behavior: 'auto' });
+      if (y > 0) {
+        setTimeout(() => {
+          if (Math.abs((window.scrollY || 0) - y) > 24) {
+            window.scrollTo({ top: y, behavior: 'auto' });
+          }
+        }, 80);
+      }
+    });
+  }
+
+  function closeAllSgOverlaysSilently() {
+    while (state.overlayStack.length > 0) {
+      const top = state.overlayStack.pop();
+      try { top.closeFn(true); } catch (_e) {}
+    }
+  }
+
+  function pushSgOverlay(overlayId, closeFn, { replaceSameType = false } = {}) {
+    if (!overlayId || typeof closeFn !== 'function') return;
+    const baseHash = buildSgHash(state.currentRoute);
+    const overlayHash = `${baseHash}__view=${encodeURIComponent(overlayId)}`;
+    const existingIdx = state.overlayStack.findIndex((o) => o.id === overlayId);
+    if (existingIdx !== -1) {
+      state.overlayStack[existingIdx].closeFn = closeFn;
+      if (replaceSameType) {
+        try {
+          history.replaceState({
+            sgNav: 1,
+            kind: 'overlay',
+            overlayId,
+            baseHash,
+            route: { ...state.currentRoute },
+            depth: state.navDepth,
+            scrollY: Math.max(0, Math.round(window.scrollY || 0))
+          }, '', overlayHash);
+          state.lastHandledHash = overlayHash;
+        } catch (_e) {}
+      }
+      return;
+    }
+
+    const replacingDrawer = Boolean(
+      history.state && history.state.sgNav && history.state.kind === 'overlay' && history.state.overlayId === 'drawer'
+    );
+    if (!replacingDrawer) saveCurrentSgScroll();
+
+    state.overlayStack.push({ id: overlayId, closeFn });
+    const nextDepth = replacingDrawer ? state.navDepth : (state.navDepth + 1);
+    state.navDepth = nextDepth;
+    const payload = {
+      sgNav: 1,
+      kind: 'overlay',
+      overlayId,
+      baseHash,
+      route: { ...state.currentRoute },
+      depth: nextDepth,
+      scrollY: Math.max(0, Math.round(window.scrollY || 0))
+    };
+    try {
+      if (replacingDrawer) history.replaceState(payload, '', overlayHash);
+      else history.pushState(payload, '', overlayHash);
+      state.lastHandledHash = overlayHash;
+    } catch (_e) {}
+  }
+
+  function popSgOverlay(overlayId, fromPopstate = false) {
+    const idx = state.overlayStack.findIndex((o) => o.id === overlayId);
+    if (idx !== -1) state.overlayStack.splice(idx, 1);
+    if (!fromPopstate && state.navDepth > 0) {
+      const cur = history.state;
+      if (cur && cur.sgNav && cur.kind === 'overlay' && cur.overlayId === overlayId) {
+        state.suppressNextPop = true;
+        try { history.back(); } catch (_e) { state.suppressNextPop = false; }
+      }
+    }
+  }
+
+  function commitSgRoute(nextRoute, { push = true, breadcrumbs = [] } = {}) {
+    const hash = buildSgHash(nextRoute);
+    const snapshot = { ...nextRoute };
+    if (push) {
+      const replacingOverlay = Boolean(history.state && history.state.sgNav && history.state.kind === 'overlay');
+      if (state.overlayStack.length > 0) closeAllSgOverlaysSilently();
+      if (!replacingOverlay) saveCurrentSgScroll();
+
+      if (window.location.hash !== hash || replacingOverlay) {
+        const nextDepth = replacingOverlay ? state.navDepth : (state.navDepth + 1);
+        state.navDepth = nextDepth;
+        const payload = {
+          sgNav: 1,
+          kind: 'route',
+          route: snapshot,
+          hash,
+          breadcrumbs: Array.isArray(breadcrumbs) ? breadcrumbs.slice() : [],
+          depth: nextDepth,
+          scrollY: 0
+        };
+        try {
+          if (replacingOverlay) history.replaceState(payload, '', hash);
+          else history.pushState(payload, '', hash);
+          state.lastHandledHash = hash;
+        } catch (_e) {}
+      }
+    } else {
+      const payload = {
+        sgNav: 1,
+        kind: 'route',
+        route: snapshot,
+        hash,
+        breadcrumbs: Array.isArray(breadcrumbs) ? breadcrumbs.slice() : [],
+        depth: state.navDepth,
+        scrollY: Math.max(0, Math.round(window.scrollY || 0))
+      };
+      try {
+        history.replaceState(payload, '', hash);
+        state.lastHandledHash = hash;
+      } catch (_e) {}
+    }
+    state.currentRoute = snapshot;
+  }
 
   function esc(val) {
     return String(val ?? '')
@@ -186,12 +404,39 @@
     });
   }
 
-  function showView(viewId) {
+  function showView(viewId, { restoreScrollY = null } = {}) {
     ['sgHomeView', 'sgBrowseView', 'sgSearchView'].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.classList.toggle('sg-hidden', id !== viewId);
     });
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (restoreScrollY !== null && restoreScrollY !== undefined) {
+      restoreSgScroll(restoreScrollY);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }
+
+  function goHomeView({ push = true, restoreScrollY = null } = {}) {
+    const homeRoute = { view: 'home', sectionId: null, itemId: null, filter: '', title: '', q: '' };
+    state.historyStack = [];
+    setActiveNav('home');
+    if (push) commitSgRoute(homeRoute, { push: true });
+    else state.currentRoute = homeRoute;
+    showView('sgHomeView', { restoreScrollY: restoreScrollY !== null ? restoreScrollY : 0 });
+  }
+
+  function openSearchView({ q = '', push = true, restoreScrollY = null, focusInput = false } = {}) {
+    const searchRoute = { view: 'search', sectionId: null, itemId: null, filter: '', title: 'البحث', q: String(q || '').trim() };
+    setActiveNav('search');
+    if (push) commitSgRoute(searchRoute, { push: true });
+    else state.currentRoute = searchRoute;
+    showView('sgSearchView', { restoreScrollY: restoreScrollY !== null ? restoreScrollY : 0 });
+    const inp = document.getElementById('sgSearchInput');
+    if (inp) {
+      if (q && inp.value !== q) inp.value = q;
+      if (focusInput) inp.focus();
+    }
+    if (q) runSearch(q);
   }
 
   function getRootSections(sections) {
@@ -232,7 +477,9 @@
     const itemsCount = Number(item.itemsCount ?? item.childCount ?? 0);
     const metaRight = isSection
       ? (itemsCount > 0 ? `${itemsCount} عنصر` : 'قسم')
-      : (item.releaseYear || item.year || (item.createdAt ? String(item.createdAt).slice(0, 4) : ''));
+      : (item.mostViewedEntity === 'series_folder' || kind === 'folder'
+        ? (item.badgeLabel || 'مسلسل')
+        : (item.releaseYear || item.year || item.badgeLabel || (item.createdAt ? String(item.createdAt).slice(0, 4) : '')));
     const viewsText = formatViews(item.totalViews ?? item.views ?? 0);
     return `
       <button type="button" class="sg-card" data-item-id="${esc(item.id || '')}" data-section-id="${esc(item.sectionId || (isSection ? item.id : ''))}" data-item-kind="${esc(kind)}" data-title="${esc(title)}">
@@ -568,10 +815,17 @@
     const wrap = document.getElementById('sgMostViewedWrap');
     const grid = document.getElementById('sgMostViewedGrid');
     if (!wrap || !grid) return;
-    // Strictly max 4 cards: sections or series folders only (zero individual movies/episodes)
+    // Series (series/season folders) or individual Movies only — never root/sub sections
     const filtered = (Array.isArray(rawList) ? rawList : [])
-      .filter((c) => c && (c.kind === 'section' || c.type === 'folder'))
-      .slice(0, 4);
+      .filter((c) => c && c.kind !== 'section' && (
+        c.mostViewedEntity === 'series_folder'
+        || c.mostViewedEntity === 'movie'
+        || c.type === 'movie'
+        || c.type === 'video'
+        || c.type === 'folder'
+      ))
+      .sort((a, b) => Number(b.totalViews ?? b.views ?? 0) - Number(a.totalViews ?? a.views ?? 0))
+      .slice(0, 16);
 
     if (!filtered.length) {
       wrap.classList.add('sg-hidden');
@@ -579,7 +833,7 @@
       return;
     }
     clearContainerMedia(grid);
-    grid.innerHTML = filtered.map((c) => renderPosterCard(c, c.kind === 'section' ? '📂' : '📺')).join('');
+    grid.innerHTML = filtered.map((c) => renderPosterCard(c, c.type === 'folder' ? '📺' : '🎬')).join('');
     bindFallbackImages(grid);
     wrap.classList.remove('sg-hidden');
   }
@@ -702,29 +956,61 @@
     nav.innerHTML = items.join('');
   }
 
-  function setDrawerOpen(open) {
+  function setDrawerOpen(open, fromPopstate = false) {
     const drawer = document.getElementById('sgDrawer');
     const backdrop = document.getElementById('sgDrawerBackdrop');
     if (!drawer || !backdrop) return;
+    const wasOpen = drawer.classList.contains('is-open');
     drawer.classList.toggle('is-open', open);
     drawer.setAttribute('aria-hidden', open ? 'false' : 'true');
     backdrop.classList.toggle('sg-hidden', !open);
+    if (open && !wasOpen) {
+      pushSgOverlay('drawer', () => setDrawerOpen(false, true));
+    } else if (!open && wasOpen) {
+      popSgOverlay('drawer', fromPopstate);
+    }
   }
 
-  async function openSectionOrFolder({ sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false }) {
+  function renderSgBreadcrumbs(crumbs) {
+    const nav = document.getElementById('sgBreadcrumbs');
+    if (!nav) return;
+    const list = Array.isArray(crumbs) ? crumbs : [];
+    if (list.length <= 1) {
+      nav.classList.add('sg-hidden');
+      nav.textContent = '';
+      return;
+    }
+    nav.innerHTML = list.map((c, idx) => {
+      const isLast = idx === list.length - 1;
+      const label = idx === 0 && c.kind === 'root' ? 'الرئيسية' : (c.title || 'القسم');
+      const sep = idx > 0 ? '<span class="sg-crumb-sep" aria-hidden="true">‹</span>' : '';
+      if (isLast) {
+        return `${sep}<span class="sg-crumb-current">${esc(label)}</span>`;
+      }
+      return `${sep}<button type="button" class="sg-crumb-btn" data-crumb-kind="${esc(c.kind || '')}" data-crumb-id="${esc(c.id || '')}" data-crumb-title="${esc(label)}">${esc(label)}</button>`;
+    }).join('');
+    nav.classList.remove('sg-hidden');
+  }
+
+  async function openSectionOrFolder({ sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false, push = true, restoreScrollY = null }) {
     if (state.browseAbort) {
       try { state.browseAbort.abort(); } catch (_e) {}
     }
     state.browseAbort = new AbortController();
     const grid = document.getElementById('sgBrowseGrid');
+    const routeObj = { view: 'browse', sectionId: sectionId || null, itemId: itemId || null, filter: filter || '', title: title || '', q: '' };
 
     if (!append) {
-      state.browseCtx = { sectionId, itemId, filter, title, page: 1, hasMore: false, items: [] };
+      if (push) commitSgRoute(routeObj, { push: true });
+      else state.currentRoute = routeObj;
+
+      state.browseCtx = { sectionId, itemId, filter, title, page: 1, hasMore: false, items: [], breadcrumbs: [], parentTarget: null };
       document.getElementById('sgBrowseTitle').textContent = title || 'تصفح القسم';
       document.getElementById('sgBrowseCount').textContent = '';
+      renderSgBreadcrumbs([]);
       clearContainerMedia(grid);
       grid.innerHTML = '<div class="sg-empty-state">جاري التحميل...</div>';
-      showView('sgBrowseView');
+      showView('sgBrowseView', { restoreScrollY: restoreScrollY !== null ? restoreScrollY : 0 });
       if (sectionId && !itemId && !filter) {
         apiMutate(`/api/library/section/${encodeURIComponent(sectionId)}/view`, 'POST', {}).catch(() => {});
       }
@@ -738,12 +1024,21 @@
 
       const res = await apiGet(`/api/library/browse?${qs}`, {
         signal: state.browseAbort.signal,
-        useCache: !filter && page === 1
+        useCache: page === 1
       });
       const list = Array.isArray(res.items) ? res.items : [];
       state.browseCtx.page = page;
       state.browseCtx.hasMore = Boolean(res.pagination && res.pagination.hasMore);
       state.browseCtx.items = append ? state.browseCtx.items.concat(list) : list;
+      state.browseCtx.parentTarget = res.parentTarget || null;
+      if (Array.isArray(res.breadcrumbs) && res.breadcrumbs.length) {
+        state.browseCtx.breadcrumbs = res.breadcrumbs;
+        const lastCrumb = res.breadcrumbs[res.breadcrumbs.length - 1];
+        if (!title && lastCrumb && lastCrumb.title) {
+          document.getElementById('sgBrowseTitle').textContent = lastCrumb.title;
+        }
+        renderSgBreadcrumbs(res.breadcrumbs);
+      }
 
       const total = Number(res.pagination?.total ?? state.browseCtx.items.length);
       document.getElementById('sgBrowseCount').textContent = `(${total})`;
@@ -756,6 +1051,9 @@
         bindFallbackImages(grid);
       }
       document.getElementById('sgBrowseMoreWrap').classList.toggle('sg-hidden', !state.browseCtx.hasMore);
+      if (!append && restoreScrollY !== null && restoreScrollY !== undefined) {
+        restoreSgScroll(restoreScrollY);
+      }
     } catch (err) {
       if (err && err.name === 'AbortError') return;
       clearContainerMedia(grid);
@@ -934,14 +1232,17 @@
         epList.innerHTML = '';
       }
 
-      document.getElementById('sgPlayerModal').classList.remove('sg-hidden');
+      const playerModal = document.getElementById('sgPlayerModal');
+      const alreadyOpen = !playerModal.classList.contains('sg-hidden');
+      playerModal.classList.remove('sg-hidden');
+      pushSgOverlay('player', () => closePlayerModal(true), { replaceSameType: alreadyOpen });
       apiMutate(`/api/library/item/${encodeURIComponent(item.id)}/view`, 'POST', {}).catch(() => {});
     } catch (_e) {
       showToast('تعذر فتح هذا العنصر حالياً.');
     }
   }
 
-  function closePlayerModal() {
+  function closePlayerModal(fromPopstate = false) {
     exitAllFullscreen();
     if (state.playerCleanup) {
       state.playerCleanup();
@@ -950,7 +1251,10 @@
     const stage = document.getElementById('sgPlayerStage');
     clearContainerMedia(stage);
     document.getElementById('sgEpisodeList').textContent = '';
-    document.getElementById('sgPlayerModal').classList.add('sg-hidden');
+    const modal = document.getElementById('sgPlayerModal');
+    const wasOpen = modal && !modal.classList.contains('sg-hidden');
+    if (modal) modal.classList.add('sg-hidden');
+    if (wasOpen) popSgOverlay('player', fromPopstate);
   }
 
   async function openLiveModal() {
@@ -963,7 +1267,9 @@
     fsBtn.classList.add('sg-hidden');
     clearContainerMedia(wrap);
     listEl.innerHTML = '<div class="sg-empty-state">جاري تحميل قنوات البث المباشر...</div>';
+    const wasHidden = modal.classList.contains('sg-hidden');
     modal.classList.remove('sg-hidden');
+    if (wasHidden) pushSgOverlay('live', () => closeLiveModal(true));
 
     try {
       const res = await apiGet('/api/live');
@@ -983,7 +1289,7 @@
     }
   }
 
-  function closeLiveModal() {
+  function closeLiveModal(fromPopstate = false) {
     exitAllFullscreen();
     const wrap = document.getElementById('sgLivePlayerWrap');
     const vid = wrap.querySelector('video');
@@ -993,7 +1299,10 @@
     clearContainerMedia(wrap);
     document.getElementById('sgLivePlayerShell').classList.add('sg-hidden');
     document.getElementById('sgLiveFsBtn').classList.add('sg-hidden');
-    document.getElementById('sgLiveModal').classList.add('sg-hidden');
+    const modal = document.getElementById('sgLiveModal');
+    const wasOpen = modal && !modal.classList.contains('sg-hidden');
+    if (modal) modal.classList.add('sg-hidden');
+    if (wasOpen) popSgOverlay('live', fromPopstate);
   }
 
   function updateNotifBadge(unreadCount) {
@@ -1029,7 +1338,17 @@
         </article>
       `).join('');
     }
-    document.getElementById('sgNotifModal').classList.remove('sg-hidden');
+    const modal = document.getElementById('sgNotifModal');
+    const wasHidden = modal.classList.contains('sg-hidden');
+    modal.classList.remove('sg-hidden');
+    if (wasHidden) pushSgOverlay('notif', () => closeNotifModal(true));
+  }
+
+  function closeNotifModal(fromPopstate = false) {
+    const modal = document.getElementById('sgNotifModal');
+    const wasOpen = modal && !modal.classList.contains('sg-hidden');
+    if (modal) modal.classList.add('sg-hidden');
+    if (wasOpen) popSgOverlay('notif', fromPopstate);
   }
 
   async function runSearch(query) {
@@ -1309,7 +1628,7 @@
       const lower = target.toLowerCase();
       if (lower.startsWith('#/most_viewed')) {
         state.historyStack = [];
-        openSectionOrFolder({ filter: 'most_viewed', title: 'الأكثر مشاهدة' });
+        openSectionOrFolder({ filter: 'most_viewed_titles', title: 'الأكثر مشاهدة' });
         return true;
       }
       if (lower.startsWith('#/favorites')) {
@@ -1332,8 +1651,7 @@
         return true;
       }
       if (lower.startsWith('#/search')) {
-        setActiveNav('search');
-        showView('sgSearchView');
+        openSearchView({ push: true });
         return true;
       }
       window.location.hash = target;
@@ -1355,7 +1673,118 @@
       state.deferredInstallPrompt = null;
       return;
     }
-    document.getElementById('sgAppModal').classList.remove('sg-hidden');
+    const modal = document.getElementById('sgAppModal');
+    const wasHidden = modal.classList.contains('sg-hidden');
+    modal.classList.remove('sg-hidden');
+    if (wasHidden) pushSgOverlay('app', () => closeAppModal(true));
+  }
+
+  function closeAppModal(fromPopstate = false) {
+    const modal = document.getElementById('sgAppModal');
+    const wasOpen = modal && !modal.classList.contains('sg-hidden');
+    if (modal) modal.classList.add('sg-hidden');
+    if (wasOpen) popSgOverlay('app', fromPopstate);
+  }
+
+  function handleSgBackStep() {
+    if (document.querySelector('.sg-player-shell.is-pseudo-fullscreen')) {
+      exitAllFullscreen();
+      return;
+    }
+    if (state.overlayStack.length > 0) {
+      if (state.navDepth > 0) {
+        history.back();
+        return;
+      }
+      const top = state.overlayStack.pop();
+      if (top) top.closeFn(true);
+      return;
+    }
+    if (state.navDepth > 0 && state.currentRoute.view !== 'home') {
+      history.back();
+      return;
+    }
+    const parent = state.browseCtx && state.browseCtx.parentTarget;
+    if (parent && parent.id) {
+      if (parent.kind === 'item') {
+        openSectionOrFolder({ itemId: parent.id, title: parent.title || 'المجلد', push: false });
+        return;
+      }
+      if (parent.kind === 'section') {
+        openSectionOrFolder({ sectionId: parent.id, title: parent.title || 'القسم', push: false });
+        return;
+      }
+    }
+    const prev = state.historyStack.pop();
+    if (prev && (prev.sectionId || prev.itemId || prev.filter)) {
+      openSectionOrFolder({ sectionId: prev.sectionId, itemId: prev.itemId, filter: prev.filter, title: prev.title, push: false });
+    } else {
+      goHomeView({ push: false });
+    }
+  }
+
+  function handleSgHistoryPop(ev) {
+    if (state.suppressNextPop) {
+      state.suppressNextPop = false;
+      state.navDepth = Math.max(0, state.navDepth - 1);
+      state.lastHandledHash = window.location.hash || '#/';
+      return;
+    }
+
+    const curHash = window.location.hash || '#/';
+    const st = (ev && ev.state && ev.state.sgNav) ? ev.state : (history.state && history.state.sgNav ? history.state : null);
+
+    // 1) Exit fullscreen first if active
+    if (document.querySelector('.sg-player-shell.is-pseudo-fullscreen')) {
+      exitAllFullscreen();
+    }
+
+    // 2) Close top open modal/player/drawer first without reloading underlying view
+    if (state.overlayStack.length > 0) {
+      const expectedOverlayId = st && st.kind === 'overlay' ? st.overlayId : null;
+      while (state.overlayStack.length > 0) {
+        const top = state.overlayStack[state.overlayStack.length - 1];
+        if (expectedOverlayId && top.id === expectedOverlayId) break;
+        state.overlayStack.pop();
+        try { top.closeFn(true); } catch (_e) {}
+      }
+      state.navDepth = st && typeof st.depth === 'number' ? Math.max(0, st.depth) : Math.max(0, state.navDepth - 1);
+      state.lastHandledHash = curHash;
+
+      const targetRoute = (st && st.route) ? st.route : parseSgHash(curHash);
+      if (buildSgHash(targetRoute) === buildSgHash(state.currentRoute)) {
+        const savedY = st && typeof st.scrollY === 'number' ? st.scrollY : state.scrollByHash.get(buildSgHash(targetRoute));
+        if (savedY !== undefined) restoreSgScroll(savedY);
+        return;
+      }
+    }
+
+    // 3) Step back to previous route level (Episode/Modal -> Season -> Series -> Section -> Home) and restore scroll position
+    const nextRoute = (st && st.route) ? st.route : parseSgHash(curHash);
+    const nextHash = buildSgHash(nextRoute);
+    const savedY = (st && typeof st.scrollY === 'number')
+      ? st.scrollY
+      : (state.scrollByHash.get(nextHash) || 0);
+
+    state.navDepth = st && typeof st.depth === 'number' ? Math.max(0, st.depth) : Math.max(0, state.navDepth - 1);
+    state.lastHandledHash = curHash;
+
+    if (nextRoute.view === 'home') {
+      goHomeView({ push: false, restoreScrollY: savedY });
+    } else if (nextRoute.view === 'search') {
+      openSearchView({ q: nextRoute.q || '', push: false, restoreScrollY: savedY });
+    } else if (nextRoute.view === 'browse') {
+      openSectionOrFolder({
+        sectionId: nextRoute.sectionId,
+        itemId: nextRoute.itemId,
+        filter: nextRoute.filter,
+        title: nextRoute.title,
+        push: false,
+        restoreScrollY: savedY
+      });
+    } else {
+      goHomeView({ push: false, restoreScrollY: savedY });
+    }
   }
 
   function bindEvents() {
@@ -1364,15 +1793,26 @@
       state.deferredInstallPrompt = e;
     });
 
+    window.addEventListener('popstate', handleSgHistoryPop);
+    window.addEventListener('hashchange', () => {
+      const curHash = window.location.hash || '#/';
+      if (curHash === state.lastHandledHash) return;
+      handleSgHistoryPop(null);
+    });
+
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') exitAllFullscreen();
+      if (e.key === 'Escape') {
+        if (document.querySelector('.sg-player-shell.is-pseudo-fullscreen')) {
+          exitAllFullscreen();
+        } else if (state.overlayStack.length > 0) {
+          handleSgBackStep();
+        }
+      }
     });
 
     document.getElementById('sgBrandLink').addEventListener('click', (e) => {
       e.preventDefault();
-      state.historyStack = [];
-      setActiveNav('home');
-      showView('sgHomeView');
+      goHomeView({ push: true });
     });
 
     document.getElementById('sgMenuBtn').addEventListener('click', () => setDrawerOpen(true));
@@ -1381,13 +1821,13 @@
 
     document.getElementById('sgTopLiveBtn').addEventListener('click', openLiveModal);
     document.getElementById('sgQuickLiveBtn').addEventListener('click', openLiveModal);
-    document.getElementById('sgLiveCloseBtn').addEventListener('click', closeLiveModal);
+    document.getElementById('sgLiveCloseBtn').addEventListener('click', () => closeLiveModal(false));
 
     document.getElementById('sgNotifBtn').addEventListener('click', async () => {
       await loadNotifications();
       openNotifModal();
     });
-    document.getElementById('sgNotifCloseBtn').addEventListener('click', () => document.getElementById('sgNotifModal').classList.add('sg-hidden'));
+    document.getElementById('sgNotifCloseBtn').addEventListener('click', () => closeNotifModal(false));
     document.getElementById('sgNotifReadAllBtn').addEventListener('click', async () => {
       await apiMutate('/api/notifications/read-all', 'POST', {}).catch(() => {});
       updateNotifBadge(0);
@@ -1396,7 +1836,7 @@
 
     document.getElementById('sgMostViewedAllBtn').addEventListener('click', () => {
       state.historyStack = [];
-      openSectionOrFolder({ filter: 'most_viewed', title: 'الأكثر مشاهدة' });
+      openSectionOrFolder({ filter: 'most_viewed_titles', title: 'الأكثر مشاهدة' });
     });
 
     ['sgQuickAppBtn', 'sgHeroAppBtn', 'sgWideAppBtn'].forEach((id) => {
@@ -1407,7 +1847,7 @@
     if (heroCard2Btn) {
       heroCard2Btn.addEventListener('click', () => {
         state.historyStack = [];
-        openSectionOrFolder({ filter: 'most_viewed', title: 'الأكثر مشاهدة' });
+        openSectionOrFolder({ filter: 'most_viewed_titles', title: 'الأكثر مشاهدة' });
       });
     }
     const bannerPrevBtn = document.getElementById('sgBannerPrevBtn');
@@ -1440,16 +1880,16 @@
         openAppModal();
       });
     }
-    document.getElementById('sgAppCloseBtn').addEventListener('click', () => document.getElementById('sgAppModal').classList.add('sg-hidden'));
-    document.getElementById('sgAppOkBtn').addEventListener('click', () => document.getElementById('sgAppModal').classList.add('sg-hidden'));
+    document.getElementById('sgAppCloseBtn').addEventListener('click', () => closeAppModal(false));
+    document.getElementById('sgAppOkBtn').addEventListener('click', () => closeAppModal(false));
 
     document.getElementById('sgDrawerNav').addEventListener('click', (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
-      setDrawerOpen(false);
+      // Close drawer silently so next route/overlay cleanly replaces the transient drawer state
+      setDrawerOpen(false, true);
       if (btn.dataset.drawerAction === 'home') {
-        setActiveNav('home');
-        showView('sgHomeView');
+        goHomeView({ push: true });
       } else if (btn.dataset.drawerAction === 'live') {
         openLiveModal();
       } else if (btn.dataset.drawerAction === 'favorites') {
@@ -1457,11 +1897,9 @@
         openSectionOrFolder({ filter: 'favorites', title: 'المفضلة' });
       } else if (btn.dataset.drawerAction === 'most_viewed') {
         state.historyStack = [];
-        openSectionOrFolder({ filter: 'most_viewed', title: 'الأكثر مشاهدة' });
+        openSectionOrFolder({ filter: 'most_viewed_titles', title: 'الأكثر مشاهدة' });
       } else if (btn.dataset.drawerAction === 'search') {
-        setActiveNav('search');
-        showView('sgSearchView');
-        document.getElementById('sgSearchInput').focus();
+        openSearchView({ push: true, focusInput: true });
       } else if (btn.dataset.drawerSection) {
         state.historyStack = [];
         openSectionOrFolder({ sectionId: btn.dataset.drawerSection, title: btn.dataset.drawerTitle || 'القسم' });
@@ -1474,11 +1912,9 @@
       const key = btn.dataset.nav;
       setActiveNav(key);
       if (key === 'home') {
-        state.historyStack = [];
-        showView('sgHomeView');
+        goHomeView({ push: true });
       } else if (key === 'search') {
-        showView('sgSearchView');
-        document.getElementById('sgSearchInput').focus();
+        openSearchView({ push: true, focusInput: true });
       } else if (key && key.startsWith('shortcut-')) {
         const idx = Number(key.split('-')[1]);
         const sec = state.shortcuts[idx];
@@ -1491,20 +1927,26 @@
       }
     });
 
-    document.getElementById('sgBackBtn').addEventListener('click', () => {
-      const prev = state.historyStack.pop();
-      if (prev && (prev.sectionId || prev.itemId || prev.filter)) {
-        openSectionOrFolder({ sectionId: prev.sectionId, itemId: prev.itemId, filter: prev.filter, title: prev.title });
-      } else {
-        setActiveNav('home');
-        showView('sgHomeView');
-      }
-    });
+    const breadcrumbsEl = document.getElementById('sgBreadcrumbs');
+    if (breadcrumbsEl) {
+      breadcrumbsEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('.sg-crumb-btn');
+        if (!btn) return;
+        const kind = btn.dataset.crumbKind;
+        const id = btn.dataset.crumbId;
+        const title = btn.dataset.crumbTitle || '';
+        if (kind === 'root') {
+          goHomeView({ push: true });
+        } else if (kind === 'section' && id) {
+          openSectionOrFolder({ sectionId: id, title });
+        } else if (kind === 'item' && id) {
+          openSectionOrFolder({ itemId: id, title });
+        }
+      });
+    }
 
-    document.getElementById('sgSearchBackBtn').addEventListener('click', () => {
-      setActiveNav('home');
-      showView('sgHomeView');
-    });
+    document.getElementById('sgBackBtn').addEventListener('click', handleSgBackStep);
+    document.getElementById('sgSearchBackBtn').addEventListener('click', handleSgBackStep);
 
     document.getElementById('sgBrowseMoreBtn').addEventListener('click', () => {
       if (!state.browseCtx.hasMore) return;
@@ -1514,13 +1956,16 @@
         filter: state.browseCtx.filter,
         title: state.browseCtx.title,
         page: state.browseCtx.page + 1,
-        append: true
+        append: true,
+        push: false
       });
     });
 
     document.getElementById('sgSearchForm').addEventListener('submit', (e) => {
       e.preventDefault();
-      runSearch(document.getElementById('sgSearchInput').value);
+      const q = (document.getElementById('sgSearchInput').value || '').trim();
+      commitSgRoute({ view: 'search', sectionId: null, itemId: null, filter: '', title: 'البحث', q }, { push: false });
+      runSearch(q);
     });
 
     document.getElementById('sgMain').addEventListener('click', (e) => {
@@ -1558,7 +2003,7 @@
       }
     });
 
-    document.getElementById('sgPlayerCloseBtn').addEventListener('click', closePlayerModal);
+    document.getElementById('sgPlayerCloseBtn').addEventListener('click', () => closePlayerModal(false));
     document.getElementById('sgFsBtn').addEventListener('click', () => {
       toggleShellFullscreen(
         document.getElementById('sgPlayerShell'),
@@ -1641,10 +2086,10 @@
   async function init() {
     bindEvents();
     try {
-      const [cfg, secRes, rootBrowse, favRes, progRes] = await Promise.all([
+      const [cfg, secRes, mvTitlesRes, favRes, progRes] = await Promise.all([
         apiGet('/api/public/config').catch(() => ({})),
         apiGet('/api/library/sections').catch(() => ({ sections: [] })),
-        apiGet('/api/library/browse?page=1&limit=12', { useCache: true }).catch(() => ({})),
+        apiGet('/api/library/browse?filter=most_viewed_titles&page=1&limit=16', { useCache: true }).catch(() => ({ items: [] })),
         apiGet('/api/favorites').catch(() => ({ items: [] })),
         apiGet('/api/playback/progress').catch(() => ({ items: [] }))
       ]);
@@ -1680,7 +2125,7 @@
       });
 
       renderMainSections();
-      renderMostViewed(rootBrowse.mostViewed);
+      renderMostViewed(mvTitlesRes.items);
     } catch (_e) {
       state.sections = [];
       renderMainSections();
@@ -1690,6 +2135,21 @@
     renderDrawerSections();
     await buildHomeShelves();
     loadNotifications();
+
+    // Hydrate initial History & Hash entry cleanly (supports deep links without losing root back behavior)
+    const initialRoute = parseSgHash(window.location.hash);
+    commitSgRoute(initialRoute, { push: false });
+    if (initialRoute.view === 'browse') {
+      openSectionOrFolder({
+        sectionId: initialRoute.sectionId,
+        itemId: initialRoute.itemId,
+        filter: initialRoute.filter,
+        title: initialRoute.title,
+        push: false
+      });
+    } else if (initialRoute.view === 'search') {
+      openSearchView({ q: initialRoute.q, push: false });
+    }
   }
 
   if (document.readyState === 'loading') {

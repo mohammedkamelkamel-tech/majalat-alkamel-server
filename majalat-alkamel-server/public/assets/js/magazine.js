@@ -553,12 +553,18 @@
   // ========================================================================
   // Drawer & Mobile Search Controls
   // ========================================================================
-  function setDrawerOpen(open) {
+  function setDrawerOpen(open, fromPopstate = false) {
+    const wasOpen = el.mobileDrawer.classList.contains('open');
     el.mobileDrawer.classList.toggle('open', open);
     el.drawerBackdrop.classList.toggle('open', open);
     el.mobileDrawer.setAttribute('aria-hidden', String(!open));
     el.mobileMenuBtn.setAttribute('aria-expanded', String(open));
     document.body.style.overflow = open ? 'hidden' : '';
+    if (open && !wasOpen) {
+      pushOverlayHistory('mobileDrawer', () => setDrawerOpen(false, true));
+    } else if (!open && wasOpen) {
+      popOverlayHistory('mobileDrawer', fromPopstate);
+    }
   }
 
   function setMobileSearchOpen(open) {
@@ -1727,11 +1733,22 @@
   }
 
   // ========================================================================
-  // Routing & Server Data Fetching (Global, Scoped, Filtered Search & Discovery)
+  // Routing, Real History & Hash Stack, Overlay Back Stack & Scroll Restoration
   // ========================================================================
-  function updateUrlHash(push = true) {
-    const r = state.route;
-    let hash = '#/';
+  if ('scrollRestoration' in history) {
+    try { history.scrollRestoration = 'manual'; } catch (_e) {}
+  }
+
+  const navHistory = {
+    depth: 0,
+    overlayStack: [],
+    scrollByHash: new Map(),
+    suppressNextPop: false,
+    lastHandledHash: ''
+  };
+
+  function buildHashFromRoute(r) {
+    if (!r) return '#/';
     const p = new URLSearchParams();
     if (r.mode === 'section' && r.sectionId) {
       p.set('section', String(r.sectionId));
@@ -1739,31 +1756,179 @@
       if (r.category) p.set('category', r.category);
       if (r.year) p.set('year', String(r.year));
       if (r.type) p.set('type', r.type);
-      hash = `#${p.toString()}`;
-    } else if (r.mode === 'item' && r.itemId) {
-      hash = `#item=${r.itemId}`;
-    } else if (['exclusive', 'featured', 'favorites', 'recent', 'most_viewed'].includes(r.mode)) {
-      hash = `#filter=${r.mode}`;
-    } else if (r.mode === 'search') {
+      return `#${p.toString()}`;
+    }
+    if (r.mode === 'item' && r.itemId) {
+      return `#item=${r.itemId}`;
+    }
+    if (['exclusive', 'featured', 'favorites', 'recent', 'most_viewed'].includes(r.mode)) {
+      return `#filter=${r.mode}`;
+    }
+    if (r.mode === 'search') {
       if (r.q) p.set('q', r.q);
       if (r.sectionId) p.set('section', String(r.sectionId));
       if (r.category) p.set('category', r.category);
       if (r.year) p.set('year', String(r.year));
       if (r.type) p.set('type', r.type);
-      hash = p.toString() ? `#${p.toString()}` : '#/';
+      return p.toString() ? `#${p.toString()}` : '#/';
     }
+    return '#/';
+  }
 
-    if (window.location.hash !== hash) {
-      if (push) history.pushState(null, '', hash);
-      else history.replaceState(null, '', hash);
+  function saveCurrentRouteScroll() {
+    const curHash = buildHashFromRoute(state.route);
+    const y = Math.max(0, Math.round(window.scrollY || window.pageYOffset || 0));
+    navHistory.scrollByHash.set(curHash, y);
+    try {
+      const curState = history.state && history.state.alkamel ? history.state : null;
+      if (curState && curState.kind === 'route') {
+        history.replaceState({ ...curState, scrollY: y }, '', window.location.hash || curHash);
+      }
+    } catch (_e) {}
+  }
+
+  function restoreScrollPosition(targetY = 0) {
+    const y = Math.max(0, Number(targetY || 0));
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: y, behavior: 'auto' });
+      if (y > 0) {
+        setTimeout(() => {
+          if (Math.abs((window.scrollY || 0) - y) > 24) {
+            window.scrollTo({ top: y, behavior: 'auto' });
+          }
+        }, 80);
+      }
+    });
+  }
+
+  function pushOverlayHistory(overlayId, closeFn) {
+    if (!overlayId || typeof closeFn !== 'function') return;
+    const existingIdx = navHistory.overlayStack.findIndex((o) => o.id === overlayId);
+    if (existingIdx !== -1) {
+      navHistory.overlayStack[existingIdx].closeFn = closeFn;
+      return;
+    }
+    saveCurrentRouteScroll();
+    const baseHash = buildHashFromRoute(state.route);
+    const overlayHash = `${baseHash}__view=${encodeURIComponent(overlayId)}`;
+    navHistory.depth += 1;
+    navHistory.overlayStack.push({ id: overlayId, closeFn });
+    try {
+      history.pushState({
+        alkamel: 1,
+        kind: 'overlay',
+        overlayId,
+        baseHash,
+        route: { ...state.route },
+        breadcrumbs: Array.isArray(state.breadcrumbs) ? state.breadcrumbs.slice() : [],
+        depth: navHistory.depth,
+        scrollY: Math.max(0, Math.round(window.scrollY || 0))
+      }, '', overlayHash);
+      navHistory.lastHandledHash = overlayHash;
+    } catch (_e) {}
+  }
+
+  function popOverlayHistory(overlayId, fromPopstate = false) {
+    const idx = navHistory.overlayStack.findIndex((o) => o.id === overlayId);
+    if (idx !== -1) navHistory.overlayStack.splice(idx, 1);
+    if (!fromPopstate && navHistory.depth > 0) {
+      const cur = history.state;
+      if (cur && cur.alkamel && cur.kind === 'overlay' && cur.overlayId === overlayId) {
+        navHistory.suppressNextPop = true;
+        try { history.back(); } catch (_e) { navHistory.suppressNextPop = false; }
+      }
     }
   }
 
-  function parseRouteFromHash() {
-    const raw = String(window.location.hash || '').replace(/^#\/?/, '');
+  function closeAllOverlaysSilently() {
+    while (navHistory.overlayStack.length > 0) {
+      const top = navHistory.overlayStack.pop();
+      try { top.closeFn(true); } catch (_e) {}
+    }
+  }
+
+  window.AlkamelNav = {
+    pushOverlay: pushOverlayHistory,
+    popOverlay: popOverlayHistory
+  };
+
+  function updateUrlHash(push = true) {
+    const hash = buildHashFromRoute(state.route);
+    const routeSnapshot = { ...state.route };
+    const crumbsSnapshot = Array.isArray(state.breadcrumbs) ? state.breadcrumbs.slice() : [];
+
+    if (push) {
+      const replacingOverlay = Boolean(history.state && history.state.alkamel && history.state.kind === 'overlay');
+      if (navHistory.overlayStack.length > 0) {
+        closeAllOverlaysSilently();
+      }
+      if (!replacingOverlay) {
+        saveCurrentRouteScroll();
+      }
+      if (window.location.hash !== hash || replacingOverlay) {
+        if (replacingOverlay) {
+          const nextState = {
+            alkamel: 1,
+            kind: 'route',
+            route: routeSnapshot,
+            hash,
+            breadcrumbs: crumbsSnapshot,
+            depth: navHistory.depth,
+            scrollY: 0
+          };
+          history.replaceState(nextState, '', hash);
+        } else {
+          navHistory.depth += 1;
+          const nextState = {
+            alkamel: 1,
+            kind: 'route',
+            route: routeSnapshot,
+            hash,
+            breadcrumbs: crumbsSnapshot,
+            depth: navHistory.depth,
+            scrollY: 0
+          };
+          history.pushState(nextState, '', hash);
+        }
+        navHistory.lastHandledHash = hash;
+      }
+    } else {
+      const nextState = {
+        alkamel: 1,
+        kind: 'route',
+        route: routeSnapshot,
+        hash,
+        breadcrumbs: crumbsSnapshot,
+        depth: navHistory.depth,
+        scrollY: Math.max(0, Math.round(window.scrollY || 0))
+      };
+      history.replaceState(nextState, '', hash);
+      navHistory.lastHandledHash = hash;
+    }
+  }
+
+  function parseRouteFromHash(rawInput) {
+    const full = String(rawInput !== undefined ? rawInput : (window.location.hash || ''));
+    const withoutOverlay = full.split('__view=')[0];
+    const raw = withoutOverlay.replace(/^#\/?/, '');
     if (!raw) {
       return { mode: 'root', sectionId: null, itemId: null, filter: 'all', q: '', category: '', year: '', type: '' };
     }
+
+    // Support slash-style internal hashes too (#/section/1, #/item/5, #/featured, #/exclusive, #/most_viewed, #/favorites)
+    const slashSec = raw.match(/^section\/(\d+)/i);
+    if (slashSec) {
+      return { mode: 'section', sectionId: Number(slashSec[1]), itemId: null, filter: 'all', q: '', category: '', year: '', type: '' };
+    }
+    const slashItem = raw.match(/^item\/(\d+)/i);
+    if (slashItem) {
+      return { mode: 'item', sectionId: null, itemId: Number(slashItem[1]), filter: 'all', q: '', category: '', year: '', type: '' };
+    }
+    const lowerRaw = raw.toLowerCase();
+    if (['exclusive', 'featured', 'favorites', 'recent', 'most_viewed'].includes(lowerRaw)) {
+      return { mode: lowerRaw, sectionId: null, itemId: null, filter: lowerRaw, q: '', category: '', year: '', type: '' };
+    }
+
     const params = new URLSearchParams(raw);
     const q = (params.get('q') || '').trim();
     const category = (params.get('category') || '').trim();
@@ -1946,13 +2111,17 @@
 
     if (cached) {
       applyBrowseData(cached.data);
+      if (opts.restoreScrollY !== undefined) restoreScrollPosition(opts.restoreScrollY);
+      else if (pushHash) restoreScrollPosition(0);
       if (!cached.isStale) return;
       // Background stale-while-revalidate refresh without flashing skeletons
       apiFetch(`/api/library/browse?${params.toString()}`)
         .then((fresh) => {
           writeRouteCache(cacheKey, fresh);
           if (token === state.activeRequestToken) {
+            const keepY = window.scrollY;
             applyBrowseData(fresh);
+            if (keepY > 0) restoreScrollPosition(keepY);
           }
         })
         .catch(() => {});
@@ -1966,6 +2135,8 @@
       if (token !== state.activeRequestToken) return;
       writeRouteCache(cacheKey, data);
       applyBrowseData(data);
+      if (opts.restoreScrollY !== undefined) restoreScrollPosition(opts.restoreScrollY);
+      else if (pushHash) restoreScrollPosition(0);
     } catch (err) {
       if (token !== state.activeRequestToken) return;
       if (el.loadMoreWrap) el.loadMoreWrap.classList.add('hidden');
@@ -2141,6 +2312,19 @@
   }
 
   function navigateBack() {
+    if (navHistory.overlayStack.length > 0) {
+      if (navHistory.depth > 0) {
+        history.back();
+        return;
+      }
+      const top = navHistory.overlayStack.pop();
+      if (top) top.closeFn(true);
+      return;
+    }
+    if (navHistory.depth > 0 && state.route.mode !== 'root') {
+      history.back();
+      return;
+    }
     if (state.route.mode === 'section' && state.route.q) {
       return navigateToSection(state.route.sectionId);
     }
@@ -2184,18 +2368,23 @@
   }
 
   // ========================================================================
-  // Modal Management
+  // Modal Management (Synced with Browser/WebView Back Stack)
   // ========================================================================
   function openModal(modalId) {
     const modal = document.getElementById(modalId);
     if (!modal) return;
+    const wasHidden = modal.classList.contains('hidden');
     modal.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
+    if (wasHidden) {
+      pushOverlayHistory(modalId, () => closeModal(modalId, true));
+    }
   }
 
-  function closeModal(modalId) {
+  function closeModal(modalId, fromPopstate = false) {
     const modal = document.getElementById(modalId);
     if (!modal) return;
+    const wasOpen = !modal.classList.contains('hidden');
     if (modalId === 'playerModal') {
       if (typeof state.activePlayerCleanup === 'function') {
         const fn = state.activePlayerCleanup;
@@ -2262,10 +2451,13 @@
     if (!anyOpen && !el.mobileDrawer.classList.contains('open')) {
       document.body.style.overflow = '';
     }
+    if (wasOpen) {
+      popOverlayHistory(modalId, fromPopstate);
+    }
   }
 
-  function closeAllModals() {
-    ['playerModal', 'liveModal', 'articleModal', 'imageModal', 'utilityModal'].forEach(closeModal);
+  function closeAllModals(fromPopstate = false) {
+    ['playerModal', 'liveModal', 'articleModal', 'imageModal', 'utilityModal'].forEach((id) => closeModal(id, fromPopstate));
   }
 
   // ========================================================================
@@ -6113,10 +6305,65 @@
       }
     });
 
-    window.addEventListener('popstate', () => {
-      state.route = parseRouteFromHash();
+    function handleHistoryNavigation(ev) {
+      if (navHistory.suppressNextPop) {
+        navHistory.suppressNextPop = false;
+        navHistory.depth = Math.max(0, navHistory.depth - 1);
+        navHistory.lastHandledHash = window.location.hash || '#/';
+        return;
+      }
+
+      const curHash = window.location.hash || '#/';
+      const st = (ev && ev.state && ev.state.alkamel) ? ev.state : (history.state && history.state.alkamel ? history.state : null);
+
+      // 1) Exit pseudo-fullscreen first if active
+      const pseudoFs = document.querySelector('.alkamel-player.is-pseudo-fullscreen');
+      if (pseudoFs) {
+        pseudoFs.classList.remove('is-pseudo-fullscreen');
+        document.documentElement.classList.remove('has-pseudo-fullscreen');
+      }
+
+      // 2) Close open overlay/modal/player/drawer first without reloading underlying content
+      if (navHistory.overlayStack.length > 0) {
+        const expectedOverlayId = st && st.kind === 'overlay' ? st.overlayId : null;
+        while (navHistory.overlayStack.length > 0) {
+          const top = navHistory.overlayStack[navHistory.overlayStack.length - 1];
+          if (expectedOverlayId && top.id === expectedOverlayId) break;
+          navHistory.overlayStack.pop();
+          try { top.closeFn(true); } catch (_e) {}
+        }
+        navHistory.depth = st && typeof st.depth === 'number' ? Math.max(0, st.depth) : Math.max(0, navHistory.depth - 1);
+        navHistory.lastHandledHash = curHash;
+
+        const targetRouteAfterOverlay = (st && st.route) ? st.route : parseRouteFromHash(curHash);
+        const curRouteHash = buildHashFromRoute(state.route);
+        const nextRouteHash = buildHashFromRoute(targetRouteAfterOverlay);
+        if (curRouteHash === nextRouteHash) {
+          const savedY = st && typeof st.scrollY === 'number' ? st.scrollY : navHistory.scrollByHash.get(nextRouteHash);
+          if (savedY !== undefined) restoreScrollPosition(savedY);
+          return;
+        }
+      }
+
+      // 3) Step back to previous route (Season -> Series -> Section -> Home) & restore scroll position
+      const nextRoute = (st && st.route) ? st.route : parseRouteFromHash(curHash);
+      const nextHash = buildHashFromRoute(nextRoute);
+      const savedScrollY = (st && typeof st.scrollY === 'number')
+        ? st.scrollY
+        : (navHistory.scrollByHash.get(nextHash) || 0);
+
+      navHistory.depth = st && typeof st.depth === 'number' ? Math.max(0, st.depth) : Math.max(0, navHistory.depth - 1);
+      navHistory.lastHandledHash = curHash;
+      state.route = nextRoute;
       syncSearchInputs(state.route.q || '');
-      loadCurrentRoute(false);
+      loadCurrentRoute(false, { restoreScrollY: savedScrollY });
+    }
+
+    window.addEventListener('popstate', handleHistoryNavigation);
+    window.addEventListener('hashchange', () => {
+      const curHash = window.location.hash || '#/';
+      if (curHash === navHistory.lastHandledHash) return;
+      handleHistoryNavigation(null);
     });
   }
 
@@ -6268,6 +6515,7 @@
     state.route = parseRouteFromHash();
     syncSearchInputs(state.route.q || '');
     renderSearchFilterOptions();
+    updateUrlHash(false);
     await loadCurrentRoute(false);
   }
 

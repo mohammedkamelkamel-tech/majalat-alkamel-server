@@ -962,18 +962,30 @@ body.sg-body {
   flex-shrink: 0;
 }
 
-/* Most Viewed (4 cards max: 2x2 on mobile, 4x1 on desktop) */
+/* Most Viewed (Series & Movies — Horizontal Scroll Row on Mobile & Desktop) */
 .sg-most-viewed-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
   gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+  padding: 2px 0 6px;
   margin-bottom: 16px;
+  scrollbar-width: none;
+}
+
+.sg-most-viewed-grid::-webkit-scrollbar {
+  display: none;
 }
 
 .sg-most-viewed-grid .sg-card {
-  width: 100%;
-  flex: none;
-  height: 164px;
+  flex: 0 0 132px;
+  width: 132px;
+  height: 176px;
+  scroll-snap-align: start;
 }
 
 .sg-shelf-more-text {
@@ -1160,6 +1172,47 @@ body.sg-body {
 .sg-sub-count {
   font-size: 12px;
   color: var(--sg-muted);
+}
+
+.sg-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: -4px 0 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(15, 29, 24, 0.92);
+  border: 1px solid rgba(34, 197, 94, 0.22);
+  direction: rtl;
+}
+
+.sg-crumb-btn {
+  border: none;
+  background: transparent;
+  color: var(--sg-muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sg-crumb-btn:hover {
+  color: var(--sg-green-bright);
+}
+
+.sg-crumb-current {
+  color: var(--sg-green-bright);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 2px 4px;
+}
+
+.sg-crumb-sep {
+  color: rgba(158, 179, 170, 0.55);
+  font-size: 11px;
+  user-select: none;
 }
 
 .sg-grid {
@@ -1658,7 +1711,12 @@ html.sg-has-pseudo-fs .sg-modal-card {
     font-size: 21px;
   }
   .sg-most-viewed-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .sg-most-viewed-grid .sg-card {
+    flex: 0 0 160px;
+    width: 160px;
+    height: 210px;
   }
   .sg-card {
     flex: 0 0 160px;

@@ -2473,6 +2473,179 @@ function getHomeMostViewedShowcase(authUser, ownerKey = '', { limit = 4 } = {}) 
   return { items };
 }
 
+/**
+ * Most Viewed Titles (Series/Season Folders + Individual Movies ONLY):
+ * Strictly excludes root/sub sections and generic non-series category folders.
+ * Ranks descending by aggregated views (for series folders) or item views (for movies).
+ */
+function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, category = '', year = null, limit = 30 } = {}) {
+  const safeLimit = Math.max(1, Math.min(120, Number.parseInt(limit, 10) || 30));
+  const scope = getAllowedSectionScope(authUser, sectionId);
+  if (scope.errorStatus) return scope;
+  const { allowedIds, sectionMap } = scope;
+  if (allowedIds.length === 0) return { items: [] };
+
+  const agg = getAggregatedViewsCache();
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const ph = allowedIds.map(() => '?').join(', ');
+
+  const rows = db.prepare(`
+    SELECT i.* FROM library_items i
+    WHERE i.is_hidden = 0
+      AND i.item_type IN ('folder', 'movie', 'video')
+      AND i.section_id IN (${ph})
+  `).all(...allowedIds);
+
+  const byId = new Map();
+  const childVideoCountByFolder = new Map();
+  const childFoldersByParent = new Map();
+  for (const r of rows) {
+    const rid = Number(r.id);
+    byId.set(rid, r);
+    if (r.parent_item_id) {
+      const pid = Number(r.parent_item_id);
+      if (r.item_type === 'folder') {
+        if (!childFoldersByParent.has(pid)) childFoldersByParent.set(pid, []);
+        childFoldersByParent.get(pid).push(rid);
+      } else {
+        childVideoCountByFolder.set(pid, (childVideoCountByFolder.get(pid) || 0) + 1);
+      }
+    }
+  }
+
+  const seriesKeywordRe = /مسلسل|موسم|رمضان|انمي|أنمي|كرتون|حلق|series|season|anime/i;
+  const nonMediaSectionTypes = new Set(['apps', 'articles', 'gallery', 'audio', 'downloads']);
+
+  const isSeriesFolderRow = (folderRow, secRow) => {
+    const secType = String((secRow && secRow.section_type) || '').toLowerCase();
+    const secName = String((secRow && secRow.name) || '');
+    const title = String(folderRow.custom_title || folderRow.title || '');
+    if (secType === 'series') return true;
+    if (nonMediaSectionTypes.has(secType)) return false;
+    if (secType === 'movies') {
+      // Inside a Movies section, generic year/category folders (e.g. "2025 عربي") are NOT series;
+      // only include folders explicitly named as a series/season.
+      return seriesKeywordRe.test(title);
+    }
+    return seriesKeywordRe.test(title) || seriesKeywordRe.test(secName);
+  };
+
+  // Mark eligible series/season folders; avoid double-listing season sub-folders when parent series folder is already included
+  const rawSeriesFolderIds = new Set();
+  for (const r of rows) {
+    if (r.item_type !== 'folder') continue;
+    const secRow = sectionMap.get(Number(r.section_id));
+    if (!secRow) continue;
+    if (isSeriesFolderRow(r, secRow)) {
+      rawSeriesFolderIds.add(Number(r.id));
+    }
+  }
+
+  const includedSeriesFolderIds = new Set();
+  for (const fid of rawSeriesFolderIds) {
+    const fRow = byId.get(fid);
+    if (!fRow) continue;
+    // Skip nested season folder if an ancestor folder is already an eligible series folder
+    let ancestorIsSeries = false;
+    let cursor = fRow.parent_item_id ? Number(fRow.parent_item_id) : null;
+    const seen = new Set([fid]);
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      if (rawSeriesFolderIds.has(cursor)) {
+        ancestorIsSeries = true;
+        break;
+      }
+      const pRow = byId.get(cursor);
+      cursor = pRow && pRow.parent_item_id ? Number(pRow.parent_item_id) : null;
+    }
+    if (!ancestorIsSeries) {
+      includedSeriesFolderIds.add(fid);
+    }
+  }
+
+  // Collect all folder IDs covered by included series folders (including nested seasons) so their child episodes are excluded
+  const coveredSeriesFolderIds = new Set();
+  const markCovered = (fid) => {
+    if (coveredSeriesFolderIds.has(fid)) return;
+    coveredSeriesFolderIds.add(fid);
+    const kids = childFoldersByParent.get(fid) || [];
+    for (const kid of kids) markCovered(kid);
+  };
+  for (const fid of includedSeriesFolderIds) markCovered(fid);
+
+  const parsedYear = year !== null && year !== undefined && String(year).trim() !== ''
+    ? Number.parseInt(year, 10)
+    : null;
+  const normCat = normalizeArabicSearchText(category || '');
+  const candidates = [];
+
+  for (const r of rows) {
+    const rid = Number(r.id);
+    const secRow = sectionMap.get(Number(r.section_id));
+    if (!secRow) continue;
+
+    if (normCat) {
+      const cNorm = normalizeArabicSearchText(r.category || secRow.name || '');
+      if (cNorm !== normCat && !cNorm.includes(normCat)) continue;
+    }
+    if (Number.isInteger(parsedYear) && parsedYear >= 1920 && parsedYear <= 2040) {
+      if (Number(r.release_year || 0) !== parsedYear) continue;
+    }
+
+    if (r.item_type === 'folder') {
+      if (!includedSeriesFolderIds.has(rid)) continue;
+      const totalViews = Number(agg.folderTotalViews.get(rid) || r.views || 0);
+      const latestMs = Math.max(
+        Number(agg.folderLatestMs.get(rid) || 0),
+        Number(r.latest_activity_ms || 0)
+      );
+      candidates.push({
+        entity: 'series_folder',
+        id: rid,
+        totalViews,
+        latestMs,
+        row: r,
+        sectionRow: secRow
+      });
+    } else {
+      // Movie / Video item: exclude episodes living inside an included series folder
+      if (r.parent_item_id && coveredSeriesFolderIds.has(Number(r.parent_item_id))) continue;
+      const secType = String(secRow.section_type || '').toLowerCase();
+      if (nonMediaSectionTypes.has(secType)) continue;
+      const totalViews = Number(r.views || 0);
+      const latestMs = Number(r.latest_activity_ms || 0);
+      candidates.push({
+        entity: 'movie',
+        id: rid,
+        totalViews,
+        latestMs,
+        row: r,
+        sectionRow: secRow
+      });
+    }
+  }
+
+  candidates.sort((a, b) => (
+    (b.totalViews - a.totalViews)
+    || (b.latestMs - a.latestMs)
+    || (b.id - a.id)
+  ));
+
+  const items = candidates.slice(0, safeLimit).map((entry) => {
+    const card = serializeItemCard(entry.row, entry.sectionRow, null, { favoriteIds: favSet });
+    return {
+      ...card,
+      badgeLabel: entry.entity === 'series_folder' ? 'مسلسل' : 'فيلم',
+      views: entry.totalViews,
+      totalViews: entry.totalViews,
+      ownViews: Number(entry.row.views || 0),
+      mostViewedEntity: entry.entity
+    };
+  });
+
+  return { items };
+}
+
 // ============================================================================
 // 6. Auth, Session Cookie, Login Rate Limiting & RBAC Permissions Middleware
 // ============================================================================
@@ -2867,7 +3040,7 @@ const serveActivePortalRoot = (req, res) => {
 app.get('/', serveActivePortalRoot);
 app.get('/index.html', serveActivePortalRoot);
 
-const ADMIN_UI_REV = '20261223-4';
+const ADMIN_UI_REV = '20261223-6';
 function serveAdminSpaPage(_req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
@@ -3584,6 +3757,30 @@ app.get('/api/library/browse', (req, res) => {
       breadcrumbs: [
         { kind: 'root', id: null, title: 'المكتبة' },
         { kind: 'virtual', id: null, title: 'آخر المشاهدات' }
+      ],
+      counts: { total: sorted.length, folders: 0 },
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
+    });
+  }
+
+  if (filter === 'most_viewed_titles') {
+    const mv = getMostViewedTitlesList(authUser, ownerKey, {
+      sectionId: sectionIdRaw || null,
+      category,
+      year: yearRaw || null,
+      limit: 120
+    });
+    if (mv.errorStatus) {
+      return res.status(mv.errorStatus).json({ error: mv.errorCode, message: mv.errorMessage });
+    }
+    const sorted = sortMode === 'default' || sortMode === 'views' ? mv.items : sortCards(mv.items, sortMode);
+    const paged = applyListPagination(sorted, req.query);
+    return res.json({
+      mode: 'most_viewed_titles',
+      breadcrumbs: [
+        { kind: 'root', id: null, title: 'المكتبة' },
+        { kind: 'virtual', id: null, title: 'الأكثر مشاهدة' }
       ],
       counts: { total: sorted.length, folders: 0 },
       pagination: paged.pagination,
