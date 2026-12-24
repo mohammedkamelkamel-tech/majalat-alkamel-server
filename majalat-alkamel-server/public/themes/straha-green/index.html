@@ -6,15 +6,15 @@
   <meta name="theme-color" content="#081210" />
   <title>استراحة الكامل</title>
   <link rel="icon" type="image/png" href="/assets/straha-logo.png" />
-  <link rel="stylesheet" href="style.css?v=20261223-1" />
+  <link rel="stylesheet" href="style.css?v=20261223-3" />
 </head>
 <body class="sg-body">
   <!-- Top Sticky Header: Menu | Centered Brand | Notifications + LIVE -->
-  <header class="sg-header" id="sgHeader">
+  <header class="sg-header" id="sgHeader" dir="rtl">
     <div class="sg-header-inner">
       <div class="sg-header-start">
         <button type="button" class="sg-icon-btn" id="sgMenuBtn" aria-label="فتح القائمة الجانبية">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
             <line x1="4" y1="7" x2="20" y2="7"></line>
             <line x1="4" y1="12" x2="20" y2="12"></line>
             <line x1="4" y1="17" x2="20" y2="17"></line>
@@ -49,11 +49,11 @@
   </header>
 
   <!-- Main Content -->
-  <main class="sg-main" id="sgMain">
+  <main class="sg-main" id="sgMain" dir="rtl">
     <!-- Home View -->
     <section id="sgHomeView" class="sg-view">
       <!-- Notice Bar (static lightweight on mobile, gentle marquee on desktop only) -->
-      <div class="sg-ticker" role="status" aria-live="polite">
+      <div class="sg-ticker" role="status" aria-live="polite" dir="rtl">
         <div class="sg-ticker-track" id="sgTickerTrack">
           <span class="sg-ticker-text" id="sgTickerText">لا تقلق فتجديد المسلسلات مستمر بشكل يومي — تمتعوا بمشاهدة أحدث المحتويات على استراحة الكامل</span>
           <span class="sg-ticker-dup sg-ticker-sep" aria-hidden="true">•</span>
@@ -62,7 +62,7 @@
       </div>
 
       <!-- Dual Action Buttons -->
-      <div class="sg-quick-actions">
+      <div class="sg-quick-actions" id="sgQuickActions" dir="rtl">
         <button type="button" class="sg-action-pill" id="sgQuickLiveBtn">
           <span class="sg-pill-icon" aria-hidden="true">⚽</span>
           <span>البث المباشر TV</span>
@@ -73,55 +73,77 @@
         </button>
       </div>
 
-      <!-- Hero Promo Card -->
-      <section class="sg-hero-card" aria-label="تطبيق استراحة الكامل الرسمي">
-        <div class="sg-hero-content">
-          <h1 class="sg-hero-title">تطبيق استراحة الكامل الرسمي</h1>
-          <p class="sg-hero-sub">أفلام • مسلسلات • بث مباشر • بودكاست</p>
-          <ul class="sg-hero-features">
-            <li><span class="sg-feat-ic" aria-hidden="true">⚡</span> مجاني 100% بدون استهلاك الإنترنت</li>
-            <li><span class="sg-feat-ic" aria-hidden="true">🔄</span> تحديث يومي تلقائي للأقسام</li>
-            <li><span class="sg-feat-ic" aria-hidden="true">📱</span> تجربة أسرع وأسهل على جوالك</li>
-          </ul>
-          <button type="button" class="sg-hero-cta" id="sgHeroAppBtn">حمله الآن من Google Play</button>
-        </div>
+      <!-- Top Rotating Promo Banner Slider (Admin Uploaded Images + Official Alkamel Card) -->
+      <section class="sg-promo-slider-section" id="sgPromoSliderSection" aria-label="البنر الإعلاني المتحرك" dir="rtl">
+        <div class="sg-promo-stage" id="sgPromoStage">
+          <!-- Custom Uploaded Banner Slides Container -->
+          <div class="sg-promo-slides-layer" id="sgPromoSlidesLayer"></div>
 
-        <div class="sg-hero-phone" aria-hidden="true">
-          <div class="sg-phone-frame">
-            <div class="sg-phone-top">
-              <span class="sg-phone-dot"></span>
-              <span class="sg-phone-brand">استراحة الكامل</span>
+          <!-- Official Built-in Hero Promo Card Slide -->
+          <section class="sg-hero-card sg-promo-slide-card is-active" id="sgHeroCard" aria-label="تطبيق استراحة الكامل الرسمي" dir="rtl">
+            <div class="sg-hero-content">
+              <h1 class="sg-hero-title">تطبيق استراحة الكامل الرسمي</h1>
+              <p class="sg-hero-sub">أفلام • مسلسلات • بث مباشر • بودكاست</p>
+              <ul class="sg-hero-features">
+                <li><span class="sg-feat-ic" aria-hidden="true">⚡</span><span>مجاني 100% بدون استهلاك الإنترنت</span></li>
+                <li><span class="sg-feat-ic" aria-hidden="true">🔄</span><span>تحديث يومي تلقائي للأقسام</span></li>
+                <li><span class="sg-feat-ic" aria-hidden="true">📱</span><span>تجربة أسرع وأسهل على جوالك</span></li>
+              </ul>
+              <button type="button" class="sg-hero-cta" id="sgHeroAppBtn">حمّله الآن من Google Play</button>
             </div>
-            <div class="sg-phone-banner">
-              <img src="/assets/straha-logo.png" alt="" class="sg-phone-logo" loading="lazy" decoding="async" />
-              <div class="sg-phone-btxt">
-                <strong>في استراحة الكامل</strong>
-                <span>أفلام • مسلسلات • بث</span>
+
+            <div class="sg-hero-phone" aria-hidden="true">
+              <div class="sg-phone-frame">
+                <div class="sg-phone-top">
+                  <span class="sg-phone-dot"></span>
+                  <span class="sg-phone-brand">استراحة الكامل</span>
+                </div>
+                <div class="sg-phone-banner">
+                  <img src="/assets/straha-logo.png" alt="" class="sg-phone-logo" loading="lazy" decoding="async" />
+                  <div class="sg-phone-btxt">
+                    <strong>في استراحة الكامل</strong>
+                    <span>أفلام • مسلسلات • بث</span>
+                  </div>
+                </div>
+                <div class="sg-phone-cards">
+                  <span class="sg-mini-poster"><i>NEW</i></span>
+                  <span class="sg-mini-poster"><i>NEW</i></span>
+                  <span class="sg-mini-poster"><i>NEW</i></span>
+                </div>
               </div>
             </div>
-            <div class="sg-phone-cards">
-              <span class="sg-mini-poster"><i>NEW</i></span>
-              <span class="sg-mini-poster"><i>NEW</i></span>
-              <span class="sg-mini-poster"><i>NEW</i></span>
-            </div>
-          </div>
+          </section>
+
+          <button type="button" class="sg-banner-arrow sg-banner-prev sg-hidden" id="sgBannerPrevBtn" aria-label="الصورة السابقة">‹</button>
+          <button type="button" class="sg-banner-arrow sg-banner-next sg-hidden" id="sgBannerNextBtn" aria-label="الصورة التالية">›</button>
         </div>
+
+        <div class="sg-banner-dots sg-hidden" id="sgBannerDots" role="tablist" aria-label="شرائح البنر الإعلاني"></div>
+
+        <!-- Animated Rotating Promotional Lines Beneath Banner -->
+        <button type="button" class="sg-promo-rotator" id="sgPromoRotator" dir="rtl" aria-live="polite">
+          <span class="sg-promo-rotator-text" id="sgPromoRotatorText">📱 التطبيق الرسمي لاستراحة الكامل | تجربة أسرع على جوالك ✨</span>
+        </button>
       </section>
 
       <!-- Highlight Caption + Full-Width Green CTA -->
-      <div class="sg-free-note">⚡ مجاني 100% بدون استهلاك باقة الإنترنت</div>
-      <button type="button" class="sg-wide-cta" id="sgWideAppBtn">
-        <span class="sg-green-orb" aria-hidden="true"></span>
-        <span>اضغط هنا لتحميل تطبيق استراحة الكامل من Google Play</span>
-      </button>
+      <div id="sgWideAppWrap" class="sg-wide-app-wrap" dir="rtl">
+        <div class="sg-free-note" id="sgFreeNote">⚡ مجاني 100% بدون استهلاك باقة الإنترنت</div>
+        <button type="button" class="sg-wide-cta" id="sgWideAppBtn">
+          <span class="sg-green-orb" aria-hidden="true"></span>
+          <span>اضغط هنا لتحميل تطبيق استراحة الكامل من Google Play</span>
+        </button>
+      </div>
 
-      <!-- Real Main Sections Grid from Database -->
-      <section id="sgMainSectionsWrap" class="sg-shelf sg-hidden" aria-label="الأقسام الرئيسية">
-        <div class="sg-shelf-head">
-          <h2 class="sg-shelf-title">📂 الأقسام الرئيسية</h2>
+      <!-- Animated Horizontal Sections Carousel ("وسائطي") Linked Directly to Real Database API -->
+      <section id="sgMainSectionsWrap" class="sg-shelf sg-wasaiti-section sg-hidden" aria-label="وسائطي — الأقسام الرئيسية" dir="rtl">
+        <div class="sg-shelf-head sg-wasaiti-head">
+          <h2 class="sg-shelf-title sg-wasaiti-heading">وسائطي</h2>
           <span id="sgMainSectionsCount" class="sg-sections-count"></span>
         </div>
-        <div id="sgMainSectionsGrid" class="sg-main-sections-grid"></div>
+        <div id="sgWasaitiViewport" class="sg-wasaiti-viewport">
+          <div id="sgMainSectionsGrid" class="sg-wasaiti-track"></div>
+        </div>
       </section>
 
       <!-- Most Viewed (Strictly Max 4 Sections/Series Cards) -->
@@ -302,6 +324,6 @@
 
   <div id="sgToast" class="sg-toast sg-hidden" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261223-1" defer></script>
+  <script src="app.js?v=20261223-3" defer></script>
 </body>
 </html>

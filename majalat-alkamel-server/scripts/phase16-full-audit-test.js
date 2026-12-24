@@ -1112,12 +1112,12 @@ async function run() {
     assert.ok(
       admHtml.includes('id="admin-notifications-tab"') &&
       admHtml.includes('class="panel notif-panel"') &&
-      admHtml.includes('/assets/css/admin-notifications.css?v=20261223-1') &&
-      admHtml.includes('/assets/js/admin-reports.js?v=20261223-1') &&
+      /\/assets\/css\/admin-notifications\.css\?v=\d{8}-\d+/.test(admHtml) &&
+      /\/assets\/js\/admin-reports\.js\?v=\d{8}-\d+/.test(admHtml) &&
       admHtml.includes('admin-view-announcements'),
       'admin.html must isolate notifications tab under #admin-notifications-tab .notif-panel and load cache-busted CSS/JS'
     );
-    const notifCssRes = await httpRequest({ port, reqPath: '/assets/css/admin-notifications.css?v=20261223-1' });
+    const notifCssRes = await httpRequest({ port, reqPath: '/assets/css/admin-notifications.css?v=20261223-3' });
     assert.strictEqual(notifCssRes.status, 200, 'admin-notifications.css must be served');
     assert.ok(
       notifCssRes.body.includes('#admin-notifications-tab .notif-panel') &&
@@ -1188,7 +1188,268 @@ async function run() {
     const cfgShownLive = await httpRequest({ port, reqPath: '/api/public/config' });
     assert.strictEqual(cfgShownLive.json.showLiveButton, true, '/api/public/config must expose showLiveButton=true when enabled');
 
-    console.log('✓ 10. Admin Notifications & Announcements layout/forms/refresh + dual-theme header LIVE toggle verified');
+    // Verify Theme 2 RTL header layout, empty-section message, and admin-controlled appPromo toggles + external/internal link
+    assert.ok(
+      greenCssText.includes('justify-content: space-between') &&
+      greenCssText.includes('direction: rtl') &&
+      greenCssText.includes('white-space: normal') &&
+      greenCssText.includes('.sg-quick-actions.is-single'),
+      'straha-green CSS must enforce non-overlapping RTL header, clean text wrapping, and single-button fallback'
+    );
+    assert.ok(
+      greenJsRes.body.includes('لا توجد عناصر في هذا القسم حالياً') &&
+      greenJsRes.body.includes('applyAppPromoConfig') &&
+      greenJsRes.body.includes('navigateAppPromoLink'),
+      'straha-green JS must open empty sections with clear Arabic message and handle admin appPromo controls/links'
+    );
+    assert.ok(
+      admHtml.includes('id="apAppPromoCard"') &&
+      admHtml.includes('id="apAppPromoUrl"') &&
+      admHtml.includes('id="notifCfgAppPromoCard"') &&
+      admHtml.includes('id="notifCfgAppPromoUrl"') &&
+      admHtml.includes('parseLocalDateTimeToIso') &&
+      !admHtml.includes('body: JSON.stringify({') &&
+      admHtml.includes('throw new Error(data.message || data.error'),
+      'admin.html must expose appPromo controls, send plain JSON bodies without double-stringify/text-plain bug, and show Arabic error message first'
+    );
+
+    // Toggle Theme 2 appPromo via Notifications settings & verify /api/public/config sync
+    const promoSave = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/notifications/settings',
+      headers: { Cookie: adminCookie },
+      body: {
+        showAppPromoCard: false,
+        showAppHeroCta: false,
+        showAppWideBanner: true,
+        appPromoUrl: 'https://play.google.com/store/apps/details?id=com.alkamel.straha'
+      }
+    });
+    assert.strictEqual(promoSave.status, 200);
+    const cfgPromo1 = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(cfgPromo1.json.appPromo.showPromoCard, false);
+    assert.strictEqual(cfgPromo1.json.appPromo.showHeroCta, false);
+    assert.strictEqual(cfgPromo1.json.appPromo.showWideBanner, true);
+    assert.strictEqual(cfgPromo1.json.appPromo.url, 'https://play.google.com/store/apps/details?id=com.alkamel.straha');
+
+    // Reject unsafe javascript: appPromoUrl
+    const badPromoUrl = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie },
+      body: { app_promo_url: 'javascript:alert(1)' }
+    });
+    assert.strictEqual(badPromoUrl.status, 400, 'Unsafe javascript: appPromoUrl must be rejected');
+
+    // Verify internal link works & restore defaults
+    const promoInternalSave = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie },
+      body: {
+        show_app_promo_card: '1',
+        show_app_hero_cta: '1',
+        show_app_wide_banner: '1',
+        app_promo_url: '#/featured'
+      }
+    });
+    assert.strictEqual(promoInternalSave.status, 200);
+    const cfgPromo2 = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(cfgPromo2.json.appPromo.showPromoCard, true);
+    assert.strictEqual(cfgPromo2.json.appPromo.url, '#/featured');
+
+    // Verify Announcement validation returns clear field + Arabic message and accepts ISO / Arabic-Indic schedule timestamps + PUT update
+    const badAnnTitle = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/announcements',
+      headers: { Cookie: adminCookie },
+      body: { title: '', body: 'نص بدون عنوان' }
+    });
+    assert.strictEqual(badAnnTitle.status, 400);
+    assert.strictEqual(badAnnTitle.json.error, 'INVALID_ANNOUNCEMENT');
+    assert.strictEqual(badAnnTitle.json.field, 'title', 'Missing title must identify field=title');
+    assert.ok(String(badAnnTitle.json.message || '').includes('عنوان الإعلان'));
+
+    const badAnnDate = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/announcements',
+      headers: { Cookie: adminCookie },
+      body: { title: 'إعلان تاريخ غير صالح', startsAt: 'not-a-valid-date' }
+    });
+    assert.strictEqual(badAnnDate.status, 400);
+    assert.strictEqual(badAnnDate.json.error, 'INVALID_ANNOUNCEMENT');
+    assert.strictEqual(badAnnDate.json.field, 'startsAt', 'Invalid schedule date must identify field=startsAt');
+
+    const isoAnnCreate = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/announcements',
+      headers: { Cookie: adminCookie },
+      body: {
+        title: 'إعلان مجدول ISO',
+        body: 'اختبار جدولة ISO مع أرقام عربية',
+        startsAt: '٢٠٢٧-٠٦-١٥T١٨:٣٠:٠٠Z',
+        durationMinutes: '١٢٠',
+        maxShowsPerUser: '٢',
+        cooldownMinutes: '٣٠'
+      }
+    });
+    assert.strictEqual(isoAnnCreate.status, 201, `Scheduled ISO announcement failed: ${isoAnnCreate.body}`);
+    const createdIsoAnnId = isoAnnCreate.json.announcement.id;
+    assert.strictEqual(isoAnnCreate.json.announcement.lifecycleState, 'scheduled');
+    assert.strictEqual(isoAnnCreate.json.announcement.durationMinutes, 120);
+    assert.strictEqual(isoAnnCreate.json.announcement.maxShowsPerUser, 2);
+
+    const isoAnnUpdate = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: `/api/admin/announcements/${createdIsoAnnId}`,
+      headers: { Cookie: adminCookie },
+      body: {
+        title: 'إعلان مجدول ISO محدث',
+        startsAt: new Date(Date.now() + 7200000).toISOString(),
+        durationMinutes: 60
+      }
+    });
+    assert.strictEqual(isoAnnUpdate.status, 200, `Announcement PUT update failed: ${isoAnnUpdate.body}`);
+    assert.strictEqual(isoAnnUpdate.json.announcement.title, 'إعلان مجدول ISO محدث');
+
+    // Verify Theme 2 "وسائطي" Animated Sections Carousel + Promo Banner Slider Manager
+    const greenHtmlSrc = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'straha-green', 'index.html'), 'utf8');
+    const greenJsSrc = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'straha-green', 'app.js'), 'utf8');
+    const greenCssSrc = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'straha-green', 'style.css'), 'utf8');
+    assert.ok(
+      greenHtmlSrc.includes('وسائطي') &&
+      greenHtmlSrc.includes('id="sgWasaitiViewport"') &&
+      greenHtmlSrc.includes('id="sgPromoSliderSection"') &&
+      greenHtmlSrc.includes('id="sgPromoRotator"') &&
+      greenJsSrc.includes('renderWasaitiSectionCard') &&
+      greenJsSrc.includes('initWasaitiCarousel') &&
+      greenJsSrc.includes('applyPromoBannerSlider') &&
+      greenCssSrc.includes('.sg-wasaiti-card') &&
+      greenCssSrc.includes('.sg-promo-rotator'),
+      'Theme 2 must include Wasaiti animated sections carousel and top Promo Banner Slider with rotating promo lines'
+    );
+    assert.ok(
+      !/الهامور|alhamoor/i.test(greenHtmlSrc + greenJsSrc + greenCssSrc),
+      'Theme 2 must strictly unify branding on استراحة الكامل with zero external brand names'
+    );
+    assert.ok(
+      admHtml.includes('id="promoBannerManagerPanel"') &&
+      admHtml.includes('id="promoBannerFilesInput"') &&
+      admHtml.includes('id="promoBannerIntervalSec"') &&
+      admHtml.includes('id="uploadPromoBannersBtn"'),
+      'Admin Notifications tab must include Promo Banner Slider multi-upload & controls UI'
+    );
+
+    const pngDataUrl = `data:image/png;base64,${VALID_PNG.toString('base64')}`;
+
+    // Reject fake/corrupted banner image bytes and unsafe javascript: URLs
+    const badBannerImg = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/promo-banners',
+      headers: { Cookie: adminCookie },
+      body: { title: 'بنر مزيف', imageDataUrl: 'data:image/png;base64,bm90LWEtcG5n' }
+    });
+    assert.strictEqual(badBannerImg.status, 400, 'Fake PNG banner image must be rejected');
+
+    const badBannerUrl = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/promo-banners',
+      headers: { Cookie: adminCookie },
+      body: { title: 'بنر برابط غير آمن', targetUrl: 'javascript:alert(1)', imageDataUrl: pngDataUrl }
+    });
+    assert.strictEqual(badBannerUrl.status, 400, 'javascript: banner targetUrl must be rejected');
+
+    // Upload multiple promo banner images (batch + single)
+    const batchUploadRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/promo-banners',
+      headers: { Cookie: adminCookie },
+      body: {
+        slides: [
+          { title: 'عرض استراحة الكامل الأول', targetUrl: '#/featured', imageDataUrl: pngDataUrl },
+          { title: 'عرض استراحة الكامل الثاني', targetUrl: 'https://example.com/alkamel', imageDataUrl: pngDataUrl }
+        ]
+      }
+    });
+    assert.strictEqual(batchUploadRes.status, 201, `Batch promo banners upload failed: ${batchUploadRes.body}`);
+    assert.strictEqual(batchUploadRes.json.slides.length, 2);
+    const [b1, b2] = batchUploadRes.json.slides;
+    assert.ok(b1.imageUrl.startsWith('/uploads/banners/'));
+
+    // Verify uploaded banner image is served over HTTP
+    const bannerImgFetch = await httpRequest({ port, reqPath: b1.imageUrl });
+    assert.strictEqual(bannerImgFetch.status, 200, 'Uploaded banner image must be served via /uploads/banners/');
+
+    // Reorder slides (swap b2 before b1) and verify order
+    const reorderRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/promo-banners/reorder',
+      headers: { Cookie: adminCookie },
+      body: { orderedIds: [b2.id, b1.id] }
+    });
+    assert.strictEqual(reorderRes.status, 200);
+    assert.strictEqual(reorderRes.json.slides[0].id, b2.id);
+    assert.strictEqual(reorderRes.json.slides[1].id, b1.id);
+
+    // Update slide caption/link & disable b1; update slider interval & custom rotating lines
+    const updateSlideRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: `/api/admin/promo-banners/${b1.id}`,
+      headers: { Cookie: adminCookie },
+      body: { title: 'بنر معطل مؤقتاً', targetUrl: '#/exclusive', isActive: false }
+    });
+    assert.strictEqual(updateSlideRes.status, 200);
+    assert.strictEqual(updateSlideRes.json.slide.isActive, false);
+
+    const sliderCfgRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/notifications/settings',
+      headers: { Cookie: adminCookie },
+      body: {
+        showPromoBannerSlider: true,
+        promoBannerIntervalSec: 7,
+        promoBannerLines: 'عرض حصري في استراحة الكامل\nأحدث الأفلام والمسلسلات يومياً'
+      }
+    });
+    assert.strictEqual(sliderCfgRes.status, 200);
+
+    const pubCfgAfterBanner = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(pubCfgAfterBanner.status, 200);
+    assert.strictEqual(pubCfgAfterBanner.json.promoBanners.enabled, true);
+    assert.strictEqual(pubCfgAfterBanner.json.promoBanners.intervalSec, 7);
+    assert.strictEqual(pubCfgAfterBanner.json.promoBanners.slides.length, 1, 'Only active banner slides should be returned publicly');
+    assert.strictEqual(pubCfgAfterBanner.json.promoBanners.slides[0].id, b2.id);
+    assert.strictEqual(pubCfgAfterBanner.json.promoBanners.lines[0], 'عرض حصري في استراحة الكامل');
+
+    // Verify Admin overview includes promoBanners
+    const overviewAfterBanner = await httpRequest({
+      port,
+      reqPath: '/api/admin/notifications/overview',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(overviewAfterBanner.status, 200);
+    assert.strictEqual((overviewAfterBanner.json.promoBanners || []).length, 2);
+
+    // Delete both test banners
+    const delB1 = await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/promo-banners/${b1.id}`, headers: { Cookie: adminCookie } });
+    const delB2 = await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/promo-banners/${b2.id}`, headers: { Cookie: adminCookie } });
+    assert.strictEqual(delB1.status, 200);
+    assert.strictEqual(delB2.status, 200);
+
+    console.log('✓ 10. Admin Notifications, Promo Banner Slider & Theme 2 Wasaiti Carousel (ISO/field validation, appPromo, banners CRUD/reorder & RTL) verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

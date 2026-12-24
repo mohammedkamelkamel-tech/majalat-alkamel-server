@@ -66,7 +66,32 @@
     browseAbort: null,
     playerCleanup: null,
     liveCleanup: null,
-    deferredInstallPrompt: null
+    deferredInstallPrompt: null,
+    appPromo: {
+      showPromoCard: true,
+      showHeroCta: true,
+      showWideBanner: true,
+      url: ''
+    },
+    promoBanners: {
+      enabled: true,
+      intervalSec: 5,
+      lines: [
+        '📱 التطبيق الرسمي لاستراحة الكامل | تجربة أسرع على جوالك ✨',
+        '🎬 أفلام، مسلسلات، بث مباشر وبودكاست في مكان واحد 🔥',
+        '⚡ مجاني 100% بدون استهلاك باقة الإنترنت',
+        '🔄 تحديث يومي تلقائي لأحدث الأفلام والمسلسلات والأقسام'
+      ],
+      slides: [],
+      slideItems: [],
+      activeIndex: 0,
+      lineIndex: 0,
+      slideTimer: null,
+      lineTimer: null,
+      paused: false
+    },
+    wasaitiCleanup: null,
+    wasaitiSuppressClickUntil: 0
   };
 
   function esc(val) {
@@ -104,7 +129,7 @@
 
   function bindFallbackImages(root) {
     if (!root) return;
-    const imgs = root.querySelectorAll('img.sg-card-img');
+    const imgs = root.querySelectorAll('img.sg-card-img, img.sg-wasaiti-tile');
     for (let i = 0; i < imgs.length; i += 1) {
       imgs[i].onerror = function onImgErr() {
         this.onerror = null;
@@ -227,14 +252,224 @@
     `;
   }
 
+  function renderWasaitiSectionCard(sec, isClone = false) {
+    const title = getSectionTitle(sec) || 'قسم';
+    const itemsCount = Number(sec.itemsCount ?? sec.childCount ?? 0);
+    const subLabel = itemsCount > 0 ? `${itemsCount} عنصر` : (sec.sectionTypeLabel || 'قسم');
+    const icon = sectionIconFor(sec);
+    const rawCollage = Array.isArray(sec.collagePosters) ? sec.collagePosters.filter(Boolean) : [];
+    const posters = rawCollage.length ? rawCollage.slice(0, 6) : (sec.posterUrl ? [sec.posterUrl] : []);
+
+    let mediaHtml = '';
+    if (posters.length >= 6) {
+      mediaHtml = `<div class="sg-wasaiti-collage tiles-6">${posters.slice(0, 6).map((u) => `<img src="${esc(u)}" alt="" class="sg-wasaiti-tile" loading="lazy" decoding="async" />`).join('')}</div>`;
+    } else if (posters.length >= 4) {
+      mediaHtml = `<div class="sg-wasaiti-collage tiles-4">${posters.slice(0, 4).map((u) => `<img src="${esc(u)}" alt="" class="sg-wasaiti-tile" loading="lazy" decoding="async" />`).join('')}</div>`;
+    } else if (posters.length >= 2) {
+      mediaHtml = `<div class="sg-wasaiti-collage tiles-2">${posters.slice(0, 2).map((u) => `<img src="${esc(u)}" alt="" class="sg-wasaiti-tile" loading="lazy" decoding="async" />`).join('')}</div>`;
+    } else if (posters.length === 1) {
+      mediaHtml = `<div class="sg-wasaiti-collage tiles-1"><img src="${esc(posters[0])}" alt="${esc(title)}" class="sg-wasaiti-tile" loading="lazy" decoding="async" /></div>`;
+    } else {
+      mediaHtml = `<div class="sg-wasaiti-emblem"><span aria-hidden="true">${esc(icon)}</span><span class="sg-wasaiti-emblem-badge">استراحة الكامل</span></div>`;
+    }
+
+    return `
+      <button type="button" class="sg-card sg-wasaiti-card" ${isClone ? 'aria-hidden="true" tabindex="-1"' : ''} data-item-id="${esc(sec.id || '')}" data-section-id="${esc(sec.id || '')}" data-item-kind="section" data-title="${esc(title)}">
+        <div class="sg-wasaiti-media">
+          ${mediaHtml}
+          <div class="sg-wasaiti-media-shade"></div>
+        </div>
+        <div class="sg-wasaiti-footer">
+          <div class="sg-wasaiti-title">${esc(title)}</div>
+          <div class="sg-wasaiti-sub">${esc(subLabel)}</div>
+        </div>
+      </button>
+    `;
+  }
+
+  function initWasaitiCarousel(viewport, track, count) {
+    if (state.wasaitiCleanup) {
+      state.wasaitiCleanup();
+      state.wasaitiCleanup = null;
+    }
+    if (!viewport || !track || count <= 0) return;
+
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const isLooped = count >= 2;
+    let rafId = null;
+    let lastTs = 0;
+    let lastFocusCheck = 0;
+    let paused = false;
+    let resumeTimer = null;
+    let isPointerDown = false;
+    let startX = 0;
+    let startScrollLeft = 0;
+    let movedPx = 0;
+
+    function updateFocusedCard() {
+      const cards = track.querySelectorAll('.sg-wasaiti-card');
+      if (!cards.length) return;
+      const vpRect = viewport.getBoundingClientRect();
+      const vpCenter = vpRect.left + vpRect.width / 2;
+      let bestCard = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < cards.length; i += 1) {
+        const r = cards[i].getBoundingClientRect();
+        const c = r.left + r.width / 2;
+        const dist = Math.abs(c - vpCenter);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestCard = cards[i];
+        }
+      }
+      for (let i = 0; i < cards.length; i += 1) {
+        cards[i].classList.toggle('is-focused', cards[i] === bestCard);
+      }
+    }
+
+    function pauseNow() {
+      paused = true;
+      clearTimeout(resumeTimer);
+    }
+
+    function scheduleResume(delayMs = 2200) {
+      clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(() => {
+        paused = false;
+        lastTs = 0;
+      }, delayMs);
+    }
+
+    const onTouchStart = () => pauseNow();
+    const onTouchEnd = () => scheduleResume(2200);
+    const onMouseEnter = () => pauseNow();
+    const onMouseLeave = () => {
+      isPointerDown = false;
+      scheduleResume(1200);
+    };
+    const onMouseDown = (e) => {
+      if (e.button !== 0) return;
+      isPointerDown = true;
+      movedPx = 0;
+      startX = e.clientX;
+      startScrollLeft = viewport.scrollLeft;
+      pauseNow();
+    };
+    const onMouseMove = (e) => {
+      if (!isPointerDown) return;
+      const dx = e.clientX - startX;
+      movedPx = Math.max(movedPx, Math.abs(dx));
+      viewport.scrollLeft = startScrollLeft - dx;
+      updateFocusedCard();
+    };
+    const onMouseUp = () => {
+      if (!isPointerDown) return;
+      isPointerDown = false;
+      if (movedPx > 8) {
+        state.wasaitiSuppressClickUntil = Date.now() + 260;
+      }
+      scheduleResume(2000);
+    };
+    const onScroll = () => {
+      if (isLooped) {
+        const half = track.scrollWidth / 2;
+        if (half > 40) {
+          if (viewport.scrollLeft >= half) {
+            viewport.scrollLeft -= half;
+          } else if (viewport.scrollLeft <= 1) {
+            viewport.scrollLeft += half - 2;
+          }
+        }
+      }
+      const now = performance.now();
+      if (now - lastFocusCheck > 90) {
+        lastFocusCheck = now;
+        updateFocusedCard();
+      }
+    };
+
+    viewport.addEventListener('touchstart', onTouchStart, { passive: true });
+    viewport.addEventListener('touchend', onTouchEnd, { passive: true });
+    viewport.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    viewport.addEventListener('mouseenter', onMouseEnter);
+    viewport.addEventListener('mouseleave', onMouseLeave);
+    viewport.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    viewport.addEventListener('scroll', onScroll, { passive: true });
+
+    // Start positioned nicely so cards peek on both sides
+    if (isLooped) {
+      requestAnimationFrame(() => {
+        const firstCard = track.querySelector('.sg-wasaiti-card');
+        if (firstCard) {
+          const offset = Math.max(0, firstCard.offsetWidth * 0.35);
+          viewport.scrollLeft = offset;
+        }
+        updateFocusedCard();
+      });
+    } else {
+      updateFocusedCard();
+    }
+
+    const SPEED_PX_PER_SEC = 30;
+    function step(ts) {
+      rafId = requestAnimationFrame(step);
+      const homeView = document.getElementById('sgHomeView');
+      const homeHidden = !homeView || homeView.classList.contains('sg-hidden');
+      if (reduceMotion || paused || isPointerDown || document.hidden || homeHidden || !isLooped) {
+        lastTs = ts;
+        return;
+      }
+      if (!lastTs) {
+        lastTs = ts;
+        return;
+      }
+      const dt = Math.min(0.05, (ts - lastTs) / 1000);
+      lastTs = ts;
+      const half = track.scrollWidth / 2;
+      if (half > viewport.clientWidth * 0.5) {
+        viewport.scrollLeft += SPEED_PX_PER_SEC * dt;
+        if (viewport.scrollLeft >= half) {
+          viewport.scrollLeft -= half;
+        }
+      }
+      if (ts - lastFocusCheck > 120) {
+        lastFocusCheck = ts;
+        updateFocusedCard();
+      }
+    }
+    rafId = requestAnimationFrame(step);
+
+    state.wasaitiCleanup = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      clearTimeout(resumeTimer);
+      viewport.removeEventListener('touchstart', onTouchStart);
+      viewport.removeEventListener('touchend', onTouchEnd);
+      viewport.removeEventListener('touchcancel', onTouchEnd);
+      viewport.removeEventListener('mouseenter', onMouseEnter);
+      viewport.removeEventListener('mouseleave', onMouseLeave);
+      viewport.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      viewport.removeEventListener('scroll', onScroll);
+    };
+  }
+
   function renderMainSections() {
     const wrap = document.getElementById('sgMainSectionsWrap');
-    const grid = document.getElementById('sgMainSectionsGrid');
+    const track = document.getElementById('sgMainSectionsGrid');
+    const viewport = document.getElementById('sgWasaitiViewport');
     const countEl = document.getElementById('sgMainSectionsCount');
-    if (!wrap || !grid) return;
+    if (!wrap || !track) return;
+
+    if (state.wasaitiCleanup) {
+      state.wasaitiCleanup();
+      state.wasaitiCleanup = null;
+    }
 
     const roots = getRootSections(state.sections);
-    clearContainerMedia(grid);
+    clearContainerMedia(track);
     if (!roots.length) {
       wrap.classList.add('sg-hidden');
       if (countEl) countEl.textContent = '';
@@ -242,11 +477,15 @@
     }
 
     if (countEl) countEl.textContent = `${roots.length} قسم`;
-    grid.innerHTML = roots
-      .map((sec) => renderPosterCard({ ...sec, kind: 'section' }, sectionIconFor(sec)))
-      .join('');
-    bindFallbackImages(grid);
+    const primaryCards = roots.map((sec) => renderWasaitiSectionCard(sec, false)).join('');
+    // Duplicate track cleanly when >= 2 sections for infinite smooth marquee looping
+    const clonedCards = roots.length >= 2
+      ? roots.map((sec) => renderWasaitiSectionCard(sec, true)).join('')
+      : '';
+    track.innerHTML = primaryCards + clonedCards;
+    bindFallbackImages(track);
     wrap.classList.remove('sg-hidden');
+    initWasaitiCarousel(viewport, track, roots.length);
   }
 
   function renderMostViewed(rawList) {
@@ -435,7 +674,7 @@
 
       clearContainerMedia(grid);
       if (state.browseCtx.items.length === 0) {
-        grid.innerHTML = '<div class="sg-empty-state">لا توجد عناصر متاحة هنا حالياً.</div>';
+        grid.innerHTML = '<div class="sg-empty-state">لا توجد عناصر في هذا القسم حالياً</div>';
       } else {
         grid.innerHTML = state.browseCtx.items.map((it) => renderPosterCard(it, it.type === 'folder' || it.kind === 'section' ? '📁' : '🎬')).join('');
         bindFallbackImages(grid);
@@ -741,7 +980,277 @@
     }
   }
 
+  function stopPromoBannerTimers() {
+    clearInterval(state.promoBanners.slideTimer);
+    clearInterval(state.promoBanners.lineTimer);
+    state.promoBanners.slideTimer = null;
+    state.promoBanners.lineTimer = null;
+  }
+
+  function setActivePromoSlide(index) {
+    const items = state.promoBanners.slideItems || [];
+    if (!items.length) return;
+    const total = items.length;
+    const nextIdx = ((index % total) + total) % total;
+    state.promoBanners.activeIndex = nextIdx;
+
+    const heroCard = document.getElementById('sgHeroCard');
+    const customBtns = document.querySelectorAll('#sgPromoSlidesLayer .sg-promo-slide-btn');
+    const dots = document.querySelectorAll('#sgBannerDots .sg-banner-dot');
+
+    if (heroCard) {
+      const heroItem = items[nextIdx];
+      heroCard.classList.toggle('is-active', Boolean(heroItem && heroItem.kind === 'hero'));
+    }
+    customBtns.forEach((btn) => {
+      const slideIdx = Number(btn.dataset.slidePos);
+      btn.classList.toggle('is-active', slideIdx === nextIdx);
+    });
+    dots.forEach((dot) => {
+      const dotIdx = Number(dot.dataset.slideDot);
+      const active = dotIdx === nextIdx;
+      dot.classList.toggle('is-active', active);
+      dot.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+
+    const activeSlide = items[nextIdx];
+    if (activeSlide && activeSlide.kind === 'custom' && activeSlide.title) {
+      setPromoRotatorLine(activeSlide.title);
+    }
+  }
+
+  function setPromoRotatorLine(text) {
+    const el = document.getElementById('sgPromoRotatorText');
+    if (!el || !text) return;
+    el.classList.add('is-switching');
+    clearTimeout(setPromoRotatorLine._t);
+    setPromoRotatorLine._t = setTimeout(() => {
+      el.textContent = text;
+      el.classList.remove('is-switching');
+    }, 180);
+  }
+
+  function applyPromoBannerSlider(cfg) {
+    stopPromoBannerTimers();
+    const pb = (cfg && cfg.promoBanners) || {};
+    const sliderEnabled = pb.enabled !== false;
+    const intervalSec = Math.max(2, Math.min(60, Number(pb.intervalSec || 5)));
+    const lines = Array.isArray(pb.lines) && pb.lines.length
+      ? pb.lines.map((s) => String(s || '').trim()).filter(Boolean)
+      : state.promoBanners.lines;
+    const uploadedSlides = sliderEnabled && Array.isArray(pb.slides)
+      ? pb.slides.filter((s) => s && s.isActive !== false && s.imageUrl && /^\/uploads\/banners\/[a-zA-Z0-9._%-]+$/.test(s.imageUrl))
+      : [];
+
+    state.promoBanners.enabled = sliderEnabled;
+    state.promoBanners.intervalSec = intervalSec;
+    state.promoBanners.lines = lines;
+    state.promoBanners.slides = uploadedSlides;
+
+    const section = document.getElementById('sgPromoSliderSection');
+    const stage = document.getElementById('sgPromoStage');
+    const layer = document.getElementById('sgPromoSlidesLayer');
+    const heroCard = document.getElementById('sgHeroCard');
+    const prevBtn = document.getElementById('sgBannerPrevBtn');
+    const nextBtn = document.getElementById('sgBannerNextBtn');
+    const dotsEl = document.getElementById('sgBannerDots');
+    const rotatorBtn = document.getElementById('sgPromoRotator');
+    const rotatorText = document.getElementById('sgPromoRotatorText');
+
+    const slideItems = [];
+    if (state.appPromo.showPromoCard) {
+      slideItems.push({ kind: 'hero', targetUrl: state.appPromo.url || '' });
+    }
+    if (sliderEnabled && uploadedSlides.length) {
+      uploadedSlides.forEach((s) => {
+        slideItems.push({
+          kind: 'custom',
+          id: s.id,
+          title: s.title || '',
+          imageUrl: s.imageUrl,
+          targetUrl: s.targetUrl || ''
+        });
+      });
+    }
+    state.promoBanners.slideItems = slideItems;
+
+    if (layer) clearContainerMedia(layer);
+
+    if (!slideItems.length) {
+      if (section) section.classList.add('sg-hidden');
+      if (heroCard) heroCard.classList.add('sg-hidden');
+      return;
+    }
+
+    if (section) section.classList.remove('sg-hidden');
+    if (heroCard) heroCard.classList.toggle('sg-hidden', !state.appPromo.showPromoCard);
+
+    if (layer) {
+      const customHtml = slideItems
+        .map((item, pos) => {
+          if (item.kind !== 'custom') return '';
+          return `
+            <button type="button" class="sg-promo-slide-btn${pos === 0 ? ' is-active' : ''}" data-slide-pos="${pos}" data-banner-url="${esc(item.targetUrl || '')}" aria-label="${esc(item.title || 'إعلان استراحة الكامل')}">
+              <img src="${esc(item.imageUrl)}" alt="${esc(item.title || 'بنر استراحة الكامل')}" class="sg-promo-slide-img" loading="${pos <= 1 ? 'eager' : 'lazy'}" decoding="async" />
+              ${item.title ? `<span class="sg-promo-slide-caption">${esc(item.title)}</span>` : ''}
+            </button>
+          `;
+        })
+        .join('');
+      layer.innerHTML = customHtml;
+    }
+
+    const multi = slideItems.length >= 2;
+    if (prevBtn) prevBtn.classList.toggle('sg-hidden', !multi);
+    if (nextBtn) nextBtn.classList.toggle('sg-hidden', !multi);
+    if (dotsEl) {
+      dotsEl.classList.toggle('sg-hidden', !multi);
+      dotsEl.innerHTML = multi
+        ? slideItems.map((_, i) => `<button type="button" class="sg-banner-dot${i === 0 ? ' is-active' : ''}" data-slide-dot="${i}" role="tab" aria-label="الشريحة ${i + 1}" aria-selected="${i === 0 ? 'true' : 'false'}"></button>`).join('')
+        : '';
+    }
+
+    setActivePromoSlide(0);
+
+    if (rotatorBtn && rotatorText) {
+      const showRotator = sliderEnabled || state.appPromo.showPromoCard;
+      rotatorBtn.classList.toggle('sg-hidden', !showRotator || !lines.length);
+      if (lines.length) {
+        state.promoBanners.lineIndex = 0;
+        rotatorText.textContent = lines[0];
+        if (lines.length >= 2) {
+          state.promoBanners.lineTimer = setInterval(() => {
+            if (document.hidden) return;
+            state.promoBanners.lineIndex = (state.promoBanners.lineIndex + 1) % lines.length;
+            setPromoRotatorLine(lines[state.promoBanners.lineIndex]);
+          }, 3400);
+        }
+      }
+    }
+
+    if (multi) {
+      state.promoBanners.slideTimer = setInterval(() => {
+        if (document.hidden || state.promoBanners.paused) return;
+        setActivePromoSlide(state.promoBanners.activeIndex + 1);
+      }, intervalSec * 1000);
+    }
+
+    if (stage && !stage.dataset.swipeBound) {
+      stage.dataset.swipeBound = '1';
+      let touchStartX = 0;
+      stage.addEventListener('mouseenter', () => { state.promoBanners.paused = true; });
+      stage.addEventListener('mouseleave', () => { state.promoBanners.paused = false; });
+      stage.addEventListener('touchstart', (e) => {
+        state.promoBanners.paused = true;
+        if (e.touches && e.touches[0]) touchStartX = e.touches[0].clientX;
+      }, { passive: true });
+      stage.addEventListener('touchend', (e) => {
+        if (e.changedTouches && e.changedTouches[0] && (state.promoBanners.slideItems || []).length >= 2) {
+          const dx = e.changedTouches[0].clientX - touchStartX;
+          if (Math.abs(dx) > 40) {
+            setActivePromoSlide(state.promoBanners.activeIndex + (dx > 0 ? -1 : 1));
+          }
+        }
+        setTimeout(() => { state.promoBanners.paused = false; }, 1800);
+      }, { passive: true });
+    }
+  }
+
+  function applyAppPromoConfig(cfg) {
+    const promo = (cfg && cfg.appPromo) || {};
+    state.appPromo = {
+      showPromoCard: promo.showPromoCard !== false,
+      showHeroCta: promo.showHeroCta !== false,
+      showWideBanner: promo.showWideBanner !== false,
+      url: String(promo.url || '').trim()
+    };
+
+    const showLive = !(cfg && cfg.showLiveButton === false);
+    const heroBtn = document.getElementById('sgHeroAppBtn');
+    const quickAppBtn = document.getElementById('sgQuickAppBtn');
+    const quickLiveBtn = document.getElementById('sgQuickLiveBtn');
+    const quickActions = document.getElementById('sgQuickActions');
+    const wideWrap = document.getElementById('sgWideAppWrap');
+
+    if (heroBtn) heroBtn.classList.toggle('sg-hidden', !state.appPromo.showHeroCta);
+    if (quickAppBtn) quickAppBtn.classList.toggle('sg-hidden', !state.appPromo.showHeroCta);
+    if (quickLiveBtn) quickLiveBtn.classList.toggle('sg-hidden', !showLive);
+    if (wideWrap) wideWrap.classList.toggle('sg-hidden', !state.appPromo.showWideBanner);
+
+    if (quickActions) {
+      const visibleCount = (showLive ? 1 : 0) + (state.appPromo.showHeroCta ? 1 : 0);
+      quickActions.classList.toggle('sg-hidden', visibleCount === 0);
+      quickActions.classList.toggle('is-single', visibleCount === 1);
+    }
+
+    applyPromoBannerSlider(cfg);
+  }
+
+  function navigateAppPromoLink(rawUrl) {
+    const target = String(rawUrl || '').trim();
+    if (!target) return false;
+    if (/^https?:\/\//i.test(target)) {
+      window.open(target, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    if (target.startsWith('#/')) {
+      const secMatch = target.match(/^#\/section\/(\d+)/i);
+      if (secMatch) {
+        const secId = secMatch[1];
+        const found = (state.sections || []).find((s) => String(s.id) === String(secId));
+        state.historyStack = [];
+        openSectionOrFolder({ sectionId: secId, title: found ? getSectionTitle(found) : 'القسم' });
+        return true;
+      }
+      const itemMatch = target.match(/^#\/item\/(\d+)/i);
+      if (itemMatch) {
+        openItemPlayer(itemMatch[1], []);
+        return true;
+      }
+      const lower = target.toLowerCase();
+      if (lower.startsWith('#/most_viewed')) {
+        state.historyStack = [];
+        openSectionOrFolder({ filter: 'most_viewed', title: 'الأكثر مشاهدة' });
+        return true;
+      }
+      if (lower.startsWith('#/favorites')) {
+        state.historyStack = [];
+        openSectionOrFolder({ filter: 'favorites', title: 'المفضلة' });
+        return true;
+      }
+      if (lower.startsWith('#/featured')) {
+        state.historyStack = [];
+        openSectionOrFolder({ filter: 'featured', title: 'المحتوى المميز' });
+        return true;
+      }
+      if (lower.startsWith('#/exclusive')) {
+        state.historyStack = [];
+        openSectionOrFolder({ filter: 'exclusive', title: 'الحصريات' });
+        return true;
+      }
+      if (lower.startsWith('#/live')) {
+        openLiveModal();
+        return true;
+      }
+      if (lower.startsWith('#/search')) {
+        setActiveNav('search');
+        showView('sgSearchView');
+        return true;
+      }
+      window.location.hash = target;
+      return true;
+    }
+    if (target.startsWith('/') && !target.startsWith('//')) {
+      window.location.assign(target);
+      return true;
+    }
+    return false;
+  }
+
   function openAppModal() {
+    if (state.appPromo && state.appPromo.url && navigateAppPromoLink(state.appPromo.url)) {
+      return;
+    }
     if (state.deferredInstallPrompt) {
       state.deferredInstallPrompt.prompt();
       state.deferredInstallPrompt = null;
@@ -795,6 +1304,36 @@
       const el = document.getElementById(id);
       if (el) el.addEventListener('click', openAppModal);
     });
+    const bannerPrevBtn = document.getElementById('sgBannerPrevBtn');
+    const bannerNextBtn = document.getElementById('sgBannerNextBtn');
+    const bannerDots = document.getElementById('sgBannerDots');
+    const promoSlidesLayer = document.getElementById('sgPromoSlidesLayer');
+    const promoRotatorBtn = document.getElementById('sgPromoRotator');
+    if (bannerPrevBtn) bannerPrevBtn.addEventListener('click', () => setActivePromoSlide(state.promoBanners.activeIndex - 1));
+    if (bannerNextBtn) bannerNextBtn.addEventListener('click', () => setActivePromoSlide(state.promoBanners.activeIndex + 1));
+    if (bannerDots) {
+      bannerDots.addEventListener('click', (e) => {
+        const dot = e.target.closest('.sg-banner-dot');
+        if (dot && dot.dataset.slideDot !== undefined) {
+          setActivePromoSlide(Number(dot.dataset.slideDot));
+        }
+      });
+    }
+    if (promoSlidesLayer) {
+      promoSlidesLayer.addEventListener('click', (e) => {
+        const slideBtn = e.target.closest('.sg-promo-slide-btn');
+        if (!slideBtn) return;
+        const url = String(slideBtn.dataset.bannerUrl || '').trim();
+        if (url) navigateAppPromoLink(url);
+      });
+    }
+    if (promoRotatorBtn) {
+      promoRotatorBtn.addEventListener('click', () => {
+        const active = (state.promoBanners.slideItems || [])[state.promoBanners.activeIndex];
+        if (active && active.targetUrl && navigateAppPromoLink(active.targetUrl)) return;
+        openAppModal();
+      });
+    }
     document.getElementById('sgAppCloseBtn').addEventListener('click', () => document.getElementById('sgAppModal').classList.add('sg-hidden'));
     document.getElementById('sgAppOkBtn').addEventListener('click', () => document.getElementById('sgAppModal').classList.add('sg-hidden'));
 
@@ -892,10 +1431,18 @@
 
       const card = e.target.closest('.sg-card');
       if (!card) return;
+      if (card.classList.contains('sg-wasaiti-card') && Date.now() < state.wasaitiSuppressClickUntil) {
+        return;
+      }
       const itemId = card.dataset.itemId;
       const kind = card.dataset.itemKind;
+      const inBrowse = !document.getElementById('sgBrowseView').classList.contains('sg-hidden');
       if (kind === 'section') {
-        state.historyStack = [];
+        if (inBrowse && (state.browseCtx.sectionId || state.browseCtx.itemId || state.browseCtx.filter)) {
+          state.historyStack.push({ ...state.browseCtx });
+        } else {
+          state.historyStack = [];
+        }
         openSectionOrFolder({ sectionId: itemId || card.dataset.sectionId, title: card.dataset.title || 'القسم' });
       } else if (kind === 'folder') {
         state.historyStack.push({ ...state.browseCtx });
@@ -1008,6 +1555,7 @@
       if (topLiveDot) {
         topLiveDot.classList.toggle('sg-hidden', !(cfg && Number(cfg.liveChannelsCount || 0) > 0));
       }
+      applyAppPromoConfig(cfg);
       if (cfg && cfg.siteTagline && String(cfg.siteTagline).trim().length > 8) {
         const text = `${cfg.siteTagline} — تجديد المسلسلات والأفلام مستمر بشكل يومي على استراحة الكامل`;
         const t1 = document.getElementById('sgTickerText');

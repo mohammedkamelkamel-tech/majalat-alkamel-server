@@ -2013,7 +2013,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="/assets/css/admin-notifications.css?v=20261223-1" />
+  <link rel="stylesheet" href="/assets/css/admin-notifications.css?v=20261223-3" />
 </head>
 <body>
 
@@ -2829,16 +2829,22 @@
   }
 
   async function api(url, options = {}) {
+    const reqOpts = { ...options };
     const headers = {
       'X-Requested-With': 'XMLHttpRequest',
-      ...(options.headers || {})
+      ...(reqOpts.headers || {})
     };
     if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
-    if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
-      headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(options.body);
+    if (reqOpts.body && typeof reqOpts.body === 'object' && !(reqOpts.body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      reqOpts.body = JSON.stringify(reqOpts.body);
+    } else if (typeof reqOpts.body === 'string' && !headers['Content-Type'] && !headers['content-type']) {
+      const trimmed = reqOpts.body.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        headers['Content-Type'] = 'application/json; charset=utf-8';
+      }
     }
-    const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
+    const res = await fetch(url, { ...reqOpts, headers, credentials: 'same-origin' });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && !url.includes('/api/admin/auth/')) {
       clearSession();
@@ -2846,7 +2852,7 @@
       throw new Error(data.message || data.error || 'انتهت جلسة الدخول.');
     }
     if (!res.ok) {
-      throw new Error(data.error || data.message || `خطأ (${res.status})`);
+      throw new Error(data.message || data.error || `خطأ (${res.status})`);
     }
     return data;
   }
@@ -5091,6 +5097,24 @@
           <div class="switch-label">إظهار عداد المشاهدات على البطاقات</div>
           <label class="switch"><input id="apViews" type="checkbox" ${settings.show_views_counter !== '0' ? 'checked' : ''} /><span class="slider"></span></label>
         </div>
+        <hr style="border:none; border-top:1px solid var(--border); margin:16px 0;" />
+        <div style="font-size:14.5px; font-weight:800; margin-bottom:10px;">التحكم في بانرات وأزرار التطبيق (الواجهة الثانية الخضراء)</div>
+        <div class="switch-row">
+          <div class="switch-label">إظهار بطاقة «تطبيق استراحة الكامل الرسمي (أفلام، مسلسلات، بث مباشر، بودكاست)»</div>
+          <label class="switch"><input id="apAppPromoCard" type="checkbox" ${settings.show_app_promo_card !== '0' ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <div class="switch-label">إظهار زر «حمّله الآن من Google Play» وزر «تنزيل التطبيق» السريع</div>
+          <label class="switch"><input id="apAppHeroCta" type="checkbox" ${settings.show_app_hero_cta !== '0' ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <div class="switch-label">إظهار بانر «اضغط هنا لتحميل تطبيق استراحة الكامل من Google Play»</div>
+          <label class="switch"><input id="apAppWideBanner" type="checkbox" ${settings.show_app_wide_banner !== '0' ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+        <div class="field" style="margin-top:10px; margin-bottom:14px;">
+          <label for="apAppPromoUrl">رابط أزرار وبانرات التطبيق (رابط خارجي https:// أو داخلي مثل #/section/1 أو اتركه فارغاً لنافذة التثبيت)</label>
+          <input id="apAppPromoUrl" class="input" dir="ltr" value="${esc(settings.app_promo_url || '')}" placeholder="https://play.google.com/store/apps/details?id=... أو #/section/1" />
+        </div>
         <button class="btn btn-green" onclick="saveAppearance()">حفظ إعدادات الواجهة</button>
       </div>
     `;
@@ -5183,10 +5207,14 @@
           accent_color: document.getElementById('apAccent').value,
           show_live_button: document.getElementById('apLive').checked ? '1' : '0',
           show_new_badge: document.getElementById('apNew').checked ? '1' : '0',
-          show_views_counter: document.getElementById('apViews').checked ? '1' : '0'
+          show_views_counter: document.getElementById('apViews').checked ? '1' : '0',
+          show_app_promo_card: document.getElementById('apAppPromoCard').checked ? '1' : '0',
+          show_app_hero_cta: document.getElementById('apAppHeroCta').checked ? '1' : '0',
+          show_app_wide_banner: document.getElementById('apAppWideBanner').checked ? '1' : '0',
+          app_promo_url: (document.getElementById('apAppPromoUrl')?.value || '').trim()
         }
       });
-      toast('تم تحديث مظهر واجهة المشتركين بنجاح');
+      toast('تم تحديث مظهر واجهة المشتركين وإعدادات بانرات التطبيق بنجاح');
     } catch (err) { toast(err.message, 'err'); }
   }
 
@@ -6749,18 +6777,18 @@
     try {
       await api('/api/admin/chat/settings', {
         method: 'PUT',
-        body: JSON.stringify({
+        body: {
           enabled: document.getElementById('chatCfgEnabled').checked,
           allowGuests: document.getElementById('chatCfgGuests').checked,
           maxMessageLength: Number(document.getElementById('chatCfgMaxLen').value || 600),
           rateLimitMax: Number(document.getElementById('chatCfgRateMax').value || 5),
           rateLimitWindowSec: Number(document.getElementById('chatCfgRateWin').value || 10),
           duplicateCooldownSec: Number(document.getElementById('chatCfgDupSec').value || 15)
-        })
+        }
       });
       toast('تم حفظ إعدادات الدردشة والحماية بنجاح');
     } catch (err) {
-      toast(err.message || 'تعذر حفظ إعدادات الدردشة', true);
+      toast(err.message || 'تعذر حفظ إعدادات الدردشة', 'err');
     }
   }
 
@@ -6768,12 +6796,12 @@
     try {
       await api(`/api/chat/moderate/message/${encodeURIComponent(id)}`, {
         method: 'POST',
-        body: JSON.stringify({ action })
+        body: { action }
       });
       toast('تم تحديث حالة الرسالة');
       renderCurrentView();
     } catch (err) {
-      toast(err.message || 'تعذر تنفيذ الإجراء', true);
+      toast(err.message || 'تعذر تنفيذ الإجراء', 'err');
     }
   }
 
@@ -6781,34 +6809,78 @@
     try {
       await api('/api/chat/moderate/user', {
         method: 'POST',
-        body: JSON.stringify({ targetKey, action, durationMinutes })
+        body: { targetKey, action, durationMinutes }
       });
       toast('تم تحديث حالة المستخدم في الدردشة');
       renderCurrentView();
     } catch (err) {
-      toast(err.message || 'تعذر تنفيذ الإجراء', true);
+      toast(err.message || 'تعذر تنفيذ الإجراء', 'err');
     }
   }
 
   // ==========================================================================
   // Phase 12: Admin Notifications & Scheduled Popup Announcements Panel
   // ==========================================================================
+  function normalizeAdminDigits(raw) {
+    return String(raw ?? '')
+      .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+  }
+
+  function parseLocalDateTimeToIso(rawVal) {
+    const clean = normalizeAdminDigits(rawVal).trim();
+    if (!clean) return { iso: '', ms: 0, valid: true };
+    const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (m) {
+      const dt = new Date(
+        Number(m[1]),
+        Number(m[2]) - 1,
+        Number(m[3]),
+        Number(m[4]),
+        Number(m[5]),
+        Number(m[6] || 0),
+        0
+      );
+      if (Number.isFinite(dt.getTime()) && dt.getTime() > 0) {
+        return { iso: dt.toISOString(), ms: dt.getTime(), valid: true };
+      }
+      return { iso: '', ms: 0, valid: false };
+    }
+    const parsed = Date.parse(clean);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return { iso: new Date(parsed).toISOString(), ms: parsed, valid: true };
+    }
+    return { iso: '', ms: 0, valid: false };
+  }
+
+  function formatMsForDatetimeLocal(ms) {
+    const n = Number(ms || 0);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n);
+    const pad = (v) => String(v).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   async function renderNotificationsAdminView(el) {
     const overview = await api('/api/admin/notifications/overview');
 
     const settings = overview.settings || {};
     const announcements = Array.isArray(overview.announcements) ? overview.announcements : [];
+    const promoBanners = Array.isArray(overview.promoBanners) ? overview.promoBanners : [];
     const notifications = Array.isArray(overview.notifications) ? overview.notifications : [];
     const stats = overview.stats || {};
     const sections = Array.isArray(overview.sections) ? overview.sections : [];
     const users = Array.isArray(overview.users) ? overview.users : [];
+    const customLinesText = Array.isArray(settings.promoBannerLinesCustom) && settings.promoBannerLinesCustom.length
+      ? settings.promoBannerLinesCustom.join('\n')
+      : '';
 
     el.innerHTML = `
       <div id="admin-notifications-tab" class="admin-notif-scope">
         <div class="view-head notif-view-head">
           <div class="notif-view-head-text">
             <h2>الإشعارات والإعلانات الداخلية</h2>
-            <p class="muted">تحكم كامل بالإشعارات الفورية داخل الصفحة، إشعارات نشر المحتوى الجديد، والنوافذ الإعلانية المجدولة مع منع التكرار المزعج.</p>
+            <p class="muted">تحكم كامل بالإشعارات الفورية داخل الصفحة، سلايدر صور البنر الإعلاني المتحرك، بانرات التطبيق بالواجهة الخضراء، والنوافذ الإعلانية المجدولة.</p>
           </div>
           <button type="button" class="btn btn-sky" onclick="renderCurrentView()">↻ تحديث البيانات</button>
         </div>
@@ -6820,8 +6892,56 @@
           <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إجمالي الإشعارات</div><div class="stat-value notif-stat-value">${Number(stats.totalNotifications || 0)}</div></div>
         </div>
 
+        <div class="panel notif-panel" id="promoBannerManagerPanel">
+          <h3>🖼️ صور البنر الإعلاني المتحرك (أعلى الواجهة الخضراء)</h3>
+          <div class="form-grid notif-form-grid">
+            <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="promoBannerSliderEnabled" ${settings.showPromoBannerSlider !== false ? 'checked' : ''} /> <span>تفعيل وإظهار سلايدر البنر الإعلاني المتحرك في أعلى الواجهة الخضراء</span></label>
+            <div class="notif-field">
+              <label for="promoBannerIntervalSec">مدة التنقل التلقائي بين الصور (بالثواني — من 2 إلى 60)</label>
+              <input type="number" id="promoBannerIntervalSec" min="2" max="60" value="${Number(settings.promoBannerIntervalSec || 5)}" />
+            </div>
+            <div class="notif-field notif-field-full">
+              <label for="promoBannerLinesInput">الأسطر الترويجية المتحركة أسفل البنر (سطر لكل عبارة — اتركه فارغاً لاستخدام عبارات «استراحة الكامل» الافتراضية)</label>
+              <textarea id="promoBannerLinesInput" rows="3" maxlength="1200" placeholder="📱 التطبيق الرسمي لاستراحة الكامل | تجربة أسرع على جوالك ✨&#10;🎬 أفلام، مسلسلات، بث مباشر وبودكاست في مكان واحد 🔥&#10;⚡ مجاني 100% بدون استهلاك باقة الإنترنت">${esc(customLinesText)}</textarea>
+            </div>
+          </div>
+          <div class="notif-form-actions">
+            <button type="button" class="btn btn-primary" id="savePromoBannerSettingsBtn">حفظ إعدادات البنر المتحرك</button>
+          </div>
+
+          <div class="promo-banner-divider"></div>
+
+          <div class="form-grid notif-form-grid">
+            <div class="notif-field notif-field-full">
+              <label for="promoBannerFilesInput">رفع صور إعلانية جديدة (يمكن اختيار عدة صور معاً — PNG / JPG / WEBP / GIF حتى 6 ميجابايت للصورة)</label>
+              <input type="file" id="promoBannerFilesInput" multiple accept="image/png,image/jpeg,image/webp,image/gif" />
+              <div id="promoBannerFilesStatus" class="muted notif-image-status"></div>
+            </div>
+            <div class="notif-field">
+              <label for="promoBannerTitleInput">عنوان أو نص ترويجي اختياري للصورة</label>
+              <input type="text" id="promoBannerTitleInput" maxlength="160" placeholder="مثال: عروض استراحة الكامل الجديدة" />
+            </div>
+            <div class="notif-field">
+              <label for="promoBannerLinkInput">رابط عند النقر (اختياري — داخلي #/section/1 أو خارجي https://...)</label>
+              <input type="text" id="promoBannerLinkInput" dir="ltr" placeholder="#/section/1 أو https://..." />
+              <select id="promoBannerQuickLinkSelect" class="notif-quick-select">
+                <option value="">— أو اختر وجهة داخلية سريعة —</option>
+                <option value="#/featured">المحتوى المميز (#/featured)</option>
+                <option value="#/exclusive">الحصريات (#/exclusive)</option>
+                <option value="#/most_viewed">الأكثر مشاهدة (#/most_viewed)</option>
+                <option value="#/live">البث المباشر TV (#/live)</option>
+              </select>
+            </div>
+          </div>
+          <div class="notif-form-actions">
+            <button type="button" class="btn btn-primary" id="uploadPromoBannersBtn">⬆ رفع وإضافة صور البنر</button>
+          </div>
+
+          <div id="adminPromoBannersList" class="promo-banners-list"></div>
+        </div>
+
         <div class="panel notif-panel">
-          <h3>إعدادات التحكم العامة بالإشعارات والإعلانات</h3>
+          <h3>إعدادات التحكم العامة بالإشعارات والإعلانات وبانرات التطبيق</h3>
           <div class="form-grid notif-form-grid">
             <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="notifCfgEnabled" ${settings.notificationsEnabled !== false ? 'checked' : ''} /> <span>تفعيل نظام الإشعارات داخل الاستراحة</span></label>
             <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="notifCfgNewContent" ${settings.notifyOnNewContent !== false ? 'checked' : ''} /> <span>إشعار تلقائي عند نشر محتوى جديد</span></label>
@@ -6835,14 +6955,21 @@
               <label for="notifCfgCooldown">الفاصل الافتراضي لمنع تكرار الإعلان (بالدقائق)</label>
               <input type="number" id="notifCfgCooldown" min="0" max="43200" value="${Number(settings.popupDefaultCooldownMinutes || 1440)}" />
             </div>
+            <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="notifCfgAppPromoCard" ${settings.showAppPromoCard !== false ? 'checked' : ''} /> <span>إظهار بطاقة «تطبيق استراحة الكامل الرسمي» (الواجهة الخضراء)</span></label>
+            <label class="checkbox-row notif-checkbox-row"><input type="checkbox" id="notifCfgAppHeroCta" ${settings.showAppHeroCta !== false ? 'checked' : ''} /> <span>إظهار زر «حمّله الآن من Google Play» وزر «تنزيل التطبيق»</span></label>
+            <label class="checkbox-row notif-checkbox-row notif-field-full"><input type="checkbox" id="notifCfgAppWideBanner" ${settings.showAppWideBanner !== false ? 'checked' : ''} /> <span>إظهار بانر «اضغط هنا لتحميل تطبيق استراحة الكامل من Google Play»</span></label>
+            <div class="notif-field notif-field-full">
+              <label for="notifCfgAppPromoUrl">رابط بانرات وأزرار التطبيق (رابط خارجي https:// أو داخلي مثل #/section/1 — اتركه فارغاً لفتح نافذة التثبيت)</label>
+              <input type="text" id="notifCfgAppPromoUrl" dir="ltr" value="${esc(settings.appPromoUrl || '')}" placeholder="https://play.google.com/store/apps/details?id=... أو #/section/1" />
+            </div>
           </div>
           <div class="notif-form-actions">
-            <button type="button" class="btn btn-primary" id="saveNotifCfgBtn">حفظ إعدادات الإشعارات</button>
+            <button type="button" class="btn btn-primary" id="saveNotifCfgBtn">حفظ إعدادات الإشعارات وبانرات التطبيق</button>
           </div>
         </div>
 
         <div class="panel notif-panel">
-          <h3>إنشاء نافذة إعلان منبثقة جديدة</h3>
+          <h3 id="annFormHeading">إنشاء نافذة إعلان منبثقة جديدة</h3>
           <div class="form-grid notif-form-grid">
             <div class="notif-field">
               <label for="annTitleInput">عنوان الإعلان *</label>
@@ -6880,7 +7007,7 @@
             </div>
             <div class="notif-field">
               <label for="annStartsAtInput">وقت ظهور الإعلان (اتركه فارغاً للظهور الفوري)</label>
-              <input type="datetime-local" id="annStartsAtInput" dir="ltr" />
+              <input type="datetime-local" id="annStartsAtInput" dir="ltr" lang="en" />
             </div>
             <div class="notif-field">
               <label for="annDurationMinInput">مدة نشاط الإعلان بالدقائق (0 = مفتوح حتى إيقافه)</label>
@@ -6901,6 +7028,7 @@
           </div>
           <div class="notif-form-actions">
             <button type="button" class="btn btn-primary" id="createAnnouncementBtn">نشر / جدولة الإعلان المنبثق</button>
+            <button type="button" class="btn btn-secondary" id="cancelEditAnnouncementBtn" style="display:none;">إلغاء التعديل</button>
           </div>
         </div>
 
@@ -6967,19 +7095,300 @@
       </div>
     `;
 
-    // Populate quick sections selector safely
+    // Populate quick sections selector safely (both Announcements & Promo Banners)
     const quickSecSelect = document.getElementById('annQuickSectionSelect');
+    const bannerQuickSelect = document.getElementById('promoBannerQuickLinkSelect');
     for (const sec of sections) {
       const opt = document.createElement('option');
       opt.value = `#/section/${sec.id}`;
       opt.textContent = `قسم: ${sec.name} (#/section/${sec.id})`;
       quickSecSelect.appendChild(opt);
+      if (bannerQuickSelect) {
+        bannerQuickSelect.appendChild(opt.cloneNode(true));
+      }
     }
     quickSecSelect.addEventListener('change', () => {
       if (quickSecSelect.value) {
         document.getElementById('annInternalLinkInput').value = quickSecSelect.value;
       }
     });
+    if (bannerQuickSelect) {
+      bannerQuickSelect.addEventListener('change', () => {
+        if (bannerQuickSelect.value) {
+          document.getElementById('promoBannerLinkInput').value = bannerQuickSelect.value;
+        }
+      });
+    }
+
+    // Promo Banner Slider Settings + Multi-Image Upload & Slide Management
+    const savePromoBannerSettingsBtn = document.getElementById('savePromoBannerSettingsBtn');
+    if (savePromoBannerSettingsBtn) {
+      savePromoBannerSettingsBtn.addEventListener('click', async () => {
+        if (savePromoBannerSettingsBtn.disabled) return;
+        savePromoBannerSettingsBtn.disabled = true;
+        try {
+          const intervalVal = Math.max(2, Math.min(60, Number(normalizeAdminDigits(document.getElementById('promoBannerIntervalSec').value) || 5)));
+          const linesRaw = (document.getElementById('promoBannerLinesInput').value || '').trim();
+          await api('/api/admin/notifications/settings', {
+            method: 'PUT',
+            body: {
+              showPromoBannerSlider: document.getElementById('promoBannerSliderEnabled').checked,
+              promoBannerIntervalSec: intervalVal,
+              promoBannerLines: linesRaw
+            }
+          });
+          toast('تم حفظ إعدادات البنر الإعلاني المتحرك بنجاح');
+          await renderCurrentView();
+        } catch (err) {
+          savePromoBannerSettingsBtn.disabled = false;
+          toast(err.message || 'تعذر حفظ إعدادات البنر المتحرك', 'err');
+        }
+      });
+    }
+
+    const bannerFilesInput = document.getElementById('promoBannerFilesInput');
+    const bannerFilesStatus = document.getElementById('promoBannerFilesStatus');
+    const uploadPromoBannersBtn = document.getElementById('uploadPromoBannersBtn');
+    if (bannerFilesInput && bannerFilesStatus) {
+      bannerFilesInput.addEventListener('change', () => {
+        const files = Array.from(bannerFilesInput.files || []);
+        if (!files.length) {
+          bannerFilesStatus.textContent = '';
+          return;
+        }
+        const oversized = files.filter((f) => f.size > 6 * 1024 * 1024);
+        if (oversized.length) {
+          bannerFilesStatus.textContent = `تنبيه: ${oversized.length} صورة تتجاوز الحد الأقصى (6 ميجابايت).`;
+          return;
+        }
+        bannerFilesStatus.textContent = `تم اختيار ${files.length} صورة جاهزة للرفع.`;
+      });
+    }
+
+    function readFileAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error(`تعذر قراءة الملف: ${file.name}`));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    if (uploadPromoBannersBtn && bannerFilesInput) {
+      uploadPromoBannersBtn.addEventListener('click', async () => {
+        if (uploadPromoBannersBtn.disabled) return;
+        const files = Array.from(bannerFilesInput.files || []);
+        if (!files.length) {
+          toast('يرجى اختيار صورة واحدة أو أكثر للبنر الإعلاني أولاً', 'err');
+          bannerFilesInput.focus();
+          return;
+        }
+        if (files.some((f) => f.size > 6 * 1024 * 1024)) {
+          toast('إحدى الصور المختارة تتجاوز الحد الأقصى (6 ميجابايت)', 'err');
+          return;
+        }
+        const titleVal = (document.getElementById('promoBannerTitleInput').value || '').trim();
+        const linkVal = (document.getElementById('promoBannerLinkInput').value || '').trim();
+        uploadPromoBannersBtn.disabled = true;
+        let uploadedCount = 0;
+        try {
+          for (let i = 0; i < files.length; i += 1) {
+            if (bannerFilesStatus) {
+              bannerFilesStatus.textContent = `جاري رفع الصورة ${i + 1} من ${files.length}...`;
+            }
+            const imageDataUrl = await readFileAsDataUrl(files[i]);
+            await api('/api/admin/promo-banners', {
+              method: 'POST',
+              body: {
+                title: titleVal,
+                targetUrl: linkVal,
+                imageDataUrl,
+                isActive: true
+              }
+            });
+            uploadedCount += 1;
+          }
+          toast(uploadedCount === 1 ? 'تم رفع صورة البنر الإعلاني بنجاح' : `تم رفع ${uploadedCount} صور للبنر الإعلاني بنجاح`);
+          await renderCurrentView();
+        } catch (err) {
+          uploadPromoBannersBtn.disabled = false;
+          toast(err.message || 'تعذر رفع صور البنر الإعلاني', 'err');
+          if (uploadedCount > 0) await renderCurrentView();
+        }
+      });
+    }
+
+    const bannersListEl = document.getElementById('adminPromoBannersList');
+    if (bannersListEl) {
+      if (!promoBanners.length) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'لا توجد صور بنر مرفوعة حالياً — ستظهر البطاقة الترويجية الافتراضية لـ «استراحة الكامل» حتى ترفع صوراً هنا.';
+        bannersListEl.appendChild(empty);
+      } else {
+        promoBanners.forEach((slide, idx) => {
+          const card = document.createElement('div');
+          card.className = 'promo-banner-card';
+
+          const thumbWrap = document.createElement('div');
+          thumbWrap.className = 'promo-banner-thumb-wrap';
+          if (slide.imageUrl && /^\/uploads\/banners\/[a-zA-Z0-9._%-]+$/.test(slide.imageUrl)) {
+            const img = document.createElement('img');
+            img.src = slide.imageUrl;
+            img.alt = slide.title || `بنر ${idx + 1}`;
+            img.className = 'promo-banner-thumb';
+            img.loading = 'lazy';
+            thumbWrap.appendChild(img);
+          }
+          const orderBadge = document.createElement('span');
+          orderBadge.className = 'promo-banner-order-badge';
+          orderBadge.textContent = `#${idx + 1}`;
+          thumbWrap.appendChild(orderBadge);
+
+          const body = document.createElement('div');
+          body.className = 'promo-banner-body';
+
+          const inputsWrap = document.createElement('div');
+          inputsWrap.className = 'promo-banner-inputs';
+
+          const titleField = document.createElement('div');
+          titleField.className = 'notif-field';
+          const titleLbl = document.createElement('label');
+          titleLbl.textContent = 'عنوان / نص ترويجي';
+          const titleInp = document.createElement('input');
+          titleInp.type = 'text';
+          titleInp.maxLength = 160;
+          titleInp.value = slide.title || '';
+          titleInp.placeholder = 'عنوان اختياري يظهر مع البنر';
+          titleField.append(titleLbl, titleInp);
+
+          const linkField = document.createElement('div');
+          linkField.className = 'notif-field';
+          const linkLbl = document.createElement('label');
+          linkLbl.textContent = 'رابط النقر (داخلي أو خارجي)';
+          const linkInp = document.createElement('input');
+          linkInp.type = 'text';
+          linkInp.dir = 'ltr';
+          linkInp.value = slide.targetUrl || '';
+          linkInp.placeholder = '#/section/1 أو https://...';
+          linkField.append(linkLbl, linkInp);
+
+          inputsWrap.append(titleField, linkField);
+
+          const actions = document.createElement('div');
+          actions.className = 'promo-banner-actions';
+
+          const statusPill = document.createElement('span');
+          statusPill.className = `promo-banner-status ${slide.isActive ? 'is-active' : 'is-disabled'}`;
+          statusPill.textContent = slide.isActive ? 'مفعّلة' : 'معطّلة';
+          actions.appendChild(statusPill);
+
+          const saveSlideBtn = document.createElement('button');
+          saveSlideBtn.type = 'button';
+          saveSlideBtn.className = 'btn btn-primary';
+          saveSlideBtn.style.cssText = 'padding:5px 10px;font-size:12px;';
+          saveSlideBtn.textContent = 'حفظ التعديلات';
+          saveSlideBtn.addEventListener('click', async () => {
+            saveSlideBtn.disabled = true;
+            try {
+              await api(`/api/admin/promo-banners/${encodeURIComponent(slide.id)}`, {
+                method: 'PUT',
+                body: {
+                  title: titleInp.value.trim(),
+                  targetUrl: linkInp.value.trim()
+                }
+              });
+              toast('تم تحديث بيانات صورة البنر بنجاح');
+              await renderCurrentView();
+            } catch (err) {
+              saveSlideBtn.disabled = false;
+              toast(err.message || 'تعذر حفظ تعديل البنر', 'err');
+            }
+          });
+          actions.appendChild(saveSlideBtn);
+
+          const toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = slide.isActive ? 'btn btn-amber' : 'btn btn-green';
+          toggleBtn.style.cssText = 'padding:5px 10px;font-size:12px;';
+          toggleBtn.textContent = slide.isActive ? 'تعطيل' : 'تفعيل';
+          toggleBtn.addEventListener('click', async () => {
+            try {
+              await api(`/api/admin/promo-banners/${encodeURIComponent(slide.id)}`, {
+                method: 'PUT',
+                body: { isActive: !slide.isActive }
+              });
+              toast(slide.isActive ? 'تم تعطيل صورة البنر' : 'تم تفعيل صورة البنر');
+              await renderCurrentView();
+            } catch (err) {
+              toast(err.message || 'تعذر تغيير حالة البنر', 'err');
+            }
+          });
+          actions.appendChild(toggleBtn);
+
+          if (idx > 0) {
+            const upBtn = document.createElement('button');
+            upBtn.type = 'button';
+            upBtn.className = 'btn btn-secondary';
+            upBtn.style.cssText = 'padding:5px 9px;font-size:12px;';
+            upBtn.textContent = '▲ لأعلى';
+            upBtn.addEventListener('click', async () => {
+              const ids = promoBanners.map((s) => s.id);
+              [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+              try {
+                await api('/api/admin/promo-banners/reorder', { method: 'PUT', body: { orderedIds: ids } });
+                toast('تم تحديث ترتيب صور البنر');
+                await renderCurrentView();
+              } catch (err) {
+                toast(err.message || 'تعذر إعادة الترتيب', 'err');
+              }
+            });
+            actions.appendChild(upBtn);
+          }
+
+          if (idx < promoBanners.length - 1) {
+            const downBtn = document.createElement('button');
+            downBtn.type = 'button';
+            downBtn.className = 'btn btn-secondary';
+            downBtn.style.cssText = 'padding:5px 9px;font-size:12px;';
+            downBtn.textContent = '▼ لأسفل';
+            downBtn.addEventListener('click', async () => {
+              const ids = promoBanners.map((s) => s.id);
+              [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
+              try {
+                await api('/api/admin/promo-banners/reorder', { method: 'PUT', body: { orderedIds: ids } });
+                toast('تم تحديث ترتيب صور البنر');
+                await renderCurrentView();
+              } catch (err) {
+                toast(err.message || 'تعذر إعادة الترتيب', 'err');
+              }
+            });
+            actions.appendChild(downBtn);
+          }
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-red';
+          delBtn.style.cssText = 'padding:5px 10px;font-size:12px;';
+          delBtn.textContent = 'حذف';
+          delBtn.addEventListener('click', async () => {
+            if (!window.confirm('هل تريد حذف صورة البنر هذه نهائياً؟')) return;
+            try {
+              await api(`/api/admin/promo-banners/${encodeURIComponent(slide.id)}`, { method: 'DELETE' });
+              toast('تم حذف صورة البنر بنجاح');
+              await renderCurrentView();
+            } catch (err) {
+              toast(err.message || 'تعذر حذف صورة البنر', 'err');
+            }
+          });
+          actions.appendChild(delBtn);
+
+          body.append(inputsWrap, actions);
+          card.append(thumbWrap, body);
+          bannersListEl.appendChild(card);
+        });
+      }
+    }
 
     // Populate users dropdown safely
     const userSelect = document.getElementById('admNotifTargetUser');
@@ -6998,8 +7407,37 @@
 
     // Read uploaded announcement image as base64 Data URL
     let pendingAnnImageDataUrl = '';
+    let editingAnnouncementId = null;
     const imgInput = document.getElementById('annImageFile');
     const imgStatus = document.getElementById('annImageStatus');
+    const annFormHeading = document.getElementById('annFormHeading');
+    const createAnnouncementBtn = document.getElementById('createAnnouncementBtn');
+    const cancelEditBtn = document.getElementById('cancelEditAnnouncementBtn');
+
+    function resetAnnouncementForm() {
+      editingAnnouncementId = null;
+      pendingAnnImageDataUrl = '';
+      if (annFormHeading) annFormHeading.textContent = 'إنشاء نافذة إعلان منبثقة جديدة';
+      if (createAnnouncementBtn) createAnnouncementBtn.textContent = 'نشر / جدولة الإعلان المنبثق';
+      if (cancelEditBtn) cancelEditBtn.style.display = 'none';
+      document.getElementById('annTitleInput').value = '';
+      document.getElementById('annPrioritySelect').value = 'normal';
+      document.getElementById('annBodyInput').value = '';
+      document.getElementById('annInternalLinkInput').value = '';
+      document.getElementById('annCtaLabelInput').value = 'عرض الآن';
+      document.getElementById('annStartsAtInput').value = '';
+      document.getElementById('annDurationMinInput').value = '1440';
+      document.getElementById('annDisplaySecInput').value = '0';
+      document.getElementById('annMaxShowsInput').value = String(Number(settings.popupDefaultMaxShows || 1));
+      document.getElementById('annCooldownMinInput').value = String(Number(settings.popupDefaultCooldownMinutes || 1440));
+      imgInput.value = '';
+      imgStatus.textContent = '';
+    }
+
+    if (cancelEditBtn) {
+      cancelEditBtn.addEventListener('click', resetAnnouncementForm);
+    }
+
     imgInput.addEventListener('change', () => {
       const file = imgInput.files && imgInput.files[0];
       if (!file) {
@@ -7021,7 +7459,7 @@
       reader.readAsDataURL(file);
     });
 
-    // Save global settings handler
+    // Save global settings + Theme 2 app promo settings handler
     const saveNotifCfgBtn = document.getElementById('saveNotifCfgBtn');
     saveNotifCfgBtn.addEventListener('click', async () => {
       if (saveNotifCfgBtn.disabled) return;
@@ -7029,57 +7467,79 @@
       try {
         await api('/api/admin/notifications/settings', {
           method: 'PUT',
-          body: JSON.stringify({
+          body: {
             notificationsEnabled: document.getElementById('notifCfgEnabled').checked,
             notifyOnNewContent: document.getElementById('notifCfgNewContent').checked,
             notifyOnAutoScan: document.getElementById('notifCfgAutoScan').checked,
             popupsEnabled: document.getElementById('notifCfgPopups').checked,
-            popupDefaultMaxShows: Number(document.getElementById('notifCfgMaxShows').value || 1),
-            popupDefaultCooldownMinutes: Number(document.getElementById('notifCfgCooldown').value || 1440)
-          })
+            popupDefaultMaxShows: Number(normalizeAdminDigits(document.getElementById('notifCfgMaxShows').value) || 1),
+            popupDefaultCooldownMinutes: Number(normalizeAdminDigits(document.getElementById('notifCfgCooldown').value) || 1440),
+            showAppPromoCard: document.getElementById('notifCfgAppPromoCard').checked,
+            showAppHeroCta: document.getElementById('notifCfgAppHeroCta').checked,
+            showAppWideBanner: document.getElementById('notifCfgAppWideBanner').checked,
+            appPromoUrl: (document.getElementById('notifCfgAppPromoUrl').value || '').trim()
+          }
         });
-        toast('تم حفظ إعدادات الإشعارات والإعلانات بنجاح');
+        toast('تم حفظ إعدادات الإشعارات وبانرات التطبيق بنجاح');
         await renderCurrentView();
       } catch (err) {
         saveNotifCfgBtn.disabled = false;
-        toast(err.message || 'تعذر حفظ الإعدادات', true);
+        toast(err.message || 'تعذر حفظ الإعدادات', 'err');
       }
     });
 
-    // Create popup announcement handler
-    const createAnnouncementBtn = document.getElementById('createAnnouncementBtn');
+    // Create / Update popup announcement handler (strict JSON body + locale-safe ISO timestamp)
     createAnnouncementBtn.addEventListener('click', async () => {
       if (createAnnouncementBtn.disabled) return;
       const title = document.getElementById('annTitleInput').value.trim();
       if (!title) {
-        toast('يرجى إدخال عنوان الإعلان', true);
+        toast('حقل «عنوان الإعلان» مطلوب — يرجى إدخال عنوان الإعلان أولاً', 'err');
+        document.getElementById('annTitleInput').focus();
         return;
       }
       const startsRaw = document.getElementById('annStartsAtInput').value;
-      const startsAtMs = startsRaw ? Date.parse(startsRaw) : 0;
+      const parsedStart = parseLocalDateTimeToIso(startsRaw);
+      if (!parsedStart.valid) {
+        toast('تنسيق حقل «وقت ظهور الإعلان» غير صالح — اختر تاريخاً ووقتاً صحيحين', 'err');
+        document.getElementById('annStartsAtInput').focus();
+        return;
+      }
+      const payload = {
+        title,
+        body: document.getElementById('annBodyInput').value.trim(),
+        priority: document.getElementById('annPrioritySelect').value,
+        internalLink: document.getElementById('annInternalLinkInput').value.trim(),
+        ctaLabel: document.getElementById('annCtaLabelInput').value.trim() || 'عرض الآن',
+        startsAt: parsedStart.iso || '',
+        startsAtMs: parsedStart.ms || 0,
+        durationMinutes: Number(normalizeAdminDigits(document.getElementById('annDurationMinInput').value) || 0),
+        displaySeconds: Number(normalizeAdminDigits(document.getElementById('annDisplaySecInput').value) || 0),
+        maxShowsPerUser: Number(normalizeAdminDigits(document.getElementById('annMaxShowsInput').value) || 1),
+        cooldownMinutes: Number(normalizeAdminDigits(document.getElementById('annCooldownMinInput').value) || 0)
+      };
+      if (pendingAnnImageDataUrl) {
+        payload.imageDataUrl = pendingAnnImageDataUrl;
+      }
+
       createAnnouncementBtn.disabled = true;
       try {
-        await api('/api/admin/announcements', {
-          method: 'POST',
-          body: JSON.stringify({
-            title,
-            body: document.getElementById('annBodyInput').value.trim(),
-            priority: document.getElementById('annPrioritySelect').value,
-            internalLink: document.getElementById('annInternalLinkInput').value.trim(),
-            ctaLabel: document.getElementById('annCtaLabelInput').value.trim() || 'عرض الآن',
-            startsAtMs: Number.isFinite(startsAtMs) && startsAtMs > 0 ? startsAtMs : 0,
-            durationMinutes: Number(document.getElementById('annDurationMinInput').value || 0),
-            displaySeconds: Number(document.getElementById('annDisplaySecInput').value || 0),
-            maxShowsPerUser: Number(document.getElementById('annMaxShowsInput').value || 1),
-            cooldownMinutes: Number(document.getElementById('annCooldownMinInput').value || 0),
-            imageDataUrl: pendingAnnImageDataUrl || undefined
-          })
-        });
-        toast('تم نشر/جدولة الإعلان المنبثق بنجاح');
+        if (editingAnnouncementId) {
+          await api(`/api/admin/announcements/${encodeURIComponent(editingAnnouncementId)}`, {
+            method: 'PUT',
+            body: payload
+          });
+          toast('تم حفظ تعديلات الإعلان المنبثق بنجاح');
+        } else {
+          await api('/api/admin/announcements', {
+            method: 'POST',
+            body: payload
+          });
+          toast('تم نشر/جدولة الإعلان المنبثق بنجاح');
+        }
         await renderCurrentView();
       } catch (err) {
         createAnnouncementBtn.disabled = false;
-        toast(err.message || 'تعذر إنشاء الإعلان', true);
+        toast(err.message || 'تعذر حفظ الإعلان', 'err');
       }
     });
 
@@ -7089,7 +7549,8 @@
       if (sendAdminNotifBtn.disabled) return;
       const title = document.getElementById('admNotifTitle').value.trim();
       if (!title) {
-        toast('يرجى إدخال عنوان الإشعار', true);
+        toast('حقل «عنوان الإشعار» مطلوب — يرجى إدخال العنوان أولاً', 'err');
+        document.getElementById('admNotifTitle').focus();
         return;
       }
       const aud = audienceSelect.value;
@@ -7106,13 +7567,13 @@
       try {
         await api('/api/admin/notifications', {
           method: 'POST',
-          body: JSON.stringify(payload)
+          body: payload
         });
         toast('تم إرسال الإشعار الإداري بنجاح');
         await renderCurrentView();
       } catch (err) {
         sendAdminNotifBtn.disabled = false;
-        toast(err.message || 'تعذر إرسال الإشعار', true);
+        toast(err.message || 'تعذر إرسال الإشعار', 'err');
       }
     });
 
@@ -7195,6 +7656,32 @@
         const actions = document.createElement('div');
         actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
 
+        const editBtn = document.createElement('button');
+        editBtn.className = 'btn btn-sky';
+        editBtn.style.cssText = 'padding:5px 10px;font-size:12px;';
+        editBtn.textContent = 'تعديل';
+        editBtn.addEventListener('click', () => {
+          editingAnnouncementId = ann.id;
+          pendingAnnImageDataUrl = '';
+          if (annFormHeading) annFormHeading.textContent = `تعديل الإعلان المنبثق #${ann.id}`;
+          if (createAnnouncementBtn) createAnnouncementBtn.textContent = 'حفظ تعديلات الإعلان';
+          if (cancelEditBtn) cancelEditBtn.style.display = '';
+          document.getElementById('annTitleInput').value = ann.title || '';
+          document.getElementById('annPrioritySelect').value = ann.priority === 'important' ? 'important' : 'normal';
+          document.getElementById('annBodyInput').value = ann.body || '';
+          document.getElementById('annInternalLinkInput').value = ann.internalLink || '';
+          document.getElementById('annCtaLabelInput').value = ann.ctaLabel || 'عرض الآن';
+          document.getElementById('annStartsAtInput').value = formatMsForDatetimeLocal(ann.startsAtMs);
+          document.getElementById('annDurationMinInput').value = String(Number(ann.durationMinutes || 0));
+          document.getElementById('annDisplaySecInput').value = String(Number(ann.displaySeconds || 0));
+          document.getElementById('annMaxShowsInput').value = String(Number(ann.maxShowsPerUser || 1));
+          document.getElementById('annCooldownMinInput').value = String(Number(ann.cooldownMinutes || 0));
+          imgInput.value = '';
+          imgStatus.textContent = ann.imageUrl ? 'توجد صورة حالية مرفقة — اختر ملفاً جديداً فقط إذا أردت استبدالها' : '';
+          document.getElementById('annTitleInput').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+        actions.appendChild(editBtn);
+
         if (ann.lifecycleState === 'active' || ann.lifecycleState === 'scheduled') {
           const stopBtn = document.createElement('button');
           stopBtn.className = 'btn btn-amber';
@@ -7262,21 +7749,21 @@
 
   async function adminStopAnnouncement(id) {
     try {
-      await api(`/api/admin/announcements/${encodeURIComponent(id)}/stop`, { method: 'POST', body: '{}' });
+      await api(`/api/admin/announcements/${encodeURIComponent(id)}/stop`, { method: 'POST', body: {} });
       toast('تم إيقاف الإعلان المنبثق فوراً');
       renderCurrentView();
     } catch (err) {
-      toast(err.message || 'تعذر إيقاف الإعلان', true);
+      toast(err.message || 'تعذر إيقاف الإعلان', 'err');
     }
   }
 
   async function adminResumeAnnouncement(id) {
     try {
-      await api(`/api/admin/announcements/${encodeURIComponent(id)}/resume`, { method: 'POST', body: '{}' });
+      await api(`/api/admin/announcements/${encodeURIComponent(id)}/resume`, { method: 'POST', body: {} });
       toast('تمت إعادة تفعيل الإعلان بنجاح');
       renderCurrentView();
     } catch (err) {
-      toast(err.message || 'تعذر إعادة التفعيل', true);
+      toast(err.message || 'تعذر إعادة التفعيل', 'err');
     }
   }
 
@@ -7287,7 +7774,7 @@
       toast('تم حذف الإعلان بنجاح');
       renderCurrentView();
     } catch (err) {
-      toast(err.message || 'تعذر حذف الإعلان', true);
+      toast(err.message || 'تعذر حذف الإعلان', 'err');
     }
   }
 
@@ -7297,7 +7784,7 @@
       toast('تم حذف الإشعار');
       renderCurrentView();
     } catch (err) {
-      toast(err.message || 'تعذر حذف الإشعار', true);
+      toast(err.message || 'تعذر حذف الإشعار', 'err');
     }
   }
 

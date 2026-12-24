@@ -134,7 +134,8 @@ const {
 } = require('./lib/chat-ws');
 
 const {
-  createNotificationsService
+  createNotificationsService,
+  sanitizeAppPromoUrl
 } = require('./lib/notifications');
 
 const {
@@ -173,6 +174,7 @@ const POSTERS_DIR = APP_CONFIG.storage.postersDir;
 const FILES_UPLOAD_DIR = path.join(UPLOADS_DIR, 'files');
 const AVATARS_DIR = path.join(UPLOADS_DIR, 'avatars');
 const ANNOUNCEMENTS_DIR = path.join(UPLOADS_DIR, 'announcements');
+const BANNERS_DIR = path.join(UPLOADS_DIR, 'banners');
 const BUILTIN_THEMES_DIR = path.join(PUBLIC_DIR, 'themes');
 const THEMES_DIR = IS_PKG ? path.join(RUNTIME_DIR, 'public', 'themes') : BUILTIN_THEMES_DIR;
 const LOGS_DIR = APP_CONFIG.storage.logsDir;
@@ -186,7 +188,7 @@ const BIND_RESOLUTION = resolveBindHost(APP_CONFIG.server.bindAddress, APP_CONFI
 const HOST = BIND_RESOLUTION.bindHost;
 const PORT = APP_CONFIG.server.port;
 
-for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, ANNOUNCEMENTS_DIR, THEMES_DIR, LOGS_DIR, BACKUPS_DIR, path.dirname(PID_FILE)]) {
+for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, ANNOUNCEMENTS_DIR, BANNERS_DIR, THEMES_DIR, LOGS_DIR, BACKUPS_DIR, path.dirname(PID_FILE)]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -197,6 +199,7 @@ let activeDbPath = DB_PATH;
 let activeBackupsDir = BACKUPS_DIR;
 let activeUploadsDir = UPLOADS_DIR;
 let activePostersDir = POSTERS_DIR;
+let activeBannersDir = BANNERS_DIR;
 let activeThemesDir = THEMES_DIR;
 
 const chatEngine = createChatEngine({
@@ -209,6 +212,8 @@ const chatEngine = createChatEngine({
 const notificationsService = createNotificationsService({
   getDb: () => db,
   announcementsDir: ANNOUNCEMENTS_DIR,
+  bannersDir: BANNERS_DIR,
+  getBannersDir: () => activeBannersDir,
   broadcastEvent: (type, payload, opts) => chatEngine.broadcastSystemEvent(type, payload, opts),
   logger
 });
@@ -1546,6 +1551,9 @@ function compactCardForBrowse(card) {
       latestActivityMs: Number(card.latestActivityMs || 0),
       allowDownloads: Boolean(card.allowDownloads)
     };
+    if (Array.isArray(card.collagePosters) && card.collagePosters.length) {
+      out.collagePosters = card.collagePosters.slice(0, 6);
+    }
     if (card.mostViewedEntity) out.mostViewedEntity = card.mostViewedEntity;
     return out;
   }
@@ -2758,9 +2766,19 @@ const serveActivePosters = (req, res, next) => {
     return next();
   });
 };
+const serveActiveBanners = (req, res, next) => {
+  express.static(activeBannersDir, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
+    if (err) return next(err);
+    if (activeBannersDir !== BANNERS_DIR) {
+      return express.static(BANNERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, next);
+    }
+    return next();
+  });
+};
 app.use('/uploads/posters', serveActivePosters);
 app.use('/uploads/avatars', express.static(AVATARS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
 app.use('/uploads/announcements', express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/uploads/banners', serveActiveBanners);
 app.use('/posters', serveActivePosters);
 app.use('/assets', (req, res, next) => {
   const hasVersionToken = Boolean(req.query && req.query.v);
@@ -2849,7 +2867,7 @@ const serveActivePortalRoot = (req, res) => {
 app.get('/', serveActivePortalRoot);
 app.get('/index.html', serveActivePortalRoot);
 
-const ADMIN_UI_REV = '20261223-1';
+const ADMIN_UI_REV = '20261223-3';
 function serveAdminSpaPage(_req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
@@ -2993,6 +3011,8 @@ app.get('/api/public/config', (_req, res) => {
     const row = db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get();
     return Number(row?.cnt || 0);
   }, 15000);
+  const notifCfg = notificationsService.getNotificationSettings();
+  const activePromoBanners = notificationsService.listPromoBanners({ activeOnly: true });
   res.json({
     siteName: getSetting(db, 'site_name', 'استراحة الكامل'),
     siteSubtitle: getSetting(db, 'site_subtitle', 'المكتبة'),
@@ -3006,6 +3026,18 @@ app.get('/api/public/config', (_req, res) => {
     accentColor: getSetting(db, 'accent_color', '#00d2ff'),
     showLiveButton: getSetting(db, 'show_live_button', '1') !== '0',
     liveChannelsCount,
+    appPromo: {
+      showPromoCard: notifCfg.showAppPromoCard,
+      showHeroCta: notifCfg.showAppHeroCta,
+      showWideBanner: notifCfg.showAppWideBanner,
+      url: notifCfg.appPromoUrl
+    },
+    promoBanners: {
+      enabled: notifCfg.showPromoBannerSlider,
+      intervalSec: notifCfg.promoBannerIntervalSec,
+      lines: notifCfg.promoBannerLines,
+      slides: activePromoBanners
+    },
     showNewBadge: getSetting(db, 'show_new_badge', '1') !== '0',
     showViewsCounter: getSetting(db, 'show_views_counter', '1') !== '0',
     globalAllowDownloads: getSetting(db, 'global_allow_downloads', '1') !== '0',
@@ -3020,6 +3052,75 @@ app.get('/api/public/config', (_req, res) => {
   });
 });
 
+app.get('/api/public/promo-banners', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const notifCfg = notificationsService.getNotificationSettings();
+  const slides = notificationsService.listPromoBanners({ activeOnly: true });
+  return res.json({
+    ok: true,
+    enabled: notifCfg.showPromoBannerSlider,
+    intervalSec: notifCfg.promoBannerIntervalSec,
+    lines: notifCfg.promoBannerLines,
+    slides
+  });
+});
+
+function getSectionCollagePostersMap(visibleRows) {
+  return getCachedQuery(`sec_collage:${activePostersDir}`, () => {
+    const map = new Map();
+    const rows = db.prepare(`
+      SELECT id, section_id, item_type, custom_poster_path, selected_poster_path, disk_poster_path, full_path, external_url, disk_mtime_ms, file_size
+      FROM library_items
+      WHERE is_hidden = 0
+        AND (
+          custom_poster_path != ''
+          OR selected_poster_path != ''
+          OR disk_poster_path != ''
+          OR item_type = 'image'
+        )
+      ORDER BY is_featured DESC, id DESC
+      LIMIT 420
+    `).all();
+    for (const item of rows) {
+      const sid = Number(item.section_id);
+      if (!sid) continue;
+      let list = map.get(sid);
+      if (!list) {
+        list = [];
+        map.set(sid, list);
+      }
+      if (list.length >= 6) continue;
+      const pInfo = getItemPosterInfo(item, null, null);
+      if (pInfo && pInfo.hasPoster && pInfo.posterUrl && !list.includes(pInfo.posterUrl)) {
+        list.push(pInfo.posterUrl);
+      }
+    }
+    // Bubble child-section posters up into parent sections that have fewer than 6 collage items
+    const parentById = new Map();
+    for (const sec of visibleRows || []) {
+      if (sec.parent_id) parentById.set(Number(sec.id), Number(sec.parent_id));
+    }
+    for (const [sid, urls] of map.entries()) {
+      let pid = parentById.get(sid);
+      let hops = 0;
+      while (pid && hops < 4) {
+        let pList = map.get(pid);
+        if (!pList) {
+          pList = [];
+          map.set(pid, pList);
+        }
+        for (const u of urls) {
+          if (pList.length >= 6) break;
+          if (!pList.includes(u)) pList.push(u);
+        }
+        pid = parentById.get(pid);
+        hops += 1;
+      }
+    }
+    return map;
+  }, 15000);
+}
+
 app.get('/api/library/sections', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const authUser = getOptionalAuthUser(req);
@@ -3029,6 +3130,7 @@ app.get('/api/library/sections', (req, res) => {
     ORDER BY sort_order ASC, id ASC
   `).all().filter((row) => !isSectionEffectivelyHidden(row) && isSectionAllowedForUser(authUser, row));
 
+  const collageMap = getSectionCollagePostersMap(allVisible);
   const visibleIdSet = new Set(allVisible.map((r) => Number(r.id)));
   const byParent = new Map();
   for (const row of allVisible) {
@@ -3044,7 +3146,10 @@ app.get('/api/library/sections', (req, res) => {
     if (depth > 8) return [];
     const list = byParent.get(parentId) || [];
     return list.map((row) => {
-      const card = compactCardForBrowse(serializeSectionCard(row, false));
+      const serialized = serializeSectionCard(row, false);
+      const collagePosters = collageMap.get(Number(row.id)) || [];
+      if (collagePosters.length) serialized.collagePosters = collagePosters;
+      const card = compactCardForBrowse(serialized);
       flatSections.push({ ...card, depth });
       return {
         ...card,
@@ -5772,31 +5877,114 @@ app.get('/api/admin/notifications/overview', requireAdminAuth, requirePermission
     stoppedAnnouncements: announcements.filter((a) => a.lifecycleState === 'stopped').length,
     expiredAnnouncements: announcements.filter((a) => a.lifecycleState === 'expired').length
   };
+  const promoBanners = notificationsService.listPromoBanners();
 
-  return res.json({ ok: true, counts, stats: counts, settings, notifications, announcements, users, sections });
+  return res.json({ ok: true, counts, stats: counts, settings, notifications, announcements, promoBanners, users, sections });
 });
 
+function normalizeJsonBody(rawBody) {
+  if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)) return rawBody;
+  if (typeof rawBody === 'string' && rawBody.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (_e) { /* ignore */ }
+  }
+  return {};
+}
+
 app.put('/api/admin/notifications/settings', requireAdminAuth, requirePermission('news'), (req, res) => {
-  const settings = notificationsService.updateNotificationSettings(req.body || {}, req.adminUser.username);
-  return res.json({ ok: true, settings });
+  try {
+    const body = normalizeJsonBody(req.body);
+    const settings = notificationsService.updateNotificationSettings(body, req.adminUser.username);
+    invalidateQueryCache('setting:');
+    return res.json({ ok: true, settings });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_NOTIFICATION_SETTINGS', field: err.field || '', message: err.message });
+  }
+});
+
+// Promo Banner Slider Images Management (Theme 2 Rotating Top Banner)
+app.get('/api/admin/promo-banners', requireAdminAuth, requirePermission('news'), (_req, res) => {
+  const settings = notificationsService.getNotificationSettings();
+  const slides = notificationsService.listPromoBanners();
+  return res.json({
+    ok: true,
+    enabled: settings.showPromoBannerSlider,
+    intervalSec: settings.promoBannerIntervalSec,
+    lines: settings.promoBannerLines,
+    slides
+  });
+});
+
+app.post('/api/admin/promo-banners', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const body = normalizeJsonBody(req.body);
+    const actor = req.adminUser.displayName || req.adminUser.username;
+    if (Array.isArray(body.slides)) {
+      const created = notificationsService.createPromoBannersBatch(body.slides, actor);
+      return res.status(201).json({ ok: true, slides: created, slide: created[0] || null });
+    }
+    const slide = notificationsService.createPromoBanner(body, actor);
+    return res.status(201).json({ ok: true, slide, slides: [slide] });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_PROMO_BANNER', field: err.field || '', message: err.message });
+  }
+});
+
+app.put('/api/admin/promo-banners/reorder', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const body = normalizeJsonBody(req.body);
+    const slides = notificationsService.reorderPromoBanners(
+      body.orderedIds,
+      req.adminUser.displayName || req.adminUser.username
+    );
+    return res.json({ ok: true, slides });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_PROMO_BANNER', field: err.field || '', message: err.message });
+  }
+});
+
+app.put('/api/admin/promo-banners/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  try {
+    const body = normalizeJsonBody(req.body);
+    const slide = notificationsService.updatePromoBanner(
+      req.params.id,
+      body,
+      req.adminUser.displayName || req.adminUser.username
+    );
+    return res.json({ ok: true, slide });
+  } catch (err) {
+    return res.status(400).json({ error: 'INVALID_PROMO_BANNER', field: err.field || '', message: err.message });
+  }
+});
+
+app.delete('/api/admin/promo-banners/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
+  const deleted = notificationsService.deletePromoBanner(
+    req.params.id,
+    req.adminUser.displayName || req.adminUser.username
+  );
+  if (!deleted) return res.status(404).json({ error: 'NOT_FOUND', message: 'صورة البنر غير موجودة.' });
+  return res.json({ ok: true });
 });
 
 app.post('/api/admin/notifications', requireAdminAuth, requirePermission('news'), (req, res) => {
   try {
+    const body = normalizeJsonBody(req.body);
     const notification = notificationsService.createNotification({
-      type: req.body?.type === 'system' ? 'system' : 'admin',
-      title: req.body?.title,
-      body: req.body?.body || '',
-      level: req.body?.level || 'info',
-      internalLink: req.body?.internalLink || '',
-      targetUserId: req.body?.targetUserId || null,
-      targetRole: req.body?.targetRole || '',
+      type: body.type === 'system' ? 'system' : 'admin',
+      title: body.title,
+      body: body.body || '',
+      level: body.level || 'info',
+      internalLink: body.internalLink || '',
+      targetUserId: body.targetUserId || null,
+      targetRole: body.targetRole || '',
       createdBy: req.adminUser.displayName || req.adminUser.username
     });
     logActivity(db, req.adminUser.username, 'إرسال إشعار إداري', notification.title);
     return res.status(201).json({ ok: true, notification });
   } catch (err) {
-    return res.status(400).json({ error: 'INVALID_NOTIFICATION', message: err.message });
+    return res.status(400).json({ error: 'INVALID_NOTIFICATION', field: err.field || '', message: err.message });
   }
 });
 
@@ -5808,26 +5996,28 @@ app.delete('/api/admin/notifications/:id', requireAdminAuth, requirePermission('
 
 app.post('/api/admin/announcements', requireAdminAuth, requirePermission('news'), (req, res) => {
   try {
+    const body = normalizeJsonBody(req.body);
     const announcement = notificationsService.createAnnouncement(
-      req.body || {},
+      body,
       req.adminUser.displayName || req.adminUser.username
     );
     return res.status(201).json({ ok: true, announcement });
   } catch (err) {
-    return res.status(400).json({ error: 'INVALID_ANNOUNCEMENT', message: err.message });
+    return res.status(400).json({ error: 'INVALID_ANNOUNCEMENT', field: err.field || '', message: err.message });
   }
 });
 
 app.put('/api/admin/announcements/:id', requireAdminAuth, requirePermission('news'), (req, res) => {
   try {
+    const body = normalizeJsonBody(req.body);
     const announcement = notificationsService.updateAnnouncement(
       req.params.id,
-      req.body || {},
+      body,
       req.adminUser.displayName || req.adminUser.username
     );
     return res.json({ ok: true, announcement });
   } catch (err) {
-    return res.status(400).json({ error: 'INVALID_ANNOUNCEMENT', message: err.message });
+    return res.status(400).json({ error: 'INVALID_ANNOUNCEMENT', field: err.field || '', message: err.message });
   }
 });
 
@@ -5908,6 +6098,7 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
   const allowedKeys = new Set([
     'site_name', 'site_subtitle', 'server_host', 'server_bind_host', 'server_port',
     'default_theme', 'accent_color', 'new_badge_days', 'show_live_button',
+    'show_app_promo_card', 'show_app_hero_cta', 'show_app_wide_banner', 'app_promo_url',
     'show_new_badge', 'show_views_counter', 'enable_speed_limit',
     'global_view_speed_kbps', 'global_download_speed_kbps', 'global_allow_downloads',
     'allowed_download_extensions', 'chat_enabled', 'chat_allow_guests',
@@ -5979,6 +6170,13 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
       const cleanExts = serializeAllowedExtensions(v);
       setSetting(db, k, cleanExts);
       invalidateSearchCache();
+    } else if (k === 'app_promo_url') {
+      try {
+        const cleanPromoUrl = sanitizeAppPromoUrl(v);
+        setSetting(db, k, cleanPromoUrl);
+      } catch (promoErr) {
+        return res.status(400).json({ error: 'INVALID_APP_PROMO_URL', field: 'app_promo_url', message: promoErr.message });
+      }
     } else {
       setSetting(db, k, String(v ?? ''));
     }
@@ -8080,12 +8278,14 @@ async function startServer(options = {}) {
   activeBackupsDir = options.backupsDir ? path.resolve(options.backupsDir) : BACKUPS_DIR;
   activeUploadsDir = options.uploadsDir ? path.resolve(options.uploadsDir) : UPLOADS_DIR;
   activePostersDir = options.postersDir ? path.resolve(options.postersDir) : (options.uploadsDir ? path.join(activeUploadsDir, 'posters') : POSTERS_DIR);
+  activeBannersDir = options.bannersDir ? path.resolve(options.bannersDir) : (options.uploadsDir ? path.join(activeUploadsDir, 'banners') : BANNERS_DIR);
   activeThemesDir = options.themesDir ? path.resolve(options.themesDir) : (options.uploadsDir ? path.join(path.dirname(activeUploadsDir), 'themes') : THEMES_DIR);
   serverRuntime.skipConfigFileSave = Boolean(options.skipConfigFileSave);
   fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
   fs.mkdirSync(activeBackupsDir, { recursive: true });
   fs.mkdirSync(activeUploadsDir, { recursive: true });
   fs.mkdirSync(activePostersDir, { recursive: true });
+  fs.mkdirSync(activeBannersDir, { recursive: true });
   fs.mkdirSync(activeThemesDir, { recursive: true });
 
   db = await createDatabase(activeDbPath, SQL_WASM_PATH);

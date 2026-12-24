@@ -1047,6 +1047,19 @@ function ensureSchemaTablesInternal(db) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS promo_banner_slides (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL DEFAULT '',
+      subtitle TEXT NOT NULL DEFAULT '',
+      image_path TEXT NOT NULL,
+      target_url TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT NOT NULL DEFAULT 'الإدارة',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_promo_banner_slides_order ON promo_banner_slides(is_active, sort_order ASC, id ASC);
     CREATE INDEX IF NOT EXISTS idx_portal_themes_created ON portal_themes(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_auth_logs_created_type ON auth_logs(created_at DESC, event_type);
   `);
@@ -1614,6 +1627,13 @@ function ensureDefaultSettings(db) {
     accent_color: '#00d2ff',
     new_badge_days: '7',
     show_live_button: '1',
+    show_app_promo_card: '1',
+    show_app_hero_cta: '1',
+    show_app_wide_banner: '1',
+    app_promo_url: '',
+    show_promo_banner_slider: '1',
+    promo_banner_interval_sec: '5',
+    promo_banner_lines_json: '',
     show_new_badge: '1',
     show_views_counter: '1',
     enable_speed_limit: '0',
