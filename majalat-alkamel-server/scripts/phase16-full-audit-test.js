@@ -243,7 +243,9 @@ async function run() {
   fs.writeFileSync(path.join(movieDir, 'poster.png'), VALID_PNG);
 
   const tmpThemes = path.join(tmpDir, 'themes');
+  const tmpUploads = path.join(tmpDir, 'uploads');
   fs.mkdirSync(tmpThemes, { recursive: true });
+  fs.mkdirSync(tmpUploads, { recursive: true });
 
   const releaseServer = require(path.join(RELEASE_DIR, 'server.js'));
   const instance = await releaseServer.startServer({
@@ -256,6 +258,7 @@ async function run() {
     preserveDbNetworkSettings: true,
     dbPath: tmpDb,
     backupsDir: tmpBackups,
+    uploadsDir: tmpUploads,
     themesDir: tmpThemes
   });
 
@@ -1525,6 +1528,237 @@ async function run() {
       'Neither Theme 1 nor Theme 2 client scripts may call window.close()'
     );
     console.log('✓ 11. Real Browser History/Hash Back-Stack, Breadcrumbs, Overlay Back Closing & Scroll Restoration verified across both themes');
+
+    // 3k. Full Notifications, Popup Announcements, Promo Banner Slider & Settings ZIP Backup & Restore Lifecycle
+    const { readZipEntries } = require(path.join(RELEASE_DIR, 'lib', 'zip-archive.js'));
+
+    // Seed rich notifications tab state: active popup (with image), scheduled popup, stopped popup, 2 promo banners (ordered + active/inactive), admin notification, and custom settings
+    const zipAnnActive = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/announcements',
+      headers: { Cookie: adminCookie },
+      body: {
+        title: 'إعلان نشط للنسخ الاحتياطي',
+        body: 'نص الإعلان النشط مع صورة مرفقة',
+        imageDataUrl: pngDataUrl,
+        internalLink: '#/featured',
+        ctaLabel: 'شاهد المميز',
+        priority: 'important',
+        displaySeconds: 12,
+        maxShowsPerUser: 3,
+        cooldownMinutes: 90
+      }
+    });
+    assert.strictEqual(zipAnnActive.status, 201, `Create active popup with image failed: ${zipAnnActive.body}`);
+    const savedAnnImageUrl = zipAnnActive.json.announcement.imageUrl;
+    assert.ok(savedAnnImageUrl.startsWith('/uploads/announcements/'), 'Active popup must save image under /uploads/announcements/');
+
+    const zipAnnStopped = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/announcements',
+      headers: { Cookie: adminCookie },
+      body: { title: 'إعلان متوقف للنسخ الاحتياطي', body: 'سيتم إيقافه قبل التصدير' }
+    });
+    assert.strictEqual(zipAnnStopped.status, 201);
+    const stopAnnRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: `/api/admin/announcements/${zipAnnStopped.json.announcement.id}/stop`,
+      headers: { Cookie: adminCookie },
+      body: {}
+    });
+    assert.strictEqual(stopAnnRes.status, 200);
+
+    const zipBannersRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/promo-banners',
+      headers: { Cookie: adminCookie },
+      body: {
+        slides: [
+          { title: 'بنر النسخة الأولى', targetUrl: '#/exclusive', imageDataUrl: pngDataUrl, sortOrder: 1, isActive: true },
+          { title: 'بنر النسخة الثانية المعطل', targetUrl: 'https://example.com/alkamel-zip', imageDataUrl: pngDataUrl, sortOrder: 2, isActive: false }
+        ]
+      }
+    });
+    assert.strictEqual(zipBannersRes.status, 201);
+    const [zb1, zb2] = zipBannersRes.json.slides;
+    assert.ok(zb1.imageUrl.startsWith('/uploads/banners/'));
+
+    const zipNotifRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/notifications',
+      headers: { Cookie: adminCookie },
+      body: { title: 'إشعار إداري محفوظ بالنسخة', body: 'يجب استعادته تلقائياً بعد فك ZIP', level: 'warning', internalLink: '#/featured' }
+    });
+    assert.strictEqual(zipNotifRes.status, 201);
+
+    const zipCfgRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/notifications/settings',
+      headers: { Cookie: adminCookie },
+      body: {
+        notificationsEnabled: true,
+        notifyOnNewContent: false,
+        notifyOnAutoScan: false,
+        popupsEnabled: true,
+        popupDefaultMaxShows: 4,
+        popupDefaultCooldownMinutes: 45,
+        showAppPromoCard: false,
+        showAppHeroCta: true,
+        showAppWideBanner: false,
+        appPromoUrl: 'https://play.google.com/store/apps/details?id=com.alkamel.zipcheck',
+        showPromoBannerSlider: true,
+        promoBannerIntervalSec: 9,
+        promoBannerLines: 'سطر النسخة الأول\nسطر النسخة الثاني'
+      }
+    });
+    assert.strictEqual(zipCfgRes.status, 200);
+
+    const preExportOverview = await httpRequest({
+      port,
+      reqPath: '/api/admin/notifications/overview',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(preExportOverview.status, 200);
+    assert.ok(String(preExportOverview.headers['cache-control'] || '').includes('no-store'), 'Notifications overview must send Cache-Control: no-store');
+
+    // Export full ZIP backup and inspect embedded JSON + images
+    const fullZipExport = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/backups/zip',
+      headers: { Cookie: adminCookie },
+      body: { label: 'notif-full-sync' }
+    });
+    assert.strictEqual(fullZipExport.status, 201, `ZIP backup export failed: ${fullZipExport.body}`);
+    assert.ok(fullZipExport.json.snapshot.stats.popupAnnouncementsCount >= 3, 'ZIP stats must count popup announcements');
+    assert.strictEqual(fullZipExport.json.snapshot.stats.promoBannersCount, 2, 'ZIP stats must count promo banners');
+    assert.ok(fullZipExport.json.snapshot.stats.notificationsCount >= 2, 'ZIP stats must count notifications');
+    assert.ok(fullZipExport.json.snapshot.stats.announcementImagesCount >= 1, 'ZIP stats must count announcement images');
+    assert.ok(fullZipExport.json.snapshot.stats.bannerImagesCount >= 2, 'ZIP stats must count banner images');
+
+    const fullZipDl = await httpRequest({
+      port,
+      reqPath: fullZipExport.json.snapshot.downloadUrl,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(fullZipDl.status, 200);
+    const zipEntries = readZipEntries(fullZipDl.raw);
+    const entryNames = zipEntries.map((e) => e.name);
+    assert.ok(entryNames.includes('db/estra7ah.json'), 'ZIP must include db/estra7ah.json');
+    assert.ok(entryNames.includes('db/announcements.json'), 'ZIP must include db/announcements.json');
+    assert.ok(entryNames.includes('db/notifications.json'), 'ZIP must include db/notifications.json');
+    assert.ok(entryNames.some((n) => n.startsWith('announcements/') && n.endsWith('.png')), 'ZIP must bundle uploaded announcement images under announcements/');
+    assert.ok(entryNames.some((n) => n.startsWith('banners/') && n.endsWith('.png')), 'ZIP must bundle uploaded promo banner images under banners/');
+
+    // Wipe announcements, banners, notifications, reset settings & delete image files from disk BEFORE restoring!
+    for (const a of preExportOverview.json.announcements || []) {
+      await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/announcements/${a.id}`, headers: { Cookie: adminCookie } });
+    }
+    for (const b of preExportOverview.json.promoBanners || []) {
+      await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/promo-banners/${b.id}`, headers: { Cookie: adminCookie } });
+    }
+    for (const n of preExportOverview.json.notifications || []) {
+      await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/notifications/${n.id}`, headers: { Cookie: adminCookie } });
+    }
+    await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/notifications/settings',
+      headers: { Cookie: adminCookie },
+      body: {
+        notificationsEnabled: false,
+        popupsEnabled: false,
+        popupDefaultMaxShows: 1,
+        popupDefaultCooldownMinutes: 1440,
+        showAppPromoCard: true,
+        showAppWideBanner: true,
+        appPromoUrl: '',
+        promoBannerIntervalSec: 5,
+        promoBannerLines: ''
+      }
+    });
+
+    const wipedOverview = await httpRequest({ port, reqPath: '/api/admin/notifications/overview', headers: { Cookie: adminCookie } });
+    assert.strictEqual(wipedOverview.json.announcements.length, 0);
+    assert.strictEqual(wipedOverview.json.promoBanners.length, 0);
+    assert.strictEqual(wipedOverview.json.notifications.length, 0);
+
+    // Inject corrupted files into a copy of the ZIP to verify safe skip without hanging/failing restore
+    const entriesWithCorrupt = [
+      ...zipEntries.filter((e) => !e.isDir).map((e) => ({ name: e.name, data: e.data })),
+      { name: 'announcements/corrupt-fake.png', data: Buffer.from('not-a-real-png', 'utf8') },
+      { name: 'banners/empty-broken.jpg', data: Buffer.alloc(0) }
+    ];
+    const resilientZipBuf = createZipBuffer(entriesWithCorrupt);
+
+    const restoreNotifRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('notif-full-sync-with-corrupt.zip'),
+        'X-Restore-Job-Id': 'audit_notif_zip_restore'
+      },
+      body: resilientZipBuf
+    });
+    assert.strictEqual(restoreNotifRes.status, 200, `Notifications ZIP restore failed: ${restoreNotifRes.body}`);
+    assert.ok(restoreNotifRes.json.skippedFiles >= 2, 'Corrupted announcement/banner image files must be skipped safely');
+    assert.ok(restoreNotifRes.json.popupAnnouncementsCount >= 3, 'Restored response must report popupAnnouncementsCount');
+    assert.strictEqual(restoreNotifRes.json.promoBannersCount, 2, 'Restored response must report promoBannersCount=2');
+    assert.ok(restoreNotifRes.json.notificationsCount >= 2, 'Restored response must report notificationsCount');
+    assert.ok(restoreNotifRes.json.announcementImagesRestored >= 1, 'Announcement images must be extracted on restore');
+    assert.ok(restoreNotifRes.json.bannerImagesRestored >= 2, 'Banner images must be extracted on restore');
+    assert.ok(restoreNotifRes.json.notificationStats && restoreNotifRes.json.notificationStats.stoppedAnnouncements >= 1, 'Restore response must return live notificationStats breakdown');
+
+    // Verify immediate live overview, counters, settings, banners, and restored image HTTP serving (zero restart!)
+    const postRestoreOverview = await httpRequest({ port, reqPath: '/api/admin/notifications/overview', headers: { Cookie: adminCookie } });
+    assert.strictEqual(postRestoreOverview.status, 200);
+    assert.strictEqual(postRestoreOverview.json.stats.activeAnnouncements, preExportOverview.json.stats.activeAnnouncements);
+    assert.strictEqual(postRestoreOverview.json.stats.scheduledAnnouncements, preExportOverview.json.stats.scheduledAnnouncements);
+    assert.strictEqual(postRestoreOverview.json.stats.stoppedAnnouncements, preExportOverview.json.stats.stoppedAnnouncements);
+    assert.strictEqual(postRestoreOverview.json.stats.totalNotifications, preExportOverview.json.stats.totalNotifications);
+    assert.strictEqual(postRestoreOverview.json.settings.popupDefaultMaxShows, 4);
+    assert.strictEqual(postRestoreOverview.json.settings.popupDefaultCooldownMinutes, 45);
+    assert.strictEqual(postRestoreOverview.json.settings.notifyOnNewContent, false);
+    assert.strictEqual(postRestoreOverview.json.settings.showAppPromoCard, false);
+    assert.strictEqual(postRestoreOverview.json.settings.showAppHeroCta, true);
+    assert.strictEqual(postRestoreOverview.json.settings.showAppWideBanner, false);
+    assert.strictEqual(postRestoreOverview.json.settings.appPromoUrl, 'https://play.google.com/store/apps/details?id=com.alkamel.zipcheck');
+    assert.strictEqual(postRestoreOverview.json.settings.promoBannerIntervalSec, 9);
+    assert.strictEqual(postRestoreOverview.json.settings.promoBannerLines[0], 'سطر النسخة الأول');
+    assert.strictEqual(postRestoreOverview.json.promoBanners.length, 2);
+    assert.strictEqual(postRestoreOverview.json.promoBanners[0].title, 'بنر النسخة الأولى');
+    assert.strictEqual(postRestoreOverview.json.promoBanners[0].isActive, true);
+    assert.strictEqual(postRestoreOverview.json.promoBanners[1].title, 'بنر النسخة الثانية المعطل');
+    assert.strictEqual(postRestoreOverview.json.promoBanners[1].isActive, false);
+
+    // Verify restored announcement & banner image files are immediately served over HTTP with valid PNG header
+    const restoredAnnImg = await httpRequest({ port, reqPath: savedAnnImageUrl });
+    assert.strictEqual(restoredAnnImg.status, 200, `Restored announcement image ${savedAnnImageUrl} must return 200`);
+    assert.strictEqual(restoredAnnImg.raw[0], 0x89);
+    const restoredBannerImg = await httpRequest({ port, reqPath: postRestoreOverview.json.promoBanners[0].imageUrl });
+    assert.strictEqual(restoredBannerImg.status, 200, 'Restored promo banner image must return 200');
+    assert.strictEqual(restoredBannerImg.raw[0], 0x89);
+
+    // Verify /api/public/config cache was invalidated and immediately reflects restored appPromo & promoBanners
+    const postRestorePubCfg = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(postRestorePubCfg.status, 200);
+    assert.strictEqual(postRestorePubCfg.json.appPromo.showPromoCard, false);
+    assert.strictEqual(postRestorePubCfg.json.appPromo.url, 'https://play.google.com/store/apps/details?id=com.alkamel.zipcheck');
+    assert.strictEqual(postRestorePubCfg.json.promoBanners.intervalSec, 9);
+    assert.strictEqual(postRestorePubCfg.json.promoBanners.slides.length, 1);
+    assert.strictEqual(postRestorePubCfg.json.promoBanners.slides[0].title, 'بنر النسخة الأولى');
+    assert.ok(admHtml.includes('syncNotificationAdminCountersUi') && admHtml.includes('id="notifStatActive"'), 'admin.html must update notification counters immediately after restore');
+
+    console.log('✓ 12. Full Notifications, Popup Announcements, Promo Banner Slider, Settings & Images ZIP Backup/Restore (with corrupt-file resilience & instant cache/counter sync) verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

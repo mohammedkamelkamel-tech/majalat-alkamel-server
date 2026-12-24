@@ -199,6 +199,7 @@ let activeDbPath = DB_PATH;
 let activeBackupsDir = BACKUPS_DIR;
 let activeUploadsDir = UPLOADS_DIR;
 let activePostersDir = POSTERS_DIR;
+let activeAnnouncementsDir = ANNOUNCEMENTS_DIR;
 let activeBannersDir = BANNERS_DIR;
 let activeThemesDir = THEMES_DIR;
 
@@ -212,6 +213,7 @@ const chatEngine = createChatEngine({
 const notificationsService = createNotificationsService({
   getDb: () => db,
   announcementsDir: ANNOUNCEMENTS_DIR,
+  getAnnouncementsDir: () => activeAnnouncementsDir,
   bannersDir: BANNERS_DIR,
   getBannersDir: () => activeBannersDir,
   broadcastEvent: (type, payload, opts) => chatEngine.broadcastSystemEvent(type, payload, opts),
@@ -2939,6 +2941,15 @@ const serveActivePosters = (req, res, next) => {
     return next();
   });
 };
+const serveActiveAnnouncements = (req, res, next) => {
+  express.static(activeAnnouncementsDir, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
+    if (err) return next(err);
+    if (activeAnnouncementsDir !== ANNOUNCEMENTS_DIR) {
+      return express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, next);
+    }
+    return next();
+  });
+};
 const serveActiveBanners = (req, res, next) => {
   express.static(activeBannersDir, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
     if (err) return next(err);
@@ -2950,7 +2961,7 @@ const serveActiveBanners = (req, res, next) => {
 };
 app.use('/uploads/posters', serveActivePosters);
 app.use('/uploads/avatars', express.static(AVATARS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
-app.use('/uploads/announcements', express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' }));
+app.use('/uploads/announcements', serveActiveAnnouncements);
 app.use('/uploads/banners', serveActiveBanners);
 app.use('/posters', serveActivePosters);
 app.use('/assets', (req, res, next) => {
@@ -3040,7 +3051,7 @@ const serveActivePortalRoot = (req, res) => {
 app.get('/', serveActivePortalRoot);
 app.get('/index.html', serveActivePortalRoot);
 
-const ADMIN_UI_REV = '20261223-6';
+const ADMIN_UI_REV = '20261223-7';
 function serveAdminSpaPage(_req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
@@ -6058,6 +6069,7 @@ app.post('/api/announcements/:id/track', (req, res) => {
 
 // Admin-controlled Notifications & Announcements Management
 app.get('/api/admin/notifications/overview', requireAdminAuth, requirePermission('news'), (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const nowMs = Date.now();
   const settings = notificationsService.getNotificationSettings();
   const notifications = notificationsService.listAllNotificationsAdmin(120);
@@ -6719,13 +6731,16 @@ app.get('/api/admin/database/backup-zip', requireAdminAuth, requirePermission('d
     const snap = createZipBackupSnapshot(db, activeBackupsDir, {
       postersDir: activePostersDir,
       uploadsDir: activeUploadsDir,
+      announcementsDir: activeAnnouncementsDir,
+      bannersDir: activeBannersDir,
       label
     });
+    const totalImgs = (snap.stats.secsImagesCount || 0) + (snap.stats.extsImagesCount || 0) + (snap.stats.announcementImagesCount || 0) + (snap.stats.bannerImagesCount || 0);
     logActivity(
       db,
       req.adminUser.username,
       'تصدير نسخة احتياطية ZIP',
-      `${snap.name} (الأقسام: ${snap.stats.sectionsCount}، العناصر: ${snap.stats.itemsCount}، الصور: ${snap.stats.secsImagesCount + snap.stats.extsImagesCount})`
+      `${snap.name} (الأقسام: ${snap.stats.sectionsCount}، العناصر: ${snap.stats.itemsCount}، الإعلانات: ${snap.stats.popupAnnouncementsCount || 0}، البنرات: ${snap.stats.promoBannersCount || 0}، الإشعارات: ${snap.stats.notificationsCount || 0}، الصور: ${totalImgs})`
     );
     return res.download(snap.path, snap.name);
   } catch (err) {
@@ -6759,6 +6774,8 @@ app.post('/api/admin/database/backups', requireAdminAuth, requirePermission('dat
       ? createZipBackupSnapshot(db, activeBackupsDir, {
           postersDir: activePostersDir,
           uploadsDir: activeUploadsDir,
+          announcementsDir: activeAnnouncementsDir,
+          bannersDir: activeBannersDir,
           label
         })
       : createBackupSnapshot(db, activeBackupsDir, label);
@@ -6784,13 +6801,16 @@ app.post('/api/admin/database/backups/zip', requireAdminAuth, requirePermission(
     const snap = createZipBackupSnapshot(db, activeBackupsDir, {
       postersDir: activePostersDir,
       uploadsDir: activeUploadsDir,
+      announcementsDir: activeAnnouncementsDir,
+      bannersDir: activeBannersDir,
       label
     });
+    const totalImgs = (snap.stats.secsImagesCount || 0) + (snap.stats.extsImagesCount || 0) + (snap.stats.announcementImagesCount || 0) + (snap.stats.bannerImagesCount || 0);
     logActivity(
       db,
       req.adminUser.username,
       'إنشاء نسخة احتياطية ZIP',
-      `${snap.name} (الأقسام: ${snap.stats.sectionsCount}، العناصر: ${snap.stats.itemsCount}، الصور: ${snap.stats.secsImagesCount + snap.stats.extsImagesCount})`
+      `${snap.name} (الأقسام: ${snap.stats.sectionsCount}، العناصر: ${snap.stats.itemsCount}، الإعلانات: ${snap.stats.popupAnnouncementsCount || 0}، البنرات: ${snap.stats.promoBannersCount || 0}، الإشعارات: ${snap.stats.notificationsCount || 0}، الصور: ${totalImgs})`
     );
     res.status(201).json({
       ok: true,
@@ -6879,7 +6899,13 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     if (rawJobId) {
       setRestoreJobProgress(rawJobId, { stage: 'start', percent: 8, message: 'استلام ملف النسخة الاحتياطية...' });
     }
-    const restoreOpts = { postersDir: activePostersDir, uploadsDir: activeUploadsDir, onProgress };
+    const restoreOpts = {
+      postersDir: activePostersDir,
+      uploadsDir: activeUploadsDir,
+      announcementsDir: activeAnnouncementsDir,
+      bannersDir: activeBannersDir,
+      onProgress
+    };
     let result;
 
     if (Buffer.isBuffer(req.body) && req.body.length > 0) {
@@ -6952,6 +6978,12 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     if (rawJobId) {
       setRestoreJobProgress(rawJobId, { stage: 'done', percent: 100, message: summaryText, done: true });
     }
+    try {
+      chatEngine.broadcastSystemEvent('notifications:restored', {
+        restoredAt: Date.now(),
+        notificationStats: result.notificationStats || null
+      });
+    } catch (_wsErr) { /* non-fatal */ }
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
@@ -6961,6 +6993,12 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       subSectionsCount: verifiedSubSections,
       itemsCount: verifiedItems,
       imagesRestored: verifiedImages,
+      announcementImagesRestored: Number(result.announcementImagesRestored || 0),
+      bannerImagesRestored: Number(result.bannerImagesRestored || 0),
+      popupAnnouncementsCount: Number(result.popupAnnouncementsCount || 0),
+      promoBannersCount: Number(result.promoBannersCount || 0),
+      notificationsCount: Number(result.notificationsCount || 0),
+      notificationStats: result.notificationStats || null,
       orphanItemsCount,
       orphanWarning,
       message: summaryText,
@@ -8476,6 +8514,7 @@ async function startServer(options = {}) {
   activeBackupsDir = options.backupsDir ? path.resolve(options.backupsDir) : BACKUPS_DIR;
   activeUploadsDir = options.uploadsDir ? path.resolve(options.uploadsDir) : UPLOADS_DIR;
   activePostersDir = options.postersDir ? path.resolve(options.postersDir) : (options.uploadsDir ? path.join(activeUploadsDir, 'posters') : POSTERS_DIR);
+  activeAnnouncementsDir = options.announcementsDir ? path.resolve(options.announcementsDir) : (options.uploadsDir ? path.join(activeUploadsDir, 'announcements') : ANNOUNCEMENTS_DIR);
   activeBannersDir = options.bannersDir ? path.resolve(options.bannersDir) : (options.uploadsDir ? path.join(activeUploadsDir, 'banners') : BANNERS_DIR);
   activeThemesDir = options.themesDir ? path.resolve(options.themesDir) : (options.uploadsDir ? path.join(path.dirname(activeUploadsDir), 'themes') : THEMES_DIR);
   serverRuntime.skipConfigFileSave = Boolean(options.skipConfigFileSave);
@@ -8483,6 +8522,7 @@ async function startServer(options = {}) {
   fs.mkdirSync(activeBackupsDir, { recursive: true });
   fs.mkdirSync(activeUploadsDir, { recursive: true });
   fs.mkdirSync(activePostersDir, { recursive: true });
+  fs.mkdirSync(activeAnnouncementsDir, { recursive: true });
   fs.mkdirSync(activeBannersDir, { recursive: true });
   fs.mkdirSync(activeThemesDir, { recursive: true });
 

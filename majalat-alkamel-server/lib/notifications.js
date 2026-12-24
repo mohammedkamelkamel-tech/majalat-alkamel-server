@@ -205,9 +205,17 @@ function parsePromoBannerLines(raw) {
   return str.split(/\r?\n/).map((s) => sanitizeText(s, 180)).filter(Boolean).slice(0, 12);
 }
 
-function createNotificationsService({ getDb, announcementsDir, bannersDir, getBannersDir, broadcastEvent, logger }) {
+function createNotificationsService({ getDb, announcementsDir, getAnnouncementsDir, bannersDir, getBannersDir, broadcastEvent, logger }) {
   function db() {
     return getDb();
+  }
+
+  function resolveAnnouncementsDir() {
+    if (typeof getAnnouncementsDir === 'function') {
+      const dir = getAnnouncementsDir();
+      if (dir) return path.resolve(dir);
+    }
+    return path.resolve(announcementsDir);
   }
 
   function resolveBannersDir() {
@@ -216,7 +224,7 @@ function createNotificationsService({ getDb, announcementsDir, bannersDir, getBa
       if (dir) return path.resolve(dir);
     }
     if (bannersDir) return path.resolve(bannersDir);
-    return path.resolve(path.dirname(announcementsDir), 'banners');
+    return path.resolve(path.dirname(resolveAnnouncementsDir()), 'banners');
   }
 
   function saveAnnouncementImage(dataUrl) {
@@ -234,7 +242,7 @@ function createNotificationsService({ getDb, announcementsDir, bannersDir, getBa
     if (!hasValidImageMagicBytes(buffer, ext)) {
       throw new Error('محتوى صورة الإعلان غير صالح أو لا يطابق الصيغة المحددة.');
     }
-    const baseDir = path.resolve(announcementsDir);
+    const baseDir = resolveAnnouncementsDir();
     fs.mkdirSync(baseDir, { recursive: true });
     const fileName = `ann_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
     const fullPath = path.resolve(baseDir, fileName);
@@ -247,7 +255,7 @@ function createNotificationsService({ getDb, announcementsDir, bannersDir, getBa
 
   function deleteAnnouncementImage(fileName) {
     if (!fileName) return;
-    const baseDir = path.resolve(announcementsDir);
+    const baseDir = resolveAnnouncementsDir();
     const fullPath = path.resolve(baseDir, path.basename(String(fileName)));
     if (fullPath.startsWith(baseDir + path.sep) && fs.existsSync(fullPath)) {
       try { fs.unlinkSync(fullPath); } catch (_e) { /* ignore */ }

@@ -6251,24 +6251,50 @@
     `;
   }
 
+  function syncNotificationAdminCountersUi(stats) {
+    if (!stats || typeof stats !== 'object') return;
+    const setVal = (id, val) => {
+      const node = document.getElementById(id);
+      if (node) node.textContent = String(Math.max(0, Number(val || 0)));
+    };
+    setVal('notifStatActive', stats.activeAnnouncements);
+    setVal('notifStatScheduled', stats.scheduledAnnouncements);
+    setVal('notifStatStopped', Number(stats.stoppedAnnouncements || 0) + Number(stats.expiredAnnouncements || 0));
+    setVal('notifStatTotal', stats.totalNotifications);
+  }
+
   function resetClientDataCachesAfterRestore(restoreRes = null) {
     state.sectionParentId = null;
     state.sectionsData = null;
     state.allSectionsCache = [];
     state.dashboardData = null;
     state.permOptionsCache = null;
+    state.notificationsOverview = null;
     if (restoreRes) {
+      if (restoreRes.notificationStats) {
+        syncNotificationAdminCountersUi(restoreRes.notificationStats);
+      }
       state.lastRestoreSummary = {
         sectionsCount: Number(restoreRes.sectionsCount || 0),
         rootSectionsCount: Number(restoreRes.rootSectionsCount ?? restoreRes.sectionsCount ?? 0),
         subSectionsCount: Number(restoreRes.subSectionsCount || 0),
         itemsCount: Number(restoreRes.itemsCount || 0),
+        popupAnnouncementsCount: Number(restoreRes.popupAnnouncementsCount || 0),
+        promoBannersCount: Number(restoreRes.promoBannersCount || 0),
+        notificationsCount: Number(restoreRes.notificationsCount || 0),
         imagesRestored: Number(restoreRes.imagesRestored || 0),
         orphanItemsCount: Number(restoreRes.orphanItemsCount || 0),
         orphanWarning: String(restoreRes.orphanWarning || ''),
         message: formatRestoreSuccessMessage(restoreRes)
       };
     }
+    // Immediately refresh Notifications & Announcements counters in background so switching tabs reflects restored data without stale cache
+    api(`/api/admin/notifications/overview?_t=${Date.now()}`)
+      .then((ov) => {
+        state.notificationsOverview = ov;
+        if (ov && ov.stats) syncNotificationAdminCountersUi(ov.stats);
+      })
+      .catch(() => {});
   }
 
   async function createServerBackup() {
@@ -6286,7 +6312,13 @@
       const res = await api('/api/admin/database/backups/zip', { method: 'POST', body: { label } });
       const snap = res.snapshot || {};
       const st = snap.stats || {};
-      toast(`تم إنشاء حزمة ZIP بنجاح: ${snap.name || ''} (الأقسام: ${st.sectionsCount || 0}، العناصر: ${st.itemsCount || 0}، الصور: ${(st.secsImagesCount || 0) + (st.extsImagesCount || 0)})`);
+      const totalImgs = (st.secsImagesCount || 0) + (st.extsImagesCount || 0) + (st.announcementImagesCount || 0) + (st.bannerImagesCount || 0);
+      const extras = [];
+      if (st.popupAnnouncementsCount) extras.push(`الإعلانات: ${st.popupAnnouncementsCount}`);
+      if (st.promoBannersCount) extras.push(`البنرات: ${st.promoBannersCount}`);
+      if (st.notificationsCount) extras.push(`الإشعارات: ${st.notificationsCount}`);
+      const extraTxt = extras.length ? `، ${extras.join('، ')}` : '';
+      toast(`تم إنشاء حزمة ZIP بنجاح: ${snap.name || ''} (الأقسام: ${st.sectionsCount || 0}، العناصر: ${st.itemsCount || 0}${extraTxt}، الصور: ${totalImgs})`);
       if (autoDownload && snap.downloadUrl && snap.name) {
         downloadAuthenticatedFile(snap.downloadUrl, snap.name);
       }
@@ -6862,7 +6894,8 @@
   }
 
   async function renderNotificationsAdminView(el) {
-    const overview = await api('/api/admin/notifications/overview');
+    const overview = await api(`/api/admin/notifications/overview?_t=${Date.now()}`);
+    state.notificationsOverview = overview;
 
     const settings = overview.settings || {};
     const announcements = Array.isArray(overview.announcements) ? overview.announcements : [];
@@ -6886,10 +6919,10 @@
         </div>
 
         <div class="stats-grid notif-stats-grid">
-          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إعلانات نشطة الآن</div><div class="stat-value notif-stat-value is-green">${Number(stats.activeAnnouncements || 0)}</div></div>
-          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إعلانات مجدولة</div><div class="stat-value notif-stat-value is-sky">${Number(stats.scheduledAnnouncements || 0)}</div></div>
-          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">متوقفة أو منتهية</div><div class="stat-value notif-stat-value is-amber">${Number((stats.stoppedAnnouncements || 0) + (stats.expiredAnnouncements || 0))}</div></div>
-          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إجمالي الإشعارات</div><div class="stat-value notif-stat-value">${Number(stats.totalNotifications || 0)}</div></div>
+          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إعلانات نشطة الآن</div><div class="stat-value notif-stat-value is-green" id="notifStatActive">${Number(stats.activeAnnouncements || 0)}</div></div>
+          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إعلانات مجدولة</div><div class="stat-value notif-stat-value is-sky" id="notifStatScheduled">${Number(stats.scheduledAnnouncements || 0)}</div></div>
+          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">متوقفة أو منتهية</div><div class="stat-value notif-stat-value is-amber" id="notifStatStopped">${Number((stats.stoppedAnnouncements || 0) + (stats.expiredAnnouncements || 0))}</div></div>
+          <div class="stat-card notif-stat-card"><div class="stat-label notif-stat-label">إجمالي الإشعارات</div><div class="stat-value notif-stat-value" id="notifStatTotal">${Number(stats.totalNotifications || 0)}</div></div>
         </div>
 
         <div class="panel notif-panel" id="promoBannerManagerPanel">
