@@ -54,10 +54,13 @@ namespace AlkamelStrahaSingleExe
                 for (int i = 0; i < extraArgs.Length; i++)
                 {
                     string a = extraArgs[i] ?? "";
-                    if (a.Equals("--headless", StringComparison.OrdinalIgnoreCase) ||
-                        a.Equals("--background", StringComparison.OrdinalIgnoreCase) ||
-                        a.Equals("--cli", StringComparison.OrdinalIgnoreCase))
+                    if (a.Equals("--setup-firewall", StringComparison.OrdinalIgnoreCase))
                     {
+                        continue;
+                    }
+                    if (a.Equals("--engine-path", StringComparison.OrdinalIgnoreCase))
+                    {
+                        i++;
                         continue;
                     }
                     if (a.Equals("--port", StringComparison.OrdinalIgnoreCase) ||
@@ -2512,71 +2515,227 @@ namespace AlkamelStrahaSingleExe
             return ok ? 0 : 1;
         }
 
-        private static int RunHeadless(string baseDir, string[] args, int? cliPort)
+        private static readonly object HeadlessLogLock = new object();
+
+        private static bool TryParseValidPort(string raw, out int port)
         {
-            string err;
-            EmbeddedEngineLaunchInfo engine = EmbeddedServerRuntime.EnsureEngineReady(out err);
-            if (engine == null)
+            port = 0;
+            if (string.IsNullOrEmpty(raw)) return false;
+            int p;
+            if (!int.TryParse(raw.Trim(), out p)) return false;
+            if (p == 80 || (p >= 1024 && p <= 65535))
             {
-                try { Console.Error.WriteLine(err ?? "Embedded server engine missing."); } catch { }
-                return 1;
+                port = p;
+                return true;
             }
+            return false;
+        }
 
-            string host = "";
-            string bind = "";
-            int port = 3000;
-            ManagerSettingsStore.Load(baseDir, ref host, ref bind, ref port);
-            if (cliPort.HasValue && (cliPort.Value == 80 || (cliPort.Value >= 1024 && cliPort.Value <= 65535)))
-            {
-                port = cliPort.Value;
-            }
-
-            List<NicOption> activeNics = NetworkInterfaceHelper.DiscoverActiveNicOptions(host);
-            string resolvedHost;
-            string resolvedBind;
-            int chosenIdx;
-            NetworkInterfaceHelper.ResolveStartupSelection(
-                activeNics,
-                host,
-                bind,
-                out resolvedHost,
-                out resolvedBind,
-                out chosenIdx
-            );
-            host = resolvedHost;
-            bind = resolvedBind;
-
-            WindowsFirewallHelper.EnsureRulesSilentlyIfElevated(Application.ExecutablePath, engine.ExecutablePath, port);
-
-            ProcessStartInfo psi = new ProcessStartInfo
-            {
-                FileName = engine.ExecutablePath,
-                Arguments = engine.BuildArguments(port, args),
-                WorkingDirectory = baseDir,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.EnvironmentVariables["ALKAMEL_DATA_DIR"] = baseDir;
-            psi.EnvironmentVariables["ALKAMEL_SINGLE_EXE"] = "1";
-            psi.EnvironmentVariables["PORT"] = port.ToString();
-            psi.EnvironmentVariables["SERVER_HOST"] = host;
-            psi.EnvironmentVariables["BIND_HOST"] = bind;
-
-            Process child = null;
-            AppDomain.CurrentDomain.ProcessExit += delegate
+        private static void WriteHeadlessLog(string logFilePath, string message, bool isError)
+        {
+            if (message == null) return;
+            lock (HeadlessLogLock)
             {
                 try
                 {
-                    if (child != null && !child.HasExited) child.Kill();
+                    if (isError)
+                    {
+                        Console.Error.WriteLine(message);
+                        Console.Error.Flush();
+                    }
+                    else
+                    {
+                        Console.Out.WriteLine(message);
+                        Console.Out.Flush();
+                    }
                 }
                 catch { }
+
+                if (!string.IsNullOrEmpty(logFilePath))
+                {
+                    try
+                    {
+                        string dir = Path.GetDirectoryName(logFilePath);
+                        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                        {
+                            Directory.CreateDirectory(dir);
+                        }
+                        string prefix = isError ? "[ERR] " : "[OUT] ";
+                        File.AppendAllText(logFilePath, DateTime.UtcNow.ToString("o") + " " + prefix + message + Environment.NewLine, new UTF8Encoding(false));
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        private static string EnsureWritableDataDirectory(string preferredDir, out bool fellBack)
+        {
+            fellBack = false;
+            try
+            {
+                if (!string.IsNullOrEmpty(preferredDir))
+                {
+                    if (!Directory.Exists(preferredDir)) Directory.CreateDirectory(preferredDir);
+                    string probe = Path.Combine(preferredDir, ".alkamel-write-probe-" + Process.GetCurrentProcess().Id);
+                    File.WriteAllText(probe, "ok");
+                    try { File.Delete(probe); } catch { }
+                    return preferredDir;
+                }
+            }
+            catch { }
+
+            fellBack = true;
+            return EmbeddedServerRuntime.GetAppDataDirectory();
+        }
+
+        private static int RunHeadless(string baseDir, string[] args, int? cliPort, string cliBind)
+        {
+            string logFilePath = null;
+
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs ue)
+            {
+                string detail = ue != null && ue.ExceptionObject != null ? ue.ExceptionObject.ToString() : "Unknown fatal exception";
+                WriteHeadlessLog(logFilePath, "[HEADLESS FATAL] Unhandled exception: " + detail, true);
             };
 
-            using (child = Process.Start(psi))
+            try
             {
-                if (child == null) return 1;
-                child.WaitForExit();
-                return child.ExitCode;
+                bool fellBackDataDir;
+                string dataDir = EnsureWritableDataDirectory(baseDir, out fellBackDataDir);
+                logFilePath = Path.Combine(Path.Combine(dataDir, "logs"), "headless-startup.log");
+
+                if (fellBackDataDir)
+                {
+                    WriteHeadlessLog(logFilePath, "[HEADLESS WARN] Base directory is not writable; using fallback data directory: " + dataDir, true);
+                }
+
+                WriteHeadlessLog(logFilePath, "[HEADLESS] Preparing embedded server engine...", false);
+                string err;
+                EmbeddedEngineLaunchInfo engine = EmbeddedServerRuntime.EnsureEngineReady(out err);
+                if (engine == null)
+                {
+                    WriteHeadlessLog(logFilePath, "[HEADLESS ERROR] " + (err ?? "Embedded server engine missing."), true);
+                    return 1;
+                }
+
+                string host = "";
+                string bind = "";
+                int port = 3000;
+                ManagerSettingsStore.Load(dataDir, ref host, ref bind, ref port);
+
+                int envPort;
+                if (cliPort.HasValue && (cliPort.Value == 80 || (cliPort.Value >= 1024 && cliPort.Value <= 65535)))
+                {
+                    port = cliPort.Value;
+                }
+                else if (TryParseValidPort(Environment.GetEnvironmentVariable("PORT"), out envPort))
+                {
+                    port = envPort;
+                }
+
+                List<NicOption> activeNics = NetworkInterfaceHelper.DiscoverActiveNicOptions(host);
+                string resolvedHost;
+                string resolvedBind;
+                int chosenIdx;
+                NetworkInterfaceHelper.ResolveStartupSelection(
+                    activeNics,
+                    host,
+                    bind,
+                    out resolvedHost,
+                    out resolvedBind,
+                    out chosenIdx
+                );
+                host = resolvedHost;
+
+                // In headless mode, bind to 0.0.0.0 by default so http://127.0.0.1:<port>/api/health
+                // AND LAN interface URLs respond immediately (unless caller explicitly requested a bind host).
+                string explicitBind = !string.IsNullOrEmpty(cliBind) ? cliBind.Trim() : "";
+                if (string.IsNullOrEmpty(explicitBind))
+                {
+                    string envBind = Environment.GetEnvironmentVariable("BIND_HOST");
+                    if (string.IsNullOrEmpty(envBind)) envBind = Environment.GetEnvironmentVariable("HOST");
+                    if (!string.IsNullOrEmpty(envBind)) explicitBind = envBind.Trim();
+                }
+                bind = !string.IsNullOrEmpty(explicitBind) ? explicitBind : "0.0.0.0";
+
+                // Apply firewall rules asynchronously so netsh never delays HTTP server startup in headless/CI mode
+                string fwManagerPath = Application.ExecutablePath;
+                string fwEnginePath = engine.ExecutablePath;
+                int fwPort = port;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    WindowsFirewallHelper.EnsureRulesSilentlyIfElevated(fwManagerPath, fwEnginePath, fwPort);
+                });
+
+                string launchArgs = engine.BuildArguments(port, args);
+                WriteHeadlessLog(
+                    logFilePath,
+                    "[HEADLESS] Launching engine=" + engine.ExecutablePath + " bind=" + bind + " host=" + host + " port=" + port + " dataDir=" + dataDir,
+                    false
+                );
+
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = engine.ExecutablePath,
+                    Arguments = launchArgs,
+                    WorkingDirectory = dataDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+                psi.EnvironmentVariables["ALKAMEL_DATA_DIR"] = dataDir;
+                psi.EnvironmentVariables["ALKAMEL_SINGLE_EXE"] = "1";
+                psi.EnvironmentVariables["ALKAMEL_HEADLESS"] = "1";
+                psi.EnvironmentVariables["PORT"] = port.ToString();
+                psi.EnvironmentVariables["SERVER_HOST"] = host;
+                psi.EnvironmentVariables["BIND_HOST"] = bind;
+
+                Process child = null;
+                AppDomain.CurrentDomain.ProcessExit += delegate
+                {
+                    try
+                    {
+                        if (child != null && !child.HasExited) child.Kill();
+                    }
+                    catch { }
+                };
+
+                using (child = new Process())
+                {
+                    child.StartInfo = psi;
+                    child.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    {
+                        if (e != null && e.Data != null) WriteHeadlessLog(logFilePath, e.Data, false);
+                    };
+                    child.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    {
+                        if (e != null && e.Data != null) WriteHeadlessLog(logFilePath, e.Data, true);
+                    };
+
+                    if (!child.Start())
+                    {
+                        WriteHeadlessLog(logFilePath, "[HEADLESS ERROR] Process.Start returned false for embedded engine.", true);
+                        return 1;
+                    }
+
+                    child.BeginOutputReadLine();
+                    child.BeginErrorReadLine();
+                    child.WaitForExit();
+                    int code = child.ExitCode;
+                    if (code != 0)
+                    {
+                        WriteHeadlessLog(logFilePath, "[HEADLESS ERROR] Embedded server engine exited with code " + code, true);
+                    }
+                    return code;
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteHeadlessLog(logFilePath, "[HEADLESS FATAL] " + ex.ToString(), true);
+                return 1;
             }
         }
 
@@ -2587,6 +2746,7 @@ namespace AlkamelStrahaSingleExe
             bool headless = false;
             bool setupFirewall = false;
             string explicitEnginePath = null;
+            string cliBind = null;
             int? cliPort = null;
 
             for (int i = 0; i < args.Length; i++)
@@ -2616,6 +2776,18 @@ namespace AlkamelStrahaSingleExe
                     int p;
                     if (int.TryParse(a.Substring(7), out p)) cliPort = p;
                 }
+                else if ((a.Equals("--bind", StringComparison.OrdinalIgnoreCase) || a.Equals("--host", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
+                {
+                    cliBind = (args[++i] ?? "").Trim().Trim('"');
+                }
+                else if (a.StartsWith("--bind=", StringComparison.OrdinalIgnoreCase))
+                {
+                    cliBind = a.Substring(7).Trim().Trim('"');
+                }
+                else if (a.StartsWith("--host=", StringComparison.OrdinalIgnoreCase))
+                {
+                    cliBind = a.Substring(7).Trim().Trim('"');
+                }
             }
 
             if (setupFirewall)
@@ -2625,7 +2797,7 @@ namespace AlkamelStrahaSingleExe
 
             if (headless)
             {
-                return RunHeadless(baseDir, args, cliPort);
+                return RunHeadless(baseDir, args, cliPort, cliBind);
             }
 
             Application.EnableVisualStyles();

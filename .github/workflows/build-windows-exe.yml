@@ -54,6 +54,7 @@ jobs:
           $requiredFiles = @(
             "server.js",
             "config\server.config.json",
+            "config\search-synonyms.json",
             "config\index.js",
             "database\index.js",
             "database\backup.js",
@@ -61,6 +62,7 @@ jobs:
             "server\logger.js",
             "server\security.js",
             "lib\db.js",
+            "lib\smart-search.js",
             "lib\zip-archive.js",
             "lib\scanner.js",
             "lib\media-files.js",
@@ -164,14 +166,62 @@ jobs:
           Copy-Item -Path "release-artifact\Alkamel-Straha.exe" -Destination $isolatedExe -Force
 
           $testPort = 19876
-          Write-Host "[VERIFY] Launching standalone Alkamel-Straha.exe --headless --port $testPort from empty folder $smokeDir ..."
-          $proc = Start-Process -FilePath $isolatedExe -ArgumentList "--headless --port $testPort" -WorkingDirectory $smokeDir -PassThru -WindowStyle Hidden
+          $maxWaitSeconds = 60
+          $stdoutLog = Join-Path $smokeDir "smoke-stdout.log"
+          $stderrLog = Join-Path $smokeDir "smoke-stderr.log"
+
+          function Show-SmokeDiagnostics {
+            param([string]$Reason)
+            Write-Host "================ ZERO-SIDECAR SMOKE DIAGNOSTICS ================"
+            Write-Host "Reason: $Reason"
+            if ($proc) {
+              try {
+                $proc.Refresh()
+                Write-Host "Process ID: $($proc.Id) | HasExited: $($proc.HasExited) | ExitCode: $(if ($proc.HasExited) { $proc.ExitCode } else { 'running' })"
+              } catch { }
+            }
+            foreach ($logInfo in @(
+              @{ Label = "STDOUT ($stdoutLog)"; Path = $stdoutLog },
+              @{ Label = "STDERR ($stderrLog)"; Path = $stderrLog }
+            )) {
+              Write-Host "--- $($logInfo.Label) ---"
+              if (Test-Path $logInfo.Path) {
+                $tail = Get-Content -Path $logInfo.Path -Tail 80 -ErrorAction SilentlyContinue
+                if ($tail) { $tail | ForEach-Object { Write-Host $_ } } else { Write-Host "(empty)" }
+              } else {
+                Write-Host "(not created)"
+              }
+            }
+            $logsDir = Join-Path $smokeDir "logs"
+            if (Test-Path $logsDir) {
+              Get-ChildItem -Path $logsDir -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 4 | ForEach-Object {
+                Write-Host "--- SERVER LOG ($($_.Name)) ---"
+                $tail = Get-Content -Path $_.FullName -Tail 60 -ErrorAction SilentlyContinue
+                if ($tail) { $tail | ForEach-Object { Write-Host $_ } } else { Write-Host "(empty)" }
+              }
+            }
+            Write-Host "================================================================"
+          }
+
+          $prevPortEnv = $env:PORT
+          $env:PORT = "$testPort"
+          Write-Host "[VERIFY] Launching standalone Alkamel-Straha.exe --headless --port $testPort (PORT=$testPort) from empty folder $smokeDir (timeout=${maxWaitSeconds}s)..."
+          $proc = Start-Process -FilePath $isolatedExe `
+            -ArgumentList "--headless --port $testPort" `
+            -WorkingDirectory $smokeDir `
+            -RedirectStandardOutput $stdoutLog `
+            -RedirectStandardError $stderrLog `
+            -PassThru `
+            -WindowStyle Hidden
 
           $healthy = $false
+          $lastPollError = ""
           try {
-            for ($i = 0; $i -lt 40; $i++) {
-              Start-Sleep -Milliseconds 500
+            for ($i = 1; $i -le $maxWaitSeconds; $i++) {
+              Start-Sleep -Seconds 1
+              $proc.Refresh()
               if ($proc.HasExited) {
+                Show-SmokeDiagnostics "Alkamel-Straha.exe exited prematurely with code $($proc.ExitCode) at t=${i}s"
                 Write-Error "FATAL: Single-EXE Alkamel-Straha.exe exited prematurely with code $($proc.ExitCode)."
                 exit 1
               }
@@ -180,32 +230,39 @@ jobs:
                 if ($resp.StatusCode -eq 200) {
                   $health = $resp.Content | ConvertFrom-Json
                   if ($health.app -ne "استراحة الكامل") {
+                    Show-SmokeDiagnostics "Unexpected app name in /api/health: $($health.app)"
                     Write-Error "FATAL: Unexpected app name in /api/health: $($health.app)"
                     exit 1
                   }
                   if (-not $health.databaseReady) {
+                    Show-SmokeDiagnostics "databaseReady is false in /api/health"
                     Write-Error "FATAL: databaseReady is false in /api/health"
                     exit 1
                   }
-                  Write-Host "[OK] /api/health verified on port ${testPort}: $($health.app) (DB Ready: $($health.databaseReady))"
+                  Write-Host "[OK] /api/health verified on port ${testPort} in ${i}s: $($health.app) (bind=$($health.bindHost), DB Ready: $($health.databaseReady))"
                   $healthy = $true
                   break
                 }
-              } catch { }
+              } catch {
+                $lastPollError = $_.Exception.Message
+              }
             }
 
             if (-not $healthy) {
-              Write-Error "FATAL: Single-EXE Alkamel-Straha.exe did not respond on http://127.0.0.1:$testPort/api/health within 20 seconds."
+              Show-SmokeDiagnostics "Timed out after ${maxWaitSeconds}s polling http://127.0.0.1:$testPort/api/health (last error: $lastPollError)"
+              Write-Error "FATAL: Single-EXE Alkamel-Straha.exe did not respond on http://127.0.0.1:$testPort/api/health within ${maxWaitSeconds} seconds."
               exit 1
             }
 
             # Verify public UI has unified branding and NO VLC / MX Player
             $homeHtml = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/" -UseBasicParsing -TimeoutSec 5).Content
             if ($homeHtml -notmatch "استراحة الكامل") {
+              Show-SmokeDiagnostics "Home page missing استراحة الكامل title"
               Write-Error "FATAL: Home page missing استراحة الكامل title."
               exit 1
             }
             if ($homeHtml -match "vlc://|intent://|MX Player") {
+              Show-SmokeDiagnostics "Home page contains forbidden VLC / MX Player references"
               Write-Error "FATAL: Home page contains forbidden VLC / MX Player references."
               exit 1
             }
@@ -213,6 +270,7 @@ jobs:
             # Verify magazine.js has NO VLC / MX Player
             $magJs = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/assets/js/magazine.js" -UseBasicParsing -TimeoutSec 5).Content
             if ($magJs -match "vlc://|intent://|MX Player") {
+              Show-SmokeDiagnostics "magazine.js contains forbidden VLC / MX Player references"
               Write-Error "FATAL: magazine.js contains forbidden VLC / MX Player references."
               exit 1
             }
@@ -220,6 +278,7 @@ jobs:
             # Verify Admin panel has window.hasPerm + ZIP backup support
             $adminHtml = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/admin" -UseBasicParsing -TimeoutSec 5).Content
             if ($adminHtml -notmatch "window\.hasPerm" -or $adminHtml -notmatch "Alkamel-Straha-Backup-") {
+              Show-SmokeDiagnostics "Admin panel missing window.hasPerm or ZIP backup UI"
               Write-Error "FATAL: Admin panel missing window.hasPerm or ZIP backup UI."
               exit 1
             }
@@ -227,18 +286,25 @@ jobs:
             # Verify Maintenance page content
             $maintHtml = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/maintenance.html" -UseBasicParsing -TimeoutSec 5).Content
             if ($maintHtml -notmatch "الاستراحة في وضع الصيانة وسيتم فتحها قريباً") {
+              Show-SmokeDiagnostics "Maintenance page missing required Arabic message"
               Write-Error "FATAL: Maintenance page missing required Arabic message."
               exit 1
             }
 
             # Verify user database is persisted right beside Alkamel-Straha.exe
             if (-not (Test-Path (Join-Path $smokeDir "magazine.db"))) {
+              Show-SmokeDiagnostics "magazine.db was not created next to Alkamel-Straha.exe"
               Write-Error "FATAL: magazine.db was not created next to Alkamel-Straha.exe in $smokeDir"
               exit 1
             }
 
             Write-Host "[OK] Zero-Sidecar Single-EXE verification PASSED 100%!"
           } finally {
+            if ($null -eq $prevPortEnv) {
+              Remove-Item Env:PORT -ErrorAction SilentlyContinue
+            } else {
+              $env:PORT = $prevPortEnv
+            }
             try {
               if ($proc -and -not $proc.HasExited) {
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue

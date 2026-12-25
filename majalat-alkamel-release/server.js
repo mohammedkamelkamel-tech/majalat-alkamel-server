@@ -167,6 +167,57 @@ const {
 // ============================================================================
 // 1. Centralized Configuration & pkg-safe Runtime Paths
 // ============================================================================
+function parseCliStartupArgs(argv) {
+  const result = { port: undefined, headless: false, bindHost: undefined };
+  const list = Array.isArray(argv) ? argv : [];
+  for (let i = 0; i < list.length; i++) {
+    const arg = String(list[i] || '').trim();
+    if (arg === '--headless' || arg === '--background' || arg === '--cli') {
+      result.headless = true;
+    } else if (arg === '--port' || arg === '-p') {
+      const nextVal = list[++i];
+      const check = validateUserPort(nextVal, { allowPort80: true });
+      if (!check.valid) throw new Error(check.error);
+      result.port = check.port;
+    } else if (arg.startsWith('--port=')) {
+      const check = validateUserPort(arg.slice('--port='.length), { allowPort80: true });
+      if (!check.valid) throw new Error(check.error);
+      result.port = check.port;
+    } else if (arg === '--bind' || arg === '--host') {
+      const nextHost = String(list[++i] || '').trim();
+      if (nextHost) result.bindHost = sanitizeBindAddress(nextHost, '0.0.0.0');
+    } else if (arg.startsWith('--bind=')) {
+      const nextHost = arg.slice('--bind='.length).trim();
+      if (nextHost) result.bindHost = sanitizeBindAddress(nextHost, '0.0.0.0');
+    } else if (arg.startsWith('--host=')) {
+      const nextHost = arg.slice('--host='.length).trim();
+      if (nextHost) result.bindHost = sanitizeBindAddress(nextHost, '0.0.0.0');
+    }
+  }
+  return result;
+}
+
+let CLI_STARTUP_ARGS = { port: undefined, headless: false, bindHost: undefined };
+if (require.main === module) {
+  try {
+    CLI_STARTUP_ARGS = parseCliStartupArgs(process.argv.slice(2));
+    if (CLI_STARTUP_ARGS.port !== undefined) {
+      process.env.PORT = String(CLI_STARTUP_ARGS.port);
+    }
+    if (CLI_STARTUP_ARGS.headless) {
+      process.env.ALKAMEL_HEADLESS = '1';
+    }
+    if (CLI_STARTUP_ARGS.bindHost) {
+      process.env.BIND_HOST = CLI_STARTUP_ARGS.bindHost;
+    } else if (process.env.ALKAMEL_HEADLESS === '1' && !process.env.BIND_HOST && !process.env.HOST) {
+      process.env.BIND_HOST = '0.0.0.0';
+    }
+  } catch (err) {
+    console.error(`[ERROR] ${err && err.message ? err.message : err}`);
+    process.exit(1);
+  }
+}
+
 const APP_CONFIG = loadConfig();
 const IS_PKG = APP_CONFIG.isPkg;
 const APP_DIR = APP_CONFIG.appDir;
@@ -196,8 +247,12 @@ const BIND_RESOLUTION = resolveBindHost(APP_CONFIG.server.bindAddress, APP_CONFI
 const HOST = BIND_RESOLUTION.bindHost;
 const PORT = APP_CONFIG.server.port;
 
-for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, ANNOUNCEMENTS_DIR, BANNERS_DIR, THEMES_DIR, LOGS_DIR, BACKUPS_DIR, path.dirname(PID_FILE)]) {
-  fs.mkdirSync(dir, { recursive: true });
+for (const dir of [UPLOADS_DIR, POSTERS_DIR, FILES_UPLOAD_DIR, AVATARS_DIR, ANNOUNCEMENTS_DIR, BANNERS_DIR, THEMES_DIR, LOGS_DIR, BACKUPS_DIR, DEFAULT_LIBRARY_DIR, path.dirname(PID_FILE)]) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (dirErr) {
+    console.error(`[STARTUP DIR WARN] Could not create directory "${dir}": ${dirErr.message}`);
+  }
 }
 
 const logger = createLogger(LOGS_DIR);
@@ -9214,8 +9269,19 @@ async function startServer(options = {}) {
   ensurePrimaryMoviesSection();
   syncLibraryPathsFromSections();
 
-  serverRuntime.lastSyncSummary = syncAllAutoSections(db, { logger });
-  rebuildAllSearchIndexes(db, true);
+  try {
+    serverRuntime.lastSyncSummary = syncAllAutoSections(db, { logger });
+  } catch (scanErr) {
+    logger.error('تعذر إكمال الفحص الأولي للأقسام عند الإقلاع', scanErr);
+    console.error('[STARTUP SCAN WARN]', scanErr && scanErr.message ? scanErr.message : scanErr);
+    serverRuntime.lastSyncSummary = { sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, errors: [String(scanErr && scanErr.message ? scanErr.message : scanErr)] };
+  }
+  try {
+    rebuildAllSearchIndexes(db, true);
+  } catch (idxErr) {
+    logger.error('تعذر تحديث فهرس البحث عند الإقلاع', idxErr);
+    console.error('[STARTUP INDEX WARN]', idxErr && idxErr.message ? idxErr.message : idxErr);
+  }
   invalidateSearchCache();
 
   const savedMins = Number.parseInt(getSetting(db, 'auto_scan_interval_minutes', '0'), 10) || 0;
@@ -9224,15 +9290,49 @@ async function startServer(options = {}) {
   const effectivePort = options.port !== undefined
     ? Number(options.port)
     : sanitizePort(process.env.PORT || freshConfig.server.port, PORT);
-  const effectiveBind = options.host || bindRes.bindHost;
+  let effectiveBind = options.host || bindRes.bindHost;
   serverRuntime.port = effectivePort;
   serverRuntime.bindHost = effectiveBind;
   serverRuntime.startedAtMs = Date.now();
 
-  const server = await new Promise((resolve, reject) => {
-    const srv = app.listen(effectivePort, effectiveBind, () => resolve(srv));
-    srv.on('error', reject);
+  const tryListen = (bindAddr) => new Promise((resolve, reject) => {
+    const srv = app.listen(effectivePort, bindAddr, () => resolve(srv));
+    srv.once('error', (err) => {
+      try { srv.close(); } catch (_e) { /* ignore */ }
+      reject(err);
+    });
   });
+
+  let server;
+  const allowListenFallback = !options.host && freshConfig.server.autoFallbackBind !== false;
+  const bindCandidates = [effectiveBind];
+  if (allowListenFallback) {
+    if (!bindCandidates.includes('0.0.0.0')) bindCandidates.push('0.0.0.0');
+    if (!bindCandidates.includes('127.0.0.1')) bindCandidates.push('127.0.0.1');
+  }
+
+  let lastListenErr = null;
+  for (let i = 0; i < bindCandidates.length; i++) {
+    const candidateBind = bindCandidates[i];
+    try {
+      server = await tryListen(candidateBind);
+      effectiveBind = candidateBind;
+      serverRuntime.bindHost = effectiveBind;
+      break;
+    } catch (err) {
+      lastListenErr = err;
+      const canRetryNext = (err && (err.code === 'EADDRNOTAVAIL' || (err.code === 'EACCES' && candidateBind !== '127.0.0.1'))) && i < bindCandidates.length - 1;
+      if (canRetryNext) {
+        console.error(`[LISTEN WARN] Failed to bind ${candidateBind}:${effectivePort} (${err.code}); retrying ${bindCandidates[i + 1]}:${effectivePort}...`);
+        continue;
+      }
+      console.error(`[LISTEN ERROR] code=${err && err.code ? err.code : 'UNKNOWN'} bind=${candidateBind} port=${effectivePort} message=${err && err.message ? err.message : err}`);
+      throw err;
+    }
+  }
+  if (!server && lastListenErr) {
+    throw lastListenErr;
+  }
 
   // Optimize HTTP server for multi-device LAN streaming & concurrent connections
   server.keepAliveTimeout = freshConfig.server.keepAliveTimeoutMs || 65000;
@@ -9355,57 +9455,60 @@ async function startServer(options = {}) {
     };
     process.on('SIGINT', gracefulShutdown);
     process.on('SIGTERM', gracefulShutdown);
-    process.on('uncaughtException', (err) => {
-      logger.error('استثناء غير معالج في السيرفر (uncaughtException)', err);
-      console.error('[UNCAUGHT EXCEPTION]', err);
-    });
-    process.on('unhandledRejection', (reason) => {
-      logger.error('وعد مرفوض غير معالج (unhandledRejection)', reason instanceof Error ? reason : new Error(String(reason)));
-      console.error('[UNHANDLED REJECTION]', reason);
-    });
+    if (!serverRuntime.globalErrorHandlersAttached) {
+      serverRuntime.globalErrorHandlersAttached = true;
+      process.on('uncaughtException', (err) => {
+        logger.error('استثناء غير معالج في السيرفر (uncaughtException)', err);
+        console.error('[UNCAUGHT EXCEPTION]', err && err.stack ? err.stack : err);
+      });
+      process.on('unhandledRejection', (reason) => {
+        logger.error('وعد مرفوض غير معالج (unhandledRejection)', reason instanceof Error ? reason : new Error(String(reason)));
+        console.error('[UNHANDLED REJECTION]', reason && reason.stack ? reason.stack : reason);
+      });
+    }
   }
 
   return { app, server, port: actualPort, logger, close: closeServer };
 }
 
-function parseCliPortArg(argv) {
-  for (let i = 0; i < argv.length; i++) {
-    const arg = String(argv[i] || '').trim();
-    if (arg === '--port' || arg === '-p') {
-      const nextVal = argv[i + 1];
-      const check = validateUserPort(nextVal, { allowPort80: true });
-      if (!check.valid) throw new Error(check.error);
-      return check.port;
-    }
-    if (arg.startsWith('--port=')) {
-      const check = validateUserPort(arg.slice('--port='.length), { allowPort80: true });
-      if (!check.valid) throw new Error(check.error);
-      return check.port;
-    }
-  }
-  return undefined;
-}
-
 if (require.main === module) {
-  let cliPort;
-  try {
-    cliPort = parseCliPortArg(process.argv.slice(2));
-  } catch (err) {
-    console.error(`[ERROR] ${err.message}`);
-    process.exit(1);
-  }
+  let startupCompleted = false;
+  serverRuntime.globalErrorHandlersAttached = true;
 
-  startServer(cliPort !== undefined ? { port: cliPort } : {}).catch((err) => {
-    logger.error('فشل تشغيل سيرفر استراحة الكامل', err);
-    if (err && err.code === 'EADDRINUSE') {
-      console.error(`[FATAL] المنفذ المحدد مشغول حالياً (${err.port || process.env.PORT || PORT}). اختر منفذاً آخر مثل 3000 أو 8080 أو 8090 أو 9090 عبر setup-and-run.bat أو start-magazine.bat أو المعامل --port 8080.`);
-    } else if (err && err.code === 'EACCES') {
-      console.error('[FATAL] المنفذ المحدد يتطلب صلاحيات المسؤول (Administrator). اختر منفذاً حراً بين 1024 و 65535 مثل 3000 أو 8080 أو 8090.');
-    } else {
-      console.error('[FATAL] Failed to start Alkamel Magazine server:', err);
+  process.on('uncaughtException', (err) => {
+    logger.error('استثناء غير معالج في السيرفر (uncaughtException)', err);
+    console.error('[UNCAUGHT EXCEPTION]', err && err.stack ? err.stack : err);
+    if (!startupCompleted) {
+      process.exit(1);
     }
-    process.exit(1);
   });
+  process.on('unhandledRejection', (reason) => {
+    logger.error('وعد مرفوض غير معالج (unhandledRejection)', reason instanceof Error ? reason : new Error(String(reason)));
+    console.error('[UNHANDLED REJECTION]', reason && reason.stack ? reason.stack : reason);
+    if (!startupCompleted) {
+      process.exit(1);
+    }
+  });
+
+  const startOptions = {};
+  if (CLI_STARTUP_ARGS.port !== undefined) startOptions.port = CLI_STARTUP_ARGS.port;
+  if (CLI_STARTUP_ARGS.bindHost) startOptions.host = CLI_STARTUP_ARGS.bindHost;
+
+  startServer(startOptions)
+    .then(() => {
+      startupCompleted = true;
+    })
+    .catch((err) => {
+      logger.error('فشل تشغيل سيرفر استراحة الكامل', err);
+      if (err && err.code === 'EADDRINUSE') {
+        console.error(`[FATAL] المنفذ المحدد مشغول حالياً (${err.port || process.env.PORT || PORT}). اختر منفذاً آخر مثل 3000 أو 8080 أو 8090 أو 9090 عبر setup-and-run.bat أو start-magazine.bat أو المعامل --port 8080.`);
+      } else if (err && err.code === 'EACCES') {
+        console.error('[FATAL] المنفذ المحدد يتطلب صلاحيات المسؤول (Administrator). اختر منفذاً حراً بين 1024 و 65535 مثل 3000 أو 8080 أو 8090.');
+      } else {
+        console.error('[FATAL] Failed to start Alkamel Magazine server:', err && err.stack ? err.stack : err);
+      }
+      process.exit(1);
+    });
 }
 
-module.exports = { app, startServer };
+module.exports = { app, startServer, parseCliStartupArgs };

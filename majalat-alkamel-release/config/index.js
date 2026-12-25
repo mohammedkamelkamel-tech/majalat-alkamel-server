@@ -1,15 +1,49 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const IS_PKG = Boolean(process.pkg);
 const IS_SINGLE_EXE = IS_PKG || process.env.ALKAMEL_SINGLE_EXE === '1';
 const APP_DIR = path.resolve(__dirname, '..');
 const ENV_DATA_DIR = String(process.env.ALKAMEL_DATA_DIR || '').trim();
-const RUNTIME_DIR = ENV_DATA_DIR
-  ? path.resolve(ENV_DATA_DIR)
-  : (IS_PKG ? path.dirname(process.execPath) : APP_DIR);
+
+function resolveSafeRuntimeDir() {
+  const preferred = ENV_DATA_DIR
+    ? path.resolve(ENV_DATA_DIR)
+    : (IS_PKG ? path.dirname(process.execPath) : APP_DIR);
+
+  if (!IS_SINGLE_EXE && !ENV_DATA_DIR) {
+    return preferred;
+  }
+
+  const candidates = [preferred];
+  const localAppData = process.env.LOCALAPPDATA || process.env.APPDATA || '';
+  if (localAppData) {
+    candidates.push(path.join(localAppData, 'AlkamelStraha'));
+  }
+  candidates.push(path.join(os.tmpdir(), 'AlkamelStraha'));
+
+  for (const dir of candidates) {
+    if (!dir) continue;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const probe = path.join(dir, `.alkamel-probe-${process.pid}`);
+      fs.writeFileSync(probe, 'ok', 'utf8');
+      try { fs.unlinkSync(probe); } catch (_e) { /* ignore */ }
+      if (dir !== preferred) {
+        console.warn(`[WARN] Runtime directory "${preferred}" is not writable; using fallback "${dir}".`);
+      }
+      return dir;
+    } catch (_err) {
+      // Try next candidate
+    }
+  }
+  return preferred;
+}
+
+const RUNTIME_DIR = resolveSafeRuntimeDir();
 
 const BUNDLED_CONFIG_PATH = path.join(__dirname, 'server.config.json');
 const RUNTIME_CONFIG_PATH = (IS_PKG || Boolean(ENV_DATA_DIR))
@@ -166,9 +200,24 @@ function loadConfig() {
   loadEnvFile(path.join(RUNTIME_DIR, '.env'));
 
   const bundled = readJsonSafe(BUNDLED_CONFIG_PATH) || {};
-  const runtimeOverride = RUNTIME_CONFIG_PATH !== BUNDLED_CONFIG_PATH
-    ? (readJsonSafe(RUNTIME_CONFIG_PATH) || {})
-    : {};
+  let runtimeOverride = {};
+  if (RUNTIME_CONFIG_PATH !== BUNDLED_CONFIG_PATH) {
+    if (!fs.existsSync(RUNTIME_CONFIG_PATH)) {
+      try {
+        fs.mkdirSync(path.dirname(RUNTIME_CONFIG_PATH), { recursive: true });
+        const initialCfg = {
+          app: { ...DEFAULT_CONFIG.app, ...(bundled.app || {}) },
+          server: { ...DEFAULT_CONFIG.server, ...(bundled.server || {}) },
+          storage: { ...DEFAULT_CONFIG.storage, ...(bundled.storage || {}) },
+          windows: { ...DEFAULT_CONFIG.windows, ...(bundled.windows || {}) }
+        };
+        fs.writeFileSync(RUNTIME_CONFIG_PATH, JSON.stringify(initialCfg, null, 2) + '\n', 'utf8');
+      } catch (_err) {
+        // Non-fatal: continue safely with in-memory defaults
+      }
+    }
+    runtimeOverride = readJsonSafe(RUNTIME_CONFIG_PATH) || {};
+  }
 
   const mergedApp = {
     ...DEFAULT_CONFIG.app,
@@ -194,10 +243,12 @@ function loadConfig() {
     ...(runtimeOverride.windows || {})
   };
 
+  const isHeadless = process.env.ALKAMEL_HEADLESS === '1';
+  const explicitEnvBind = process.env.BIND_HOST || process.env.HOST || '';
   const host = sanitizeHost(process.env.SERVER_HOST || mergedServer.host, DEFAULT_CONFIG.server.host);
   const bindAddress = sanitizeBindAddress(
-    process.env.BIND_HOST || process.env.HOST || mergedServer.bindAddress,
-    DEFAULT_CONFIG.server.bindAddress
+    explicitEnvBind || (isHeadless ? '0.0.0.0' : mergedServer.bindAddress),
+    isHeadless ? '0.0.0.0' : DEFAULT_CONFIG.server.bindAddress
   );
   const port = sanitizePort(process.env.PORT || mergedServer.port, DEFAULT_CONFIG.server.port);
   const autoFallbackBind = mergedServer.autoFallbackBind !== false;
