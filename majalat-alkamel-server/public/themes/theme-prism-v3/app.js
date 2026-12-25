@@ -278,6 +278,7 @@
     }
     const res = await fetch(url, {
       credentials: 'same-origin',
+      cache: useCache ? 'default' : 'no-store',
       headers: { 'X-Device-Id': DEVICE_ID },
       signal
     });
@@ -1539,16 +1540,28 @@
 
       const stage = $('prPlayerStage');
       const dlBtn = $('prDownloadBtn');
+      const dlPausedBadge = $('prDownloadPausedBadge');
       const fsBtn = $('prFsBtn');
       const qualityBar = $('prQualityBar');
       const videos = Array.isArray(item.movieAssets?.videos) ? item.movieAssets.videos : [];
       const subtitles = Array.isArray(item.movieAssets?.subtitles) ? item.movieAssets.subtitles : [];
       const streamUrl = (videos[0] && videos[0].streamUrl) || item.streamUrl || item.mediaUrl || '';
-      const downloadUrl = (videos[0] && (videos[0].downloadUrl || videos[0].streamUrl)) || item.downloadUrl || '';
+      const downloadAllowed = item.downloadAllowed !== false;
+      const downloadUrl = downloadAllowed
+        ? ((videos[0] && videos[0].downloadUrl) || item.downloadUrl || '')
+        : '';
 
       if (dlBtn) {
         dlBtn.href = downloadUrl || '#';
-        dlBtn.classList.toggle('pr-hidden', !downloadUrl || item.downloadAllowed === false);
+        dlBtn.classList.toggle('pr-hidden', !downloadAllowed || !downloadUrl);
+      }
+      if (dlPausedBadge) {
+        const hasDownloadableMedia = Boolean(streamUrl || item.mediaUrl || Number(item.fileSize || 0) > 0 || videos.length > 0);
+        const showPaused = !downloadAllowed && hasDownloadableMedia;
+        dlPausedBadge.classList.toggle('pr-hidden', !showPaused);
+        dlPausedBadge.textContent = showPaused
+          ? `⏸ ${item.downloadBadgeText || item.downloadBlockedReason || 'التحميل متوقف مؤقتاً للمشاهدة فقط'}`
+          : '';
       }
 
       const isVideo = item.type === 'video' || item.type === 'movie' || videos.length > 0 || /\.(mp4|mkv|webm|m3u8)$/i.test(streamUrl);
@@ -1558,7 +1571,7 @@
         if (videos.length > 1) {
           qualityBar.classList.remove('pr-hidden');
           qualityBar.innerHTML = videos.map((v, idx) => (
-            `<button type="button" class="pr-quality-chip ${idx === 0 ? 'is-active' : ''}" data-quality-idx="${idx}" data-quality-url="${esc(v.streamUrl || '')}">${esc(v.quality || v.label || `جودة ${idx + 1}`)}</button>`
+            `<button type="button" class="pr-quality-chip ${idx === 0 ? 'is-active' : ''}" data-quality-idx="${idx}" data-quality-url="${esc(v.streamUrl || '')}" data-download-url="${esc(v.downloadUrl || '')}">${esc(v.quality || v.label || `جودة ${idx + 1}`)}</button>`
           )).join('');
         } else {
           qualityBar.classList.add('pr-hidden');
@@ -2123,6 +2136,11 @@
         try { vid.currentTime = curT; } catch (_e) {}
         if (!wasPaused) vid.play().catch(() => {});
       }, { once: true });
+      const dlBtn = $('prDownloadBtn');
+      if (dlBtn && state.currentItem?.downloadAllowed !== false && btn.dataset.downloadUrl) {
+        dlBtn.href = btn.dataset.downloadUrl;
+        dlBtn.classList.remove('pr-hidden');
+      }
       $('prQualityBar').querySelectorAll('.pr-quality-chip').forEach((c) => c.classList.toggle('is-active', c === btn));
     });
     $('prReportBtn')?.addEventListener('click', async () => {

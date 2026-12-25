@@ -1263,15 +1263,27 @@
 
       const stage = document.getElementById('sgPlayerStage');
       const dlBtn = document.getElementById('sgDownloadBtn');
+      const dlPausedBadge = document.getElementById('sgDownloadPausedBadge');
       const fsBtn = document.getElementById('sgFsBtn');
       const videos = Array.isArray(item.movieAssets?.videos) ? item.movieAssets.videos : [];
       const subtitles = Array.isArray(item.movieAssets?.subtitles) ? item.movieAssets.subtitles : [];
       const streamUrl = (videos[0] && videos[0].streamUrl) || item.streamUrl || item.mediaUrl || '';
-      const downloadUrl = (videos[0] && (videos[0].downloadUrl || videos[0].streamUrl)) || item.downloadUrl || '';
+      const downloadAllowed = item.downloadAllowed !== false;
+      const downloadUrl = downloadAllowed
+        ? ((videos[0] && videos[0].downloadUrl) || item.downloadUrl || '')
+        : '';
 
       if (dlBtn) {
         dlBtn.href = downloadUrl || '#';
-        dlBtn.classList.toggle('sg-hidden', !downloadUrl || item.downloadAllowed === false);
+        dlBtn.classList.toggle('sg-hidden', !downloadAllowed || !downloadUrl);
+      }
+      if (dlPausedBadge) {
+        const hasDownloadableMedia = Boolean(streamUrl || item.mediaUrl || Number(item.fileSize || 0) > 0 || videos.length > 0);
+        const showPaused = !downloadAllowed && hasDownloadableMedia;
+        dlPausedBadge.classList.toggle('sg-hidden', !showPaused);
+        dlPausedBadge.textContent = showPaused
+          ? `⏸ ${item.downloadBadgeText || item.downloadBlockedReason || 'التحميل متوقف مؤقتاً للمشاهدة فقط'}`
+          : '';
       }
 
       const isVideo = item.type === 'video' || item.type === 'movie' || videos.length > 0 || /\.(mp4|mkv|webm|m3u8)$/i.test(streamUrl);

@@ -4497,20 +4497,122 @@
   }
 
   // ==========================================================================
-  // 9. VIEW: Speed & Downloads Control
+  // 9. VIEW: Speed & Downloads Control + Scheduled Download Pause
   // ==========================================================================
+  const SPEED_WEEKDAYS_AR = [
+    { id: 6, label: 'السبت' },
+    { id: 0, label: 'الأحد' },
+    { id: 1, label: 'الاثنين' },
+    { id: 2, label: 'الثلاثاء' },
+    { id: 3, label: 'الأربعاء' },
+    { id: 4, label: 'الخميس' },
+    { id: 5, label: 'الجمعة' }
+  ];
+
+  function buildDownloadPolicyBannerHtml(policy) {
+    const p = policy || {};
+    const sched = p.schedule || {};
+    const serverClock = sched.serverTimeNow
+      ? `توقيت السيرفر: ${esc(sched.serverDayLabelAr || '')} — الساعة <strong class="ltr">${esc(sched.serverTimeNow)}</strong>`
+      : '';
+    let bg = 'rgba(16,185,129,0.12)';
+    let border = 'rgba(16,185,129,0.38)';
+    let color = '#34d399';
+    let icon = '✅';
+    let title = 'التحميل المباشر مفعّل حالياً في جميع الأقسام';
+    let sub = sched.enabled && Array.isArray(sched.dayLabelsAr) && sched.dayLabelsAr.length
+      ? `الجدولة مفعّلة: يتوقف التحميل تلقائياً من <span class="ltr">${esc(sched.startTime || '20:00')}</span> إلى <span class="ltr">${esc(sched.endTime || '23:59')}</span> (${esc(sched.dayLabelsAr.join('، '))})`
+      : 'الجدولة الزمنية لإيقاف التحميل متوقفة حالياً — التحميل متاح وفق إعدادات الأقسام.';
+
+    if (p.globalAllowDownloads === false || p.code === 'DOWNLOADS_DISABLED_GLOBAL') {
+      bg = 'rgba(239,68,68,0.14)';
+      border = 'rgba(248,113,113,0.45)';
+      color = '#fca5a5';
+      icon = '⛔';
+      title = 'التحميل متوقف عاماً على مستوى المنصة (للمشاهدة فقط)';
+      sub = 'زر «تحميل مباشر» مخفي ومسارات التنزيل محظورة من الخادم لجميع الأقسام حتى إعادة التفعيل.';
+    } else if (p.isPausedBySchedule || p.code === 'DOWNLOADS_PAUSED_BY_SCHEDULE') {
+      bg = 'rgba(245,158,11,0.15)';
+      border = 'rgba(251,191,36,0.50)';
+      color = '#fcd34d';
+      icon = '⏸';
+      title = `متوقف بالجدولة حتى الساعة ${esc(p.pausedUntil || sched.endTime || '')}`;
+      sub = 'التحميل المباشر متوقف حالياً للمشاهدة فقط في جميع الأقسام، وسيعود تلقائياً فور انتهاء الوقت المحدد.';
+    }
+
+    return `
+      <div style="padding:12px 14px; border-radius:12px; background:${bg}; border:1px solid ${border}; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+        <div>
+          <div style="font-weight:800; font-size:14px; color:${color};">${icon} الحالة الحالية: ${title}</div>
+          <div style="font-size:12.5px; color:var(--muted); margin-top:4px;">${sub}</div>
+        </div>
+        ${serverClock ? `<div class="pill pill-slate" style="font-size:12px;">🕒 ${serverClock}</div>` : ''}
+      </div>
+    `;
+  }
+
+  function startSpeedStatusAutoRefresh() {
+    if (state.speedStatusTimer) {
+      clearInterval(state.speedStatusTimer);
+      state.speedStatusTimer = null;
+    }
+    state.speedStatusTimer = setInterval(async () => {
+      if (state.view !== 'speed') {
+        clearInterval(state.speedStatusTimer);
+        state.speedStatusTimer = null;
+        return;
+      }
+      const host = document.getElementById('spLiveStatusBanner');
+      if (!host) return;
+      try {
+        const res = await api('/api/admin/speed/status');
+        if (res && res.downloadPolicy && state.view === 'speed') {
+          host.innerHTML = buildDownloadPolicyBannerHtml(res.downloadPolicy);
+        }
+      } catch (_e) { /* non-fatal */ }
+    }, 20000);
+  }
+
+  function applyDownloadSchedulePreset(mode) {
+    const selected = mode === 'weekend'
+      ? new Set([4, 5])
+      : (mode === 'weekdays' ? new Set([6, 0, 1, 2, 3]) : new Set([0, 1, 2, 3, 4, 5, 6]));
+    document.querySelectorAll('input[data-sched-day]').forEach((cb) => {
+      const id = Number(cb.getAttribute('data-sched-day'));
+      cb.checked = selected.has(id);
+    });
+  }
+
   async function renderSpeedView(el) {
-    const [{ settings }, sections] = await Promise.all([
+    const [settingsRes, sections] = await Promise.all([
       api('/api/admin/settings'),
       loadAllSectionsCache()
     ]);
+    const settings = settingsRes.settings || {};
+    const dlPolicy = settingsRes.downloadPolicy || {};
+    const sched = dlPolicy.schedule || {};
+    const selectedDaysSet = new Set(
+      Array.isArray(sched.days)
+        ? sched.days.map((d) => Number(d))
+        : String(settings.download_pause_schedule_days ?? '0,1,2,3,4,5,6')
+            .split(/[\s,;،]+/)
+            .map((x) => Number.parseInt(x, 10))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+    );
+    const schedEnabled = settings.download_pause_schedule_enabled === '1' || Boolean(sched.enabled);
+    const schedStart = settings.download_pause_schedule_start || sched.startTime || '20:00';
+    const schedEnd = settings.download_pause_schedule_end || sched.endTime || '23:59';
 
     el.innerHTML = `
       <div class="page-head">
         <div>
           <div class="page-title">التحكم بالسرعة والتنزيل</div>
-          <div class="page-desc">تحديد سقف فعلي لسرعة المشاهدة والتنزيل (KB/s) على مستوى السيرفر أو لكل قسم بشكل مستقل</div>
+          <div class="page-desc">إدارة موحّدة لسرعة المشاهدة والتنزيل، صلاحية التحميل المباشر في جميع الأقسام، وجدولة إيقاف التحميل التلقائية</div>
         </div>
+      </div>
+
+      <div id="spLiveStatusBanner" style="margin-bottom:14px;">
+        ${buildDownloadPolicyBannerHtml(dlPolicy)}
       </div>
 
       <div class="panel">
@@ -4524,8 +4626,8 @@
         </div>
         <div class="switch-row">
           <div>
-            <div class="switch-label">السماح بالتنزيلات على مستوى المنصة</div>
-            <div class="switch-hint">إيقاف هذا الخيار يعطل التحميل المباشر لجميع المشتركين</div>
+            <div class="switch-label">السماح بالتنزيل على مستوى المنصة</div>
+            <div class="switch-hint">إيقاف هذا الخيار يعطل زر التحميل المباشر ويمنع التنزيل من الخادم في جميع الأقسام الحالية والجديدة</div>
           </div>
           <label class="switch"><input id="spGlobalDl" type="checkbox" ${settings.global_allow_downloads !== '0' ? 'checked' : ''} /><span class="slider"></span></label>
         </div>
@@ -4547,15 +4649,79 @@
         <button class="btn btn-green" onclick="saveGlobalSpeed()">حفظ إعدادات السرعة والتنزيل</button>
       </div>
 
+      <div class="panel" id="spDownloadSchedulePanel">
+        <div class="panel-title">
+          <span>⏰ جدولة إيقاف التحميل</span>
+          <span class="pill ${dlPolicy.isPausedBySchedule ? 'pill-amber' : (schedEnabled ? 'pill-sky' : 'pill-slate')}">
+            ${dlPolicy.isPausedBySchedule ? `متوقف حتى ${esc(schedEnd)}` : (schedEnabled ? 'الجدولة مفعّلة' : 'الجدولة متوقفة')}
+          </span>
+        </div>
+        <div class="switch-row">
+          <div>
+            <div class="switch-label">تفعيل جدولة إيقاف التحميل التلقائية</div>
+            <div class="switch-hint">عند دخول الوقت المحدد في الأيام المختارة يتوقف التحميل المباشر فعلياً (للمشاهدة فقط) ويعود تلقائياً عند انتهاء الوقت دون تدخل يدوي.</div>
+          </div>
+          <label class="switch"><input id="spSchedEnabled" type="checkbox" ${schedEnabled ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+
+        <div class="field" style="margin-top:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <label style="margin:0;">أيام الأسبوع المشمولة بالإيقاف</label>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-ghost" onclick="applyDownloadSchedulePreset('all')">كل الأيام</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="applyDownloadSchedulePreset('weekdays')">أيام الأسبوع</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="applyDownloadSchedulePreset('weekend')">الخميس والجمعة</button>
+            </div>
+          </div>
+          <div id="spSchedDaysWrap" style="display:flex; gap:8px; flex-wrap:wrap;">
+            ${SPEED_WEEKDAYS_AR.map((day) => `
+              <label style="display:inline-flex; align-items:center; gap:6px; padding:7px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(15,23,42,0.55); cursor:pointer; font-size:13px; font-weight:700;">
+                <input type="checkbox" data-sched-day="${day.id}" style="width:16px; height:16px; accent-color:var(--sky);" ${selectedDaysSet.has(day.id) ? 'checked' : ''} />
+                <span>${day.label}</span>
+              </label>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top:12px;">
+          <div class="field">
+            <label for="spSchedStart">وقت بداية إيقاف التحميل (24 ساعة)</label>
+            <input id="spSchedStart" class="input ltr" type="time" value="${esc(schedStart)}" />
+          </div>
+          <div class="field">
+            <label for="spSchedEnd">وقت نهاية إيقاف التحميل (24 ساعة)</label>
+            <input id="spSchedEnd" class="input ltr" type="time" value="${esc(schedEnd)}" />
+          </div>
+        </div>
+        <div class="switch-hint" style="margin-bottom:12px;">
+          يتم حساب الجدولة حسب توقيت السيرفر المحلي (${esc(sched.effectiveTimezone || 'توقيت السيرفر')} — الآن <strong class="ltr">${esc(sched.serverTimeNow || '')}</strong>)، ويدعم أيضاً الفترات الممتدة بعد منتصف الليل (مثل 22:00 إلى 02:00). وتُحفظ الجدولة تلقائياً ضمن النسخ الاحتياطي ZIP.
+        </div>
+        <button id="spSaveScheduleBtn" class="btn btn-amber" onclick="saveDownloadSchedule()">💾 حفظ جدولة إيقاف التحميل</button>
+      </div>
+
       <div class="panel">
         <div class="panel-title"><span>تخصيص السرعة والتنزيل لكل قسم</span></div>
+        <div class="switch-hint" style="margin-bottom:10px;">
+          أي قسم جديد يُضاف في الإدارة يرث تلقائياً سياسة التحميل الموحّدة (الإعداد العام + الجدولة الزمنية + القسم الأب) ما لم يتم تعطيله صراحةً هنا.
+        </div>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>القسم</th><th>سرعة المشاهدة KB/s</th><th>سرعة التنزيل KB/s</th><th>المطبّق فعلياً</th><th>التنزيلات</th><th>إجراءات</th></tr>
+              <tr><th>القسم</th><th>سرعة المشاهدة KB/s</th><th>سرعة التنزيل KB/s</th><th>المطبّق فعلياً</th><th>التنزيلات</th><th>الحالة الفعلية</th><th>إجراءات</th></tr>
             </thead>
             <tbody>
-              ${sections.map((s) => `
+              ${sections.map((s) => {
+                const effOk = s.effectiveAllowDownloads !== false;
+                const statusBadge = effOk
+                  ? '<span class="pill pill-green">مفعّل</span>'
+                  : (s.downloadPolicyCode === 'DOWNLOADS_PAUSED_BY_SCHEDULE'
+                    ? '<span class="pill pill-amber">متوقف بالجدولة</span>'
+                    : (s.downloadPolicyCode === 'DOWNLOADS_DISABLED_GLOBAL'
+                      ? '<span class="pill pill-red">معطّل عاماً</span>'
+                      : (!s.allowDownloads
+                        ? '<span class="pill pill-amber">معطّل للقسم</span>'
+                        : '<span class="pill pill-amber">موروث معطّل</span>')));
+                return `
                 <tr>
                   <td><strong>${esc(s.title)}</strong></td>
                   <td><input id="sv_${s.id}" class="input ltr" style="width:110px; padding:7px 10px;" type="number" min="0" value="${s.streamSpeedKbps ?? s.viewSpeedKbps ?? 0}" /></td>
@@ -4565,35 +4731,82 @@
                     تنزيل: <strong>${Number(s.effectiveDownloadSpeedKbps || 0) > 0 ? s.effectiveDownloadSpeedKbps + ' KB/s' : 'مفتوحة'}</strong>
                   </td>
                   <td><input id="sa_${s.id}" type="checkbox" style="width:18px; height:18px; accent-color:var(--green);" ${s.allowDownloads ? 'checked' : ''} /></td>
+                  <td>${statusBadge}</td>
                   <td style="display:flex; gap:6px; flex-wrap:wrap;">
                     <button class="btn btn-sm btn-sky" onclick="saveSectionSpeed(${s.id})">حفظ</button>
                     <button class="btn btn-sm btn-ghost" onclick="runRealSectionSpeedTest(${s.id}, 'stream', document.getElementById('spTestOut'))">اختبار بث</button>
                     <button class="btn btn-sm btn-ghost" onclick="runRealSectionSpeedTest(${s.id}, 'download', document.getElementById('spTestOut'))">اختبار تحميل</button>
                   </td>
                 </tr>
-              `).join('')}
+              `;
+              }).join('')}
             </tbody>
           </table>
         </div>
         <div id="spTestOut" style="margin-top:10px; font-size:12.5px; font-weight:700; color:var(--muted);"></div>
       </div>
     `;
+    startSpeedStatusAutoRefresh();
+  }
+
+  function collectDownloadScheduleFormPayload() {
+    const enabled = Boolean(document.getElementById('spSchedEnabled')?.checked);
+    const days = Array.from(document.querySelectorAll('input[data-sched-day]:checked'))
+      .map((cb) => Number.parseInt(cb.getAttribute('data-sched-day'), 10))
+      .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+      .sort((a, b) => a - b);
+    const start = String(document.getElementById('spSchedStart')?.value || '20:00').trim();
+    const end = String(document.getElementById('spSchedEnd')?.value || '23:59').trim();
+    return {
+      download_pause_schedule_enabled: enabled ? '1' : '0',
+      download_pause_schedule_days: days.join(','),
+      download_pause_schedule_start: start,
+      download_pause_schedule_end: end
+    };
+  }
+
+  async function saveDownloadSchedule() {
+    try {
+      const payload = collectDownloadScheduleFormPayload();
+      if (payload.download_pause_schedule_enabled === '1' && !payload.download_pause_schedule_days) {
+        return toast('يرجى تحديد يوم واحد على الأقل عند تفعيل جدولة إيقاف التحميل', 'err');
+      }
+      if (!/^\d{2}:\d{2}$/.test(payload.download_pause_schedule_start) || !/^\d{2}:\d{2}$/.test(payload.download_pause_schedule_end)) {
+        return toast('يرجى إدخال وقت بداية ونهاية صحيحين بصيغة 24 ساعة (HH:MM)', 'err');
+      }
+      const res = await api('/api/admin/settings', {
+        method: 'PUT',
+        body: payload
+      });
+      state.allSectionsCache = [];
+      const host = document.getElementById('spLiveStatusBanner');
+      if (host && res.downloadPolicy) {
+        host.innerHTML = buildDownloadPolicyBannerHtml(res.downloadPolicy);
+      }
+      toast('تم حفظ جدولة إيقاف التحميل وتطبيقها فوراً بنجاح');
+      renderCurrentView();
+    } catch (err) { toast(err.message, 'err'); }
   }
 
   async function saveGlobalSpeed() {
     try {
-      await api('/api/admin/settings', {
+      const res = await api('/api/admin/settings', {
         method: 'PUT',
         body: {
           enable_speed_limit: document.getElementById('spEnable').checked ? '1' : '0',
           global_allow_downloads: document.getElementById('spGlobalDl').checked ? '1' : '0',
           global_view_speed_kbps: String(Math.max(0, Number(document.getElementById('spViewKbps').value || 0))),
           global_download_speed_kbps: String(Math.max(0, Number(document.getElementById('spDlKbps').value || 0))),
-          allowed_download_extensions: String(document.getElementById('spAllowedExts')?.value || '').trim()
+          allowed_download_extensions: String(document.getElementById('spAllowedExts')?.value || '').trim(),
+          ...collectDownloadScheduleFormPayload()
         }
       });
       state.allSectionsCache = [];
-      toast('تم حفظ إعدادات السرعة وأنواع الملفات المسموح بتنزيلها بنجاح');
+      const host = document.getElementById('spLiveStatusBanner');
+      if (host && res.downloadPolicy) {
+        host.innerHTML = buildDownloadPolicyBannerHtml(res.downloadPolicy);
+      }
+      toast('تم حفظ إعدادات السرعة والتنزيل والجدولة بنجاح');
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
   }
@@ -4612,7 +4825,7 @@
         }
       });
       state.allSectionsCache = [];
-      toast('تم تحديث سرعة القسم وتطبيقها فعلياً بنجاح');
+      toast('تم تحديث سرعة وصلاحية التنزيل للقسم وتطبيقها فعلياً بنجاح');
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
   }
@@ -6341,40 +6554,99 @@
     return `${baseMsg}${safety}`;
   }
 
-  function setRestoreProgressUi(visible, percent = 0, label = '') {
+  function setRestoreProgressUi(visible, percent = 0, label = '', isError = false) {
     const box = document.getElementById('restoreProgressBox');
     const fill = document.getElementById('restoreProgressFill');
     const txt = document.getElementById('restoreProgressLabel');
     const pct = document.getElementById('restoreProgressPct');
     const btn = document.getElementById('restoreUploadBtn');
-    if (box) box.style.display = visible ? 'block' : 'none';
+    if (box) {
+      box.style.display = visible ? 'block' : 'none';
+      if (isError) {
+        box.style.background = 'rgba(239,68,68,0.14)';
+        box.style.borderColor = 'rgba(248,113,113,0.55)';
+      } else {
+        box.style.background = 'rgba(14,165,233,0.10)';
+        box.style.borderColor = 'rgba(56,189,248,0.35)';
+      }
+    }
     const clamped = Math.max(0, Math.min(100, Math.round(Number(percent || 0))));
-    if (fill) fill.style.width = `${clamped}%`;
-    if (pct) pct.textContent = `${clamped}%`;
-    if (txt && label) txt.textContent = label;
-    if (btn) btn.disabled = Boolean(visible);
+    if (fill) {
+      fill.style.width = `${clamped}%`;
+      fill.style.background = isError
+        ? 'linear-gradient(90deg, #ef4444, #f97316)'
+        : 'linear-gradient(90deg, #0ea5e9, #10b981)';
+    }
+    if (pct) {
+      pct.textContent = isError ? 'خطأ' : `${clamped}%`;
+      pct.style.color = isError ? '#fca5a5' : '#e2e8f0';
+    }
+    if (txt && label) {
+      txt.textContent = label;
+      txt.style.color = isError ? '#fca5a5' : '#7dd3fc';
+    }
+    if (btn) btn.disabled = Boolean(visible && !isError && clamped < 100);
   }
 
   function startRestoreProgressPolling(jobId) {
     let active = true;
+    let inFlight = false;
+    let consecutiveFailures = 0;
     const timer = setInterval(async () => {
-      if (!active) return;
+      if (!active || inFlight) return;
+      inFlight = true;
       try {
-        const res = await fetch(`/api/admin/database/restore/progress/${encodeURIComponent(jobId)}`, {
+        const res = await fetch(`/api/admin/database/restore/progress/${encodeURIComponent(jobId)}?_t=${Date.now()}`, {
           credentials: 'same-origin',
+          cache: 'no-store',
           headers: { 'X-Requested-With': 'XMLHttpRequest' }
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= 12 && active) {
+            active = false;
+            clearInterval(timer);
+            setRestoreProgressUi(true, 100, `❌ تعذر متابعة حالة الاستعادة (HTTP ${res.status}) — يرجى التحقق وإعادة المحاولة`, true);
+          }
+          return;
+        }
+        consecutiveFailures = 0;
         const p = await res.json().catch(() => null);
         if (p && active) {
-          setRestoreProgressUi(true, Number(p.percent || 10), p.message || 'جاري الاستعادة...');
+          const isError = p.stage === 'error' || Boolean(p.error);
+          if (isError) {
+            active = false;
+            clearInterval(timer);
+            const errMsg = p.error || p.message || 'فشلت عملية الاستعادة';
+            setRestoreProgressUi(true, Number(p.percent || 100), `❌ ${errMsg}`, true);
+            return;
+          }
+          let displayLabel = p.message || 'جاري الاستعادة...';
+          if (
+            p.stage === 'extract_images' &&
+            Number.isFinite(Number(p.total)) &&
+            Number(p.total) > 0 &&
+            !String(displayLabel).includes('/')
+          ) {
+            displayLabel = `${displayLabel} (${Number(p.processed || 0)} / ${Number(p.total)})`;
+          }
+          setRestoreProgressUi(true, Number(p.percent || 10), displayLabel, false);
           if (p.done) {
             active = false;
             clearInterval(timer);
           }
         }
-      } catch (_e) { /* non-fatal */ }
-    }, 240);
+      } catch (_e) {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 16 && active) {
+          active = false;
+          clearInterval(timer);
+          setRestoreProgressUi(true, 100, '❌ انقطع الاتصال بالسيرفر أثناء متابعة الاستعادة', true);
+        }
+      } finally {
+        inFlight = false;
+      }
+    }, 220);
     return () => {
       active = false;
       clearInterval(timer);
@@ -6384,7 +6656,7 @@
   async function restoreServerBackup(name) {
     if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم التحقق من صحة الملف وحفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
     const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    setRestoreProgressUi(true, 8, `جاري استعادة النسخة «${name}»...`);
+    setRestoreProgressUi(true, 8, `جاري استعادة النسخة «${name}»...`, false);
     const stopPolling = startRestoreProgressPolling(jobId);
     try {
       const res = await api('/api/admin/database/restore', {
@@ -6392,13 +6664,13 @@
         body: { backupName: name, jobId }
       });
       stopPolling();
-      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!');
+      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false);
       resetClientDataCachesAfterRestore(res);
       toast(formatRestoreSuccessMessage(res));
       renderCurrentView();
     } catch (err) {
       stopPolling();
-      setRestoreProgressUi(false, 0, '');
+      setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true);
       toast(err.message, 'err');
     }
   }
@@ -6423,7 +6695,7 @@
     if (!confirm(`استعادة البيانات من الملف «${file.name}»؟ سيتم التحقق من محتوى الملف وحفظ نسخة أمان تلقائية للوضع الحالي أولاً.`)) return;
 
     const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    setRestoreProgressUi(true, 5, 'جاري رفع ملف النسخة الاحتياطية...');
+    setRestoreProgressUi(true, 5, 'جاري رفع ملف النسخة الاحتياطية...', false);
     let stopPolling = null;
 
     try {
@@ -6431,6 +6703,7 @@
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/admin/database/restore', true);
         xhr.withCredentials = true;
+        xhr.timeout = 180000;
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
         xhr.setRequestHeader('X-Backup-File-Name', encodeURIComponent(file.name));
@@ -6439,11 +6712,11 @@
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable && ev.total > 0) {
             const upPct = Math.min(25, Math.max(5, Math.round((ev.loaded / ev.total) * 25)));
-            setRestoreProgressUi(true, upPct, `جاري رفع الملف (${Math.round((ev.loaded / ev.total) * 100)}%)...`);
+            setRestoreProgressUi(true, upPct, `جاري رفع الملف (${Math.round((ev.loaded / ev.total) * 100)}%)...`, false);
           }
         };
         xhr.upload.onload = () => {
-          setRestoreProgressUi(true, 28, 'تم الرفع — جاري تحليل واستيراد البيانات...');
+          setRestoreProgressUi(true, 28, 'تم الرفع — جاري تحليل واستيراد البيانات...', false);
           if (!stopPolling) stopPolling = startRestoreProgressPolling(jobId);
         };
         xhr.onload = () => {
@@ -6455,19 +6728,20 @@
             reject(new Error(parsed.error || `فشلت الاستعادة (HTTP ${xhr.status})`));
           }
         };
+        xhr.ontimeout = () => reject(new Error('انتهت مهلة انتظار السيرفر أثناء الاستعادة — يرجى المحاولة مرة أخرى.'));
         xhr.onerror = () => reject(new Error('تعذر الاتصال بالسيرفر أثناء رفع ملف النسخة الاحتياطية.'));
         xhr.send(file);
       });
 
       if (stopPolling) stopPolling();
-      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!');
+      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false);
       resetClientDataCachesAfterRestore(data);
       if (input) input.value = '';
       toast(formatRestoreSuccessMessage(data));
       renderCurrentView();
     } catch (err) {
       if (stopPolling) stopPolling();
-      setRestoreProgressUi(false, 0, '');
+      setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true);
       toast(err.message, 'err');
     }
   }

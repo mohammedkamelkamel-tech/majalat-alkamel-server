@@ -8,7 +8,7 @@ const path = require('path');
 // ============================================================================
 
 const DEFAULT_ALLOWED_DOWNLOAD_EXTENSIONS = [
-  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv',
+  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp',
   '.mp3', '.m4a', '.wav', '.ogg', '.flac', '.aac',
   '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif',
   '.pdf', '.txt', '.md', '.csv', '.json', '.xml',
@@ -47,7 +47,7 @@ const AUDIO_EXTENSIONS = new Set([
 ]);
 
 const VIDEO_EXTENSIONS = new Set([
-  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv'
+  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp'
 ]);
 
 // Bounded LRU cache for image metadata (dimensions + ETag + stat) — NEVER stores image bytes in RAM

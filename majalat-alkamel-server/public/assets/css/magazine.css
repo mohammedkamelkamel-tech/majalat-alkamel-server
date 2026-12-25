@@ -3400,6 +3400,20 @@ html.has-pseudo-fullscreen .modal-card .modal-body {
   font-weight: 600;
 }
 
+.download-paused-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  color: #fcd34d;
+  font-size: 0.83rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
 /* Floating Resumable Download Manager Tray */
 .download-tray {
   position: fixed;

@@ -1478,6 +1478,20 @@ html.sg-has-pseudo-fs .sg-modal-card {
   flex-wrap: wrap;
   gap: 7px;
   margin-bottom: 10px;
+  align-items: center;
+}
+
+.sg-dl-paused-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+  font-size: 12.5px;
+  font-weight: 700;
 }
 
 .sg-ctrl-btn {

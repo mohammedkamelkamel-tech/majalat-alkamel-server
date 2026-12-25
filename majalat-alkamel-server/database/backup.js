@@ -42,8 +42,17 @@ const SAFE_SETTINGS_ALLOWLIST = new Set([
   'announcement_ticker',
   'view_speed_kbps',
   'download_speed_kbps',
+  'enable_speed_limit',
+  'global_allow_downloads',
+  'global_view_speed_kbps',
   'global_stream_speed_kbps',
   'global_download_speed_kbps',
+  'allowed_download_extensions',
+  'download_pause_schedule_enabled',
+  'download_pause_schedule_days',
+  'download_pause_schedule_start',
+  'download_pause_schedule_end',
+  'download_pause_schedule_timezone',
   'show_live_button',
   'active_theme_id',
   'accent_color',
@@ -2098,6 +2107,28 @@ function importEstra7ahJsonIntoDb(db, normalized, imageMapsInput) {
   };
 }
 
+function isUnsafeZipEntryPath(rawPath) {
+  const s = String(rawPath || '');
+  if (!s || s.includes('\0')) return true;
+  if (/^[a-zA-Z]:/.test(s) || s.startsWith('\\\\') || s.startsWith('//')) return true;
+  const parts = s.replace(/\\/g, '/').split('/');
+  for (const part of parts) {
+    if (part === '..') return true;
+  }
+  return false;
+}
+
+function resolveSafeExtractionPath(targetDir, safeFileName) {
+  if (!targetDir || !safeFileName) return '';
+  const root = path.resolve(targetDir);
+  const dest = path.resolve(root, safeFileName);
+  const rel = path.relative(root, dest);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return '';
+  }
+  return dest;
+}
+
 function collectZipMediaEntries(entries) {
   const imageHintSets = {
     secsImages: new Set(),
@@ -2108,20 +2139,28 @@ function collectZipMediaEntries(entries) {
   const posterEntries = [];
   const announcementEntries = [];
   const bannerEntries = [];
+  const avatarEntries = [];
   const plannedMaps = {
     posters: new Map(),
     announcements: new Map(),
-    banners: new Map()
+    banners: new Map(),
+    avatars: new Map()
   };
+  const seenKeys = new Set();
   let skippedFiles = 0;
 
   for (const entry of entries) {
     if (entry.isDir) continue;
-    const lowerPath = String(entry.name || '').replace(/\\/g, '/').toLowerCase();
+    if (isUnsafeZipEntryPath(entry.name)) {
+      skippedFiles++;
+      continue;
+    }
+    const lowerPath = String(entry.name || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
     const isAnnFolder = /(^|\/)(announcements|uploads\/announcements)\//i.test(lowerPath);
     const isBannerFolder = /(^|\/)(banners|uploads\/banners)\//i.test(lowerPath);
+    const isAvatarFolder = /(^|\/)(avatars|uploads\/avatars)\//i.test(lowerPath);
     const isPosterFolder = /(^|\/)(secsimag|extsimage|posters|uploads\/posters)\//i.test(lowerPath);
-    if (!isAnnFolder && !isBannerFolder && !isPosterFolder) continue;
+    if (!isAnnFolder && !isBannerFolder && !isAvatarFolder && !isPosterFolder) continue;
 
     if (entry.corrupt || !entry.data || entry.data.length === 0) {
       skippedFiles++;
@@ -2139,11 +2178,20 @@ function collectZipMediaEntries(entries) {
     const normStem = normalizeTextNorm(stem);
 
     if (isAnnFolder) {
+      if (seenKeys.has(`announcements:${lowerFile}`)) continue;
+      seenKeys.add(`announcements:${lowerFile}`);
       plannedMaps.announcements.set(lowerFile, safeFileName);
       announcementEntries.push({ bucket: 'announcements', safeFileName, data: entry.data });
     } else if (isBannerFolder) {
+      if (seenKeys.has(`banners:${lowerFile}`)) continue;
+      seenKeys.add(`banners:${lowerFile}`);
       plannedMaps.banners.set(lowerFile, safeFileName);
       bannerEntries.push({ bucket: 'banners', safeFileName, data: entry.data });
+    } else if (isAvatarFolder) {
+      if (seenKeys.has(`avatars:${lowerFile}`)) continue;
+      seenKeys.add(`avatars:${lowerFile}`);
+      plannedMaps.avatars.set(lowerFile, safeFileName);
+      avatarEntries.push({ bucket: 'avatars', safeFileName, data: entry.data });
     } else {
       if (/(^|\/)secsimag\//i.test(lowerPath)) {
         imageHintSets.secsImages.add(lowerFile);
@@ -2155,6 +2203,8 @@ function collectZipMediaEntries(entries) {
         if (stem) imageHintSets.extsStems.add(stem);
         if (normStem) imageHintSets.extsStems.add(normStem);
       }
+      if (seenKeys.has(`posters:${lowerFile}`)) continue;
+      seenKeys.add(`posters:${lowerFile}`);
       plannedMaps.posters.set(lowerFile, safeFileName);
       posterEntries.push({ bucket: 'posters', safeFileName, data: entry.data });
     }
@@ -2165,6 +2215,7 @@ function collectZipMediaEntries(entries) {
     posterEntries,
     announcementEntries,
     bannerEntries,
+    avatarEntries,
     plannedMaps,
     skippedFiles
   };
@@ -2278,7 +2329,10 @@ function resolveRestoreTargetDirs(options = {}) {
   const bannersDir = options.bannersDir
     ? path.resolve(options.bannersDir)
     : (uploadsDir ? path.join(uploadsDir, 'banners') : '');
-  return { postersDir, uploadsDir, announcementsDir, bannersDir };
+  const avatarsDir = options.avatarsDir
+    ? path.resolve(options.avatarsDir)
+    : (uploadsDir ? path.join(uploadsDir, 'avatars') : '');
+  return { postersDir, uploadsDir, announcementsDir, bannersDir, avatarsDir };
 }
 
 function buildRestoreSummaryMessage({
@@ -2378,12 +2432,13 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
   }
 
   const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
-  const { postersDir, announcementsDir, bannersDir } = resolveRestoreTargetDirs(options);
+  const { postersDir, announcementsDir, bannersDir, avatarsDir } = resolveRestoreTargetDirs(options);
 
   const copiedMaps = {
     posters: new Map(),
     announcements: new Map(),
-    banners: new Map()
+    banners: new Map(),
+    avatars: new Map()
   };
   let imagesRestored = 0;
   let announcementImagesRestored = 0;
@@ -2393,8 +2448,8 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
     if (!targetDir || !list.length) return;
     fs.mkdirSync(targetDir, { recursive: true });
     for (const img of list) {
-      const destPath = path.resolve(targetDir, img.safeFileName);
-      if (destPath.startsWith(targetDir + path.sep)) {
+      const destPath = resolveSafeExtractionPath(targetDir, img.safeFileName);
+      if (destPath) {
         try {
           fs.writeFileSync(destPath, img.data);
           mapRef.set(img.safeFileName.toLowerCase(), img.safeFileName);
@@ -2413,6 +2468,7 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
   extractBucketSync(media.posterEntries, postersDir, copiedMaps.posters, 'posters');
   extractBucketSync(media.announcementEntries, announcementsDir, copiedMaps.announcements, 'announcements');
   extractBucketSync(media.bannerEntries, bannersDir, copiedMaps.banners, 'banners');
+  extractBucketSync(media.avatarEntries || [], avatarsDir, copiedMaps.avatars, 'avatars');
 
   let finalSizeBytes = buffer.length;
   let restoreDetails = {};
@@ -2594,7 +2650,7 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
   report({ stage: 'import_db', percent: 50, message: 'جاري إدراج الأقسام والإشعارات والإعلانات في قاعدة البيانات (دفعة واحدة)...' });
   await yieldEventLoopTick();
 
-  const { postersDir, announcementsDir, bannersDir } = resolveRestoreTargetDirs(options);
+  const { postersDir, announcementsDir, bannersDir, avatarsDir } = resolveRestoreTargetDirs(options);
   let restoreDetails = {};
   let finalSizeBytes = buffer.length;
 
@@ -2636,7 +2692,8 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
     };
   }
 
-  // Decoupled async chunked image extraction across posters, announcements & banners (non-blocking, yields every 8 files)
+  // Per-file async image extraction across posters, announcements, banners & avatars
+  // Updates processed/total after EVERY extracted file so progress never freezes at 65% (0 / N)
   const extractQueue = [];
   if (postersDir) {
     for (const img of media.posterEntries) extractQueue.push({ ...img, targetDir: postersDir });
@@ -2647,41 +2704,72 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
   if (bannersDir) {
     for (const img of media.bannerEntries) extractQueue.push({ ...img, targetDir: bannersDir });
   }
+  if (avatarsDir && Array.isArray(media.avatarEntries)) {
+    for (const img of media.avatarEntries) extractQueue.push({ ...img, targetDir: avatarsDir });
+  }
 
   let imagesRestored = 0;
   let announcementImagesRestored = 0;
   let bannerImagesRestored = 0;
+  let failedImageWrites = 0;
+  let lastWriteErrorMsg = '';
 
   if (extractQueue.length > 0) {
     const dirsToEnsure = new Set(extractQueue.map((q) => q.targetDir));
     for (const d of dirsToEnsure) {
-      await fs.promises.mkdir(d, { recursive: true });
+      try {
+        await fs.promises.mkdir(d, { recursive: true });
+      } catch (mkdirErr) {
+        const msg = `تعذر إنشاء مجلد استخراج الصور (${path.basename(d)}): ${mkdirErr.message}`;
+        report({ stage: 'error', percent: 65, processed: 0, total: extractQueue.length, message: msg, done: true, error: msg });
+        throw new Error(msg);
+      }
     }
     const totalImages = extractQueue.length;
-    const CHUNK_SIZE = 8;
-    report({ stage: 'extract_images', percent: 65, message: `جاري استخراج الصور والبنرات (0 / ${totalImages})...` });
+    let processedCount = 0;
+    report({
+      stage: 'extract_images',
+      percent: 65,
+      processed: 0,
+      total: totalImages,
+      message: `جاري استخراج الصور والبنرات (0 / ${totalImages})...`
+    });
+    await yieldEventLoopTick();
 
-    for (let i = 0; i < totalImages; i += CHUNK_SIZE) {
-      const chunk = extractQueue.slice(i, i + CHUNK_SIZE);
-      await Promise.all(chunk.map(async (img) => {
-        const destPath = path.resolve(img.targetDir, img.safeFileName);
-        if (!destPath.startsWith(img.targetDir + path.sep)) {
-          skippedFiles++;
-          return;
-        }
+    for (let i = 0; i < totalImages; i++) {
+      const img = extractQueue[i];
+      const destPath = resolveSafeExtractionPath(img.targetDir, img.safeFileName);
+      if (!destPath) {
+        skippedFiles++;
+      } else {
         try {
           await fs.promises.writeFile(destPath, img.data);
           imagesRestored++;
           if (img.bucket === 'announcements') announcementImagesRestored++;
           else if (img.bucket === 'banners') bannerImagesRestored++;
-        } catch (_writeErr) {
+        } catch (writeErr) {
           skippedFiles++;
+          failedImageWrites++;
+          lastWriteErrorMsg = writeErr && writeErr.message ? writeErr.message : String(writeErr);
         }
-      }));
-      const doneCount = Math.min(totalImages, i + chunk.length);
-      const pct = 65 + Math.round((doneCount / totalImages) * 27);
-      report({ stage: 'extract_images', percent: pct, message: `جاري استخراج الصور والبنرات (${doneCount} / ${totalImages})...` });
+      }
+      processedCount = i + 1;
+      const pct = 65 + Math.round((processedCount / totalImages) * 26);
+      report({
+        stage: 'extract_images',
+        percent: pct,
+        processed: processedCount,
+        total: totalImages,
+        currentFile: img.safeFileName,
+        message: `جاري استخراج الصور والبنرات (${processedCount} / ${totalImages})...`
+      });
       await yieldEventLoopTick();
+    }
+
+    if (failedImageWrites === totalImages && totalImages > 0) {
+      const msg = `تعذر استخراج الصور والبنرات إلى القرص (${failedImageWrites} / ${totalImages}): ${lastWriteErrorMsg || 'خطأ في الكتابة على المجلد'}`;
+      report({ stage: 'error', percent: 65, processed: processedCount, total: totalImages, message: msg, done: true, error: msg });
+      throw new Error(msg);
     }
   }
 

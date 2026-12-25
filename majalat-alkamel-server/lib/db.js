@@ -188,6 +188,54 @@ class SqlJsAdapter {
     this._filePath = filePath;
     this._inTransaction = false;
     this._dirty = false;
+    this._frozen = false;
+    this._freezeReason = '';
+  }
+
+  beginRestoreFreeze(reason = 'جاري استعادة النسخة الاحتياطية...') {
+    this._frozen = true;
+    this._freezeReason = String(reason || 'جاري استعادة النسخة الاحتياطية...');
+  }
+
+  endRestoreFreeze() {
+    this._frozen = false;
+    this._freezeReason = '';
+  }
+
+  isRestoreFrozen() {
+    return Boolean(this._frozen);
+  }
+
+  _atomicReplaceFile(tmpPath, targetPath, rawBuffer) {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        fs.renameSync(tmpPath, targetPath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        // On Windows, transient EPERM/EBUSY can happen if an indexer briefly opens the file
+        if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
+          try {
+            fs.copyFileSync(tmpPath, targetPath);
+            try { fs.unlinkSync(tmpPath); } catch (_uErr) { /* ignore */ }
+            return;
+          } catch (copyErr) {
+            lastErr = copyErr;
+          }
+        } else {
+          break;
+        }
+      }
+    }
+    try {
+      fs.writeFileSync(targetPath, rawBuffer);
+      if (fs.existsSync(tmpPath)) {
+        try { fs.unlinkSync(tmpPath); } catch (_e) { /* ignore */ }
+      }
+    } catch (writeErr) {
+      throw lastErr || writeErr;
+    }
   }
 
   _bindParams(stmt, args) {
@@ -223,14 +271,7 @@ class SqlJsAdapter {
     const tmpPath = `${this._filePath}.tmp`;
     fs.mkdirSync(path.dirname(this._filePath), { recursive: true });
     fs.writeFileSync(tmpPath, buffer);
-    try {
-      fs.renameSync(tmpPath, this._filePath);
-    } catch (_renameErr) {
-      fs.writeFileSync(this._filePath, buffer);
-      if (fs.existsSync(tmpPath)) {
-        try { fs.unlinkSync(tmpPath); } catch (_e) { /* ignore */ }
-      }
-    }
+    this._atomicReplaceFile(tmpPath, this._filePath, buffer);
     this._dirty = false;
   }
 
@@ -312,8 +353,8 @@ class SqlJsAdapter {
   }
 
   /**
-   * Validates a SQLite3 binary buffer, checks schema tables & integrity,
-   * then hot-swaps the active in-memory SQLite instance and persists atomically to disk.
+   * Validates a SQLite3 binary buffer via a temporary staging file, checks schema tables & integrity,
+   * then safely closes the previous SQLite instance, swaps in the verified DB, and atomically replaces magazine.db on disk.
    */
   restoreFromBuffer(rawBuffer) {
     const buffer = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || []);
@@ -321,9 +362,19 @@ class SqlJsAdapter {
       throw new Error('ملف النسخة الاحتياطية غير صالح (ليس قاعدة بيانات SQLite سليمة).');
     }
 
+    const stagingPath = `${this._filePath}.restore.${process.pid}.${Date.now()}.tmp`;
     let candidate = null;
     try {
-      candidate = new this._SQL.Database(new Uint8Array(buffer));
+      // 1. Stage to temporary file first and read back to ensure intact disk I/O
+      fs.mkdirSync(path.dirname(this._filePath), { recursive: true });
+      fs.writeFileSync(stagingPath, buffer);
+      const stagedBuf = fs.readFileSync(stagingPath);
+      if (stagedBuf.length < 100 || !stagedBuf.subarray(0, 16).equals(SQLITE_HEADER)) {
+        throw new Error('فشل التحقق من الملف المؤقت لقاعدة البيانات قبل الاستبدال.');
+      }
+
+      // 2. Verify SQLite integrity & required core tables on staged buffer
+      candidate = new this._SQL.Database(new Uint8Array(stagedBuf));
       const integrityStmt = candidate.prepare('PRAGMA integrity_check;');
       let integrityOk = false;
       try {
@@ -353,7 +404,7 @@ class SqlJsAdapter {
         throw new Error(`النسخة الاحتياطية لا تحتوي على جداول استراحة الكامل الأساسية (${missing.join(', ')}).`);
       }
 
-      // Swap safely and ensure any newer schema migrations exist
+      // 3. Safely close previous SQLite instance, swap in verified candidate, run migrations & atomically replace magazine.db
       const previous = this._db;
       this._db = candidate;
       candidate = null;
@@ -364,13 +415,22 @@ class SqlJsAdapter {
       } finally {
         this._suppressPersist = false;
       }
-      this._dirty = true;
-      this.persist(true);
       try { previous.close(); } catch (_e) { /* ignore */ }
-      return { ok: true, sizeBytes: buffer.length };
+
+      const finalBuffer = this.exportBuffer();
+      if (finalBuffer.length < 100 || !finalBuffer.subarray(0, 16).equals(SQLITE_HEADER)) {
+        throw new Error('فشل تجهيز ملف قاعدة البيانات النهائي بعد الترحيل.');
+      }
+      fs.writeFileSync(stagingPath, finalBuffer);
+      this._atomicReplaceFile(stagingPath, this._filePath, finalBuffer);
+      this._dirty = false;
+      return { ok: true, sizeBytes: finalBuffer.length };
     } finally {
       if (candidate) {
         try { candidate.close(); } catch (_e) { /* ignore */ }
+      }
+      if (fs.existsSync(stagingPath)) {
+        try { fs.unlinkSync(stagingPath); } catch (_e) { /* ignore */ }
       }
     }
   }
@@ -1616,6 +1676,11 @@ function ensureDefaultSettings(db) {
     global_view_speed_kbps: '0',
     global_download_speed_kbps: '0',
     global_allow_downloads: '1',
+    download_pause_schedule_enabled: '0',
+    download_pause_schedule_days: '0,1,2,3,4,5,6',
+    download_pause_schedule_start: '20:00',
+    download_pause_schedule_end: '23:59',
+    download_pause_schedule_timezone: 'local',
     allowed_download_extensions: require('./media-files').DEFAULT_ALLOWED_DOWNLOAD_EXTENSIONS.join(','),
     chat_enabled: '1',
     chat_allow_guests: '1',

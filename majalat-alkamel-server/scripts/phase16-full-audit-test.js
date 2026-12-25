@@ -2326,6 +2326,431 @@ async function run() {
     await assertSmartQueryFinds('سبايدرمين', 'Spider-Man', { expectFuzzyHint: true });
 
     console.log('✓ 16. Smart Search Engine (Arabic Normalization, Compact No-Space, EN<->AR Phonetic/Transliteration, Synonyms, AltTitles, Fuzzy Fallback & Debounced UI) verified');
+
+    // 3p. Check 17: Safe ZIP Restore (Per-File 0/6..6/6 Progress, Unified Paths + Zip Slip Guard, magazine.db Session Preservation & Explicit Error State)
+    assert.ok(
+      admHtml.includes("p.stage === 'error'") && admHtml.includes('xhr.timeout = 180000') && admHtml.includes('isError = false'),
+      'Admin restore UI must handle explicit stage=error, red error state, and XHR timeout'
+    );
+
+    const { createZipBuffer: buildSixImgZip } = require(path.join(RELEASE_DIR, 'lib', 'zip-archive'));
+    const { restoreZipBackupBufferAsync } = require(path.join(RELEASE_DIR, 'database', 'backup'));
+
+    // 17a. Verify per-file extraction progress (0/6 -> 1/6 -> 2/6 -> 3/6 -> 4/6 -> 5/6 -> 6/6) & Zip Slip protection
+    const dbSnapRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/backups',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'zip-6img-seed', format: 'db' })
+    });
+    assert.ok(dbSnapRes.status === 200 || dbSnapRes.status === 201);
+    const dbSnapDl = await httpRequest({
+      port,
+      reqPath: dbSnapRes.json.snapshot.downloadUrl,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(dbSnapDl.status, 200);
+
+    // Zip Slip entries must be rejected at archive parsing/creation
+    assert.throws(
+      () => buildSixImgZip([{ name: '../../evil-zip-slip.png', data: VALID_PNG }]),
+      /Zip Slip/i,
+      'Zip Slip path traversal entry must be rejected'
+    );
+
+    const sixImageZip = buildSixImgZip([
+      { name: 'magazine.db', data: dbSnapDl.raw },
+      { name: 'uploads/posters/poster_01.png', data: VALID_PNG },
+      { name: 'SecsImag/sec_02.png', data: VALID_PNG },
+      { name: 'ExtsImage/ext_03.png', data: VALID_PNG },
+      { name: 'banners/banner_04.png', data: VALID_PNG },
+      { name: 'announcements/ann_05.png', data: VALID_PNG },
+      { name: 'avatars/avatar_06.png', data: VALID_PNG }
+    ]);
+
+    const unitTmp = fs.mkdtempSync(path.join(tmpDir, 'zip-progress-unit-'));
+    const unitPosters = path.join(unitTmp, 'uploads', 'posters');
+    const unitBanners = path.join(unitTmp, 'uploads', 'banners');
+    const unitAnns = path.join(unitTmp, 'uploads', 'announcements');
+    const unitAvatars = path.join(unitTmp, 'uploads', 'avatars');
+    const unitBackups = path.join(unitTmp, 'backups');
+    const unitDbPath = path.join(unitTmp, 'magazine.db');
+    fs.writeFileSync(unitDbPath, dbSnapDl.raw);
+    const { createDatabase } = require(path.join(RELEASE_DIR, 'lib', 'db'));
+    const unitWasmPath = path.join(RELEASE_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+    const unitDb = await createDatabase(unitDbPath, unitWasmPath);
+    const progressEvents = [];
+    try {
+      const unitRestoreRes = await restoreZipBackupBufferAsync(unitDb, unitBackups, sixImageZip, 'six-images-test.zip', {
+        postersDir: unitPosters,
+        bannersDir: unitBanners,
+        announcementsDir: unitAnns,
+        avatarsDir: unitAvatars,
+        onProgress: (evt) => progressEvents.push(evt)
+      });
+      assert.strictEqual(unitRestoreRes.imagesRestored, 6, `Expected 6 valid images restored (Zip Slip ignored), got ${unitRestoreRes.imagesRestored}`);
+      const extractEvents = progressEvents.filter((e) => e.stage === 'extract_images');
+      const seenProcessed = extractEvents.map((e) => e.processed);
+      for (let i = 0; i <= 6; i += 1) {
+        assert.ok(seenProcessed.includes(i), `Extract progress MUST emit per-file step ${i}/6 (seen: ${JSON.stringify(seenProcessed)})`);
+      }
+      assert.ok(fs.existsSync(path.join(unitPosters, 'poster_01.png')), 'uploads/posters/poster_01.png must extract to postersDir');
+      assert.ok(fs.existsSync(path.join(unitPosters, 'sec_02.png')), 'SecsImag/sec_02.png must extract to postersDir');
+      assert.ok(fs.existsSync(path.join(unitPosters, 'ext_03.png')), 'ExtsImage/ext_03.png must extract to postersDir');
+      assert.ok(fs.existsSync(path.join(unitBanners, 'banner_04.png')), 'banners/banner_04.png must extract to bannersDir');
+      assert.ok(fs.existsSync(path.join(unitAnns, 'ann_05.png')), 'announcements/ann_05.png must extract to announcementsDir');
+      assert.ok(fs.existsSync(path.join(unitAvatars, 'avatar_06.png')), 'avatars/avatar_06.png must extract to avatarsDir');
+      assert.strictEqual(fs.existsSync(path.resolve(unitTmp, 'evil-zip-slip.png')), false, 'Zip Slip path traversal entry MUST NOT escape target directory');
+    } finally {
+      unitDb.close();
+    }
+
+    // 17b. Live HTTP restore with magazine.db + 6 images preserves active admin session and completes cleanly at 100%
+    const sixJobId = 'audit_six_images_live_restore';
+    const liveSixRestore = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('six-images-live.zip'),
+        'X-Restore-Job-Id': sixJobId
+      },
+      body: sixImageZip
+    });
+    assert.strictEqual(liveSixRestore.status, 200, `Live 6-image magazine.db ZIP restore failed: ${liveSixRestore.body}`);
+    assert.strictEqual(Number(liveSixRestore.json.imagesRestored), 6, 'Live 6-image restore must report 6 extracted images');
+    assert.ok(String(liveSixRestore.json.safetyBackupName || '').startsWith('alkamel-pre-restore-'), 'Live restore must preserve alkamel-pre-restore-*.db safety backup');
+
+    const sixProg = await httpRequest({
+      port,
+      reqPath: `/api/admin/database/restore/progress/${sixJobId}`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(sixProg.status, 200, 'Admin progress polling must NOT hit 401 after magazine.db swap');
+    assert.strictEqual(sixProg.json.done, true);
+    assert.strictEqual(sixProg.json.percent, 100);
+    assert.strictEqual(sixProg.json.processed, 6);
+    assert.strictEqual(sixProg.json.total, 6);
+
+    const postSwapDash = await httpRequest({
+      port,
+      reqPath: '/api/admin/dashboard',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(postSwapDash.status, 200, 'Active admin session must remain valid on /api/admin/dashboard after magazine.db restore');
+
+    // 17c. Corrupt ZIP restore must report explicit stage=error on progress endpoint instead of stalling
+    const corruptJobId = 'audit_corrupt_zip_error_state';
+    const corruptRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('broken-archive.zip'),
+        'X-Restore-Job-Id': corruptJobId
+      },
+      body: Buffer.from('PK\x03\x04corrupted_not_a_real_zip_payload_1234567890')
+    });
+    assert.strictEqual(corruptRes.status, 400, `Corrupt ZIP restore should return 400, got ${corruptRes.status}`);
+    const corruptProg = await httpRequest({
+      port,
+      reqPath: `/api/admin/database/restore/progress/${corruptJobId}`,
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(corruptProg.status, 200);
+    assert.strictEqual(corruptProg.json.stage, 'error', 'Failed restore must publish explicit stage=error');
+    assert.strictEqual(corruptProg.json.done, true, 'Failed restore must publish done=true');
+    assert.ok(String(corruptProg.json.error || '').length > 0, 'Failed restore must include a clear error message');
+
+    console.log('✓ 17. Safe ZIP Restore (DB Freeze & Staging, Per-File 0/6..6/6 Counter, Unified Paths + Zip Slip Guard, Session Preservation & Explicit Error State) verified');
+
+    // 3q. Check 18: Universal Direct Download + /admin/speed Unified Control + Download Pause Schedule + ZIP Backup/Restore
+    const sgIndexHtml = fs.readFileSync(path.join(RELEASE_DIR, 'public', 'themes', 'straha-green', 'index.html'), 'utf8');
+    const sgAppJs = fs.readFileSync(path.join(RELEASE_DIR, 'public', 'themes', 'straha-green', 'app.js'), 'utf8');
+    const prIndexHtml = fs.readFileSync(path.join(RELEASE_DIR, 'public', 'themes', 'theme-prism-v3', 'index.html'), 'utf8');
+    const prAppJs = fs.readFileSync(path.join(RELEASE_DIR, 'public', 'themes', 'theme-prism-v3', 'app.js'), 'utf8');
+    assert.ok(
+      admHtml.includes('id="spDownloadSchedulePanel"') &&
+      admHtml.includes('id="spLiveStatusBanner"') &&
+      admHtml.includes('id="spSchedEnabled"') &&
+      admHtml.includes('id="spSchedStart"') &&
+      admHtml.includes('id="spSchedEnd"') &&
+      admHtml.includes('saveDownloadSchedule'),
+      'Admin /admin/speed view must include Download Pause Schedule UI and live status banner'
+    );
+    assert.ok(magJs.includes('download-paused-badge'), 'Default theme must render download paused badge when downloads are paused');
+    assert.ok(sgIndexHtml.includes('id="sgDownloadPausedBadge"') && sgAppJs.includes('sgDownloadPausedBadge'), 'Theme 2 must render download paused badge');
+    assert.ok(prIndexHtml.includes('id="prDownloadPausedBadge"') && prAppJs.includes('prDownloadPausedBadge'), 'Theme 3 must render download paused badge');
+
+    // 18a. Unit verification of evaluateDownloadSchedule (same-day, outside window, non-selected day, overnight window)
+    const { evaluateDownloadSchedule } = require(path.join(RELEASE_DIR, 'lib', 'download-policy'));
+    const sameDayPaused = evaluateDownloadSchedule(
+      { enabled: true, days: [2], startTime: '18:00', endTime: '23:00', timezone: 'UTC' },
+      new Date('2026-12-22T20:30:00Z') // Tuesday (day 2)
+    );
+    assert.strictEqual(sameDayPaused.isPausedNow, true, 'Same-day active schedule window must pause downloads');
+    assert.strictEqual(sameDayPaused.pausedUntil, '23:00');
+    const sameDayEnded = evaluateDownloadSchedule(
+      { enabled: true, days: [2], startTime: '18:00', endTime: '23:00', timezone: 'UTC' },
+      new Date('2026-12-22T23:05:00Z')
+    );
+    assert.strictEqual(sameDayEnded.isPausedNow, false, 'Downloads must auto-resume after endTime');
+    const wrongDay = evaluateDownloadSchedule(
+      { enabled: true, days: [5], startTime: '18:00', endTime: '23:00', timezone: 'UTC' },
+      new Date('2026-12-22T20:30:00Z')
+    );
+    assert.strictEqual(wrongDay.isPausedNow, false, 'Unselected weekday must NOT pause downloads');
+    const overnightActive = evaluateDownloadSchedule(
+      { enabled: true, days: [2], startTime: '22:00', endTime: '02:00', timezone: 'UTC' },
+      new Date('2026-12-23T01:15:00Z') // Wednesday 01:15 (overnight tail of Tuesday)
+    );
+    assert.strictEqual(overnightActive.isPausedNow, true, 'Overnight schedule window must remain paused after midnight');
+    const overnightEnded = evaluateDownloadSchedule(
+      { enabled: true, days: [2], startTime: '22:00', endTime: '02:00', timezone: 'UTC' },
+      new Date('2026-12-23T02:05:00Z')
+    );
+    assert.strictEqual(overnightEnded.isPausedNow, false, 'Overnight schedule must auto-resume at endTime');
+
+    // 18b. Brand-new custom section + nested child section + movies section MUST show downloadAllowed=true by default
+    const dlTestDir = path.join(tmpDir, 'download-policy-media');
+    const dlMovieFolder = path.join(dlTestDir, 'فيلم الأفق الجديد 2026');
+    fs.mkdirSync(dlMovieFolder, { recursive: true });
+    const fakeMp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+    fs.writeFileSync(path.join(dlMovieFolder, 'movie_1080p.mp4'), fakeMp4);
+    fs.writeFileSync(path.join(dlTestDir, 'وثائقي الطبيعة.mp4'), fakeMp4);
+
+    // 18b-1. Movie folder inside a movies section (item_type === 'movie') MUST have downloadAllowed=true
+    const newMoviesSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'أفلام جديدة للاختبار',
+        sectionType: 'movies',
+        scanPaths: [dlTestDir],
+        autoScanEnabled: true
+      })
+    });
+    assert.strictEqual(newMoviesSec.status, 201);
+    const moviesBrowse = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${newMoviesSec.json.section.id}&page=1&limit=20` });
+    assert.strictEqual(moviesBrowse.status, 200);
+    const scannedMovieCard = (moviesBrowse.json.items || []).find((x) => x.type === 'movie');
+    assert.ok(scannedMovieCard, 'Expected scanned movie folder item (type=movie)');
+    const movieDetailOpen = await httpRequest({ port, reqPath: `/api/library/item/${scannedMovieCard.id}` });
+    assert.strictEqual(movieDetailOpen.status, 200);
+    assert.strictEqual(movieDetailOpen.json.item.downloadAllowed, true, 'Movie folder (type=movie) MUST have downloadAllowed=true by default');
+    assert.ok(String(movieDetailOpen.json.item.downloadUrl || '').length > 0, 'Movie folder MUST expose valid downloadUrl by default');
+    const directMovieDlOk = await httpRequest({ port, reqPath: movieDetailOpen.json.item.downloadUrl });
+    assert.strictEqual(directMovieDlOk.status, 200, `Direct movie download must return 200, got ${directMovieDlOk.status}`);
+
+    // 18b-2. Brand-new custom future section + child section WITHOUT explicit allowDownloads -> inherits unified policy
+    const newParentSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'وثائقيات مستقبلية',
+        sectionType: 'custom_docs',
+        scanPaths: [dlTestDir],
+        autoScanEnabled: true
+      })
+    });
+    assert.strictEqual(newParentSec.status, 201, `Creating new future section failed: ${newParentSec.body}`);
+    const newParentSecId = newParentSec.json.section.id;
+
+    const newChildSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'وثائقيات فرعية',
+        parentId: newParentSecId,
+        sectionType: 'custom_sub',
+        scanPaths: [dlTestDir],
+        autoScanEnabled: true
+      })
+    });
+    assert.strictEqual(newChildSec.status, 201);
+    const newChildSecId = newChildSec.json.section.id;
+
+    const childBrowse = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${newChildSecId}&page=1&limit=20` });
+    assert.strictEqual(childBrowse.status, 200);
+    const scannedVideoCard = (childBrowse.json.items || []).find((x) => x.title.includes('الطبيعة') || x.type === 'video');
+    const scannedSubFolder = (childBrowse.json.items || []).find((x) => x.type === 'folder');
+    assert.ok(scannedVideoCard && scannedSubFolder, 'Expected top-level video and nested folder in brand-new custom section');
+
+    const videoDetailOpen = await httpRequest({ port, reqPath: `/api/library/item/${scannedVideoCard.id}` });
+    assert.strictEqual(videoDetailOpen.status, 200);
+    assert.strictEqual(videoDetailOpen.json.item.downloadAllowed, true, 'Video item in new section MUST have downloadAllowed=true by default');
+    assert.ok(String(videoDetailOpen.json.item.downloadUrl || '').length > 0, 'Video item MUST expose valid downloadUrl by default');
+
+    const nestedBrowse = await httpRequest({ port, reqPath: `/api/library/browse?itemId=${scannedSubFolder.id}&page=1&limit=20` });
+    assert.strictEqual(nestedBrowse.status, 200);
+    const nestedEpisode = (nestedBrowse.json.items || []).find((x) => x.type === 'video' || x.type === 'movie');
+    assert.ok(nestedEpisode, 'Expected playable video inside nested folder of custom section');
+    const nestedEpDetail = await httpRequest({ port, reqPath: `/api/library/item/${nestedEpisode.id}` });
+    assert.strictEqual(nestedEpDetail.json.item.downloadAllowed, true, 'Nested video inside new custom section MUST have downloadAllowed=true by default');
+    assert.ok(String(nestedEpDetail.json.item.downloadUrl || '').length > 0);
+
+    // 18c. Disabling downloads on parent section inherits to child section (server + UI)
+    const disableParentRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: `/api/admin/sections/${newParentSecId}`,
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allowDownloads: false })
+    });
+    assert.strictEqual(disableParentRes.status, 200);
+    const childVideoBlockedByParent = await httpRequest({ port, reqPath: `/api/library/item/${scannedVideoCard.id}` });
+    assert.strictEqual(childVideoBlockedByParent.json.item.downloadAllowed, false, 'Disabling parent section downloads must cascade to child section');
+    assert.strictEqual(childVideoBlockedByParent.json.item.downloadUrl, null);
+    const childDl403 = await httpRequest({ port, reqPath: `/download/item/${scannedVideoCard.id}` });
+    assert.strictEqual(childDl403.status, 403, 'Child download endpoint must return 403 when parent section disables downloads');
+
+    // Re-enable parent section
+    assert.strictEqual((await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: `/api/admin/sections/${newParentSecId}`,
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allowDownloads: true })
+    })).status, 200);
+
+    // 18d. Global download toggle controls server + UI immediately
+    assert.strictEqual((await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ global_allow_downloads: '0' })
+    })).status, 200);
+    const globalOffDl = await httpRequest({ port, reqPath: `/download/item/${scannedVideoCard.id}` });
+    assert.strictEqual(globalOffDl.status, 403);
+    assert.strictEqual(globalOffDl.json.downloadBlockedCode, 'DOWNLOADS_DISABLED_GLOBAL');
+    assert.strictEqual((await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ global_allow_downloads: '1' })
+    })).status, 200);
+
+    // 18e. Live Download Pause Schedule: activate window covering RIGHT NOW -> verify 423 + badge + live status + ZIP backup/restore + auto-resume!
+    const nowServer = new Date();
+    const todayDow = nowServer.getDay();
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const startDate = new Date(nowServer.getTime() - 10 * 60 * 1000);
+    const endDate = new Date(nowServer.getTime() + 30 * 60 * 1000);
+    const liveStart = `${pad2(startDate.getHours())}:${pad2(startDate.getMinutes())}`;
+    const liveEnd = `${pad2(endDate.getHours())}:${pad2(endDate.getMinutes())}`;
+
+    const enableSchedRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        download_pause_schedule_enabled: '1',
+        download_pause_schedule_days: String(todayDow),
+        download_pause_schedule_start: liveStart,
+        download_pause_schedule_end: liveEnd
+      })
+    });
+    assert.strictEqual(enableSchedRes.status, 200);
+    assert.strictEqual(enableSchedRes.json.downloadPolicy.isPausedBySchedule, true, 'Schedule covering current server time MUST pause downloads immediately');
+
+    const speedStatusRes = await httpRequest({ port, reqPath: '/api/admin/speed/status', headers: { Cookie: adminCookie } });
+    assert.strictEqual(speedStatusRes.status, 200);
+    assert.strictEqual(speedStatusRes.json.downloadPolicy.isPausedBySchedule, true);
+    assert.ok(String(speedStatusRes.json.downloadPolicy.statusLabelAr || '').includes(liveEnd), 'Live status indicator must display paused-until time');
+
+    const pubCfgPaused = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.strictEqual(pubCfgPaused.status, 200);
+    assert.strictEqual(pubCfgPaused.json.effectiveDownloadsEnabled, false);
+    assert.strictEqual(pubCfgPaused.json.downloadPolicy.isPausedBySchedule, true);
+
+    const itemWhilePaused = await httpRequest({ port, reqPath: `/api/library/item/${scannedVideoCard.id}` });
+    assert.strictEqual(itemWhilePaused.status, 200);
+    assert.strictEqual(itemWhilePaused.json.item.downloadAllowed, false, 'Item API must report downloadAllowed=false during scheduled pause');
+    assert.strictEqual(itemWhilePaused.json.item.downloadUrl, null, 'Item API must clear downloadUrl during scheduled pause');
+    assert.strictEqual(itemWhilePaused.json.item.downloadBlockedCode, 'DOWNLOADS_PAUSED_BY_SCHEDULE');
+    assert.ok(String(itemWhilePaused.json.item.downloadBadgeText || '').includes('للمشاهدة فقط'), 'Item API must provide viewing-only badge text');
+
+    const dlWhilePaused = await httpRequest({ port, reqPath: `/download/item/${scannedVideoCard.id}` });
+    assert.strictEqual(dlWhilePaused.status, 423, `Download endpoint during scheduled pause MUST return 423 Locked, got ${dlWhilePaused.status}`);
+    assert.strictEqual(dlWhilePaused.json.downloadBlockedCode, 'DOWNLOADS_PAUSED_BY_SCHEDULE');
+
+    // Verify ZIP backup & restore preserves Download Pause Schedule settings!
+    const schedZipRes = await httpRequest({
+      port,
+      reqPath: '/api/admin/database/backup-zip?label=schedule-backup-check',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(schedZipRes.status, 200);
+
+    // Disable schedule temporarily, verify downloads resume automatically (HTTP 200)
+    assert.strictEqual((await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ download_pause_schedule_enabled: '0' })
+    })).status, 200);
+    const dlAfterResume = await httpRequest({ port, reqPath: `/download/item/${scannedVideoCard.id}` });
+    assert.strictEqual(dlAfterResume.status, 200, 'Download must automatically resume with HTTP 200 when schedule is disabled/ended');
+
+    // Restore the ZIP backup and verify schedule settings were restored automatically!
+    const restoreSchedZip = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('schedule-backup-check.zip'),
+        'X-Restore-Job-Id': 'audit_schedule_zip_restore'
+      },
+      body: schedZipRes.raw
+    });
+    assert.strictEqual(restoreSchedZip.status, 200, `Schedule ZIP restore failed: ${restoreSchedZip.body}`);
+    const afterRestoreStatus = await httpRequest({ port, reqPath: '/api/admin/speed/status', headers: { Cookie: adminCookie } });
+    assert.strictEqual(afterRestoreStatus.status, 200);
+    assert.strictEqual(afterRestoreStatus.json.downloadPolicy.schedule.enabled, true, 'ZIP restore must preserve download_pause_schedule_enabled=1');
+    assert.strictEqual(afterRestoreStatus.json.downloadPolicy.schedule.startTime, liveStart, 'ZIP restore must preserve schedule startTime');
+    assert.strictEqual(afterRestoreStatus.json.downloadPolicy.schedule.endTime, liveEnd, 'ZIP restore must preserve schedule endTime');
+
+    // Switch schedule to a different day (not today) -> verify automatic re-enable without disabling schedule toggle!
+    const otherDay = (todayDow + 3) % 7;
+    assert.strictEqual((await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        download_pause_schedule_enabled: '1',
+        download_pause_schedule_days: String(otherDay)
+      })
+    })).status, 200);
+    const restoredSearch = await httpRequest({ port, reqPath: `/api/library/browse?q=${encodeURIComponent('الطبيعة')}&page=1&limit=10` });
+    assert.strictEqual(restoredSearch.status, 200);
+    const restoredVidItem = (restoredSearch.json.items || []).find((x) => x.kind === 'item' && x.type !== 'folder');
+    assert.ok(restoredVidItem, 'Expected restored video item to be queryable after ZIP restore');
+    const itemOutsideDay = await httpRequest({ port, reqPath: `/api/library/item/${restoredVidItem.id}` });
+    assert.strictEqual(itemOutsideDay.status, 200);
+    assert.strictEqual(itemOutsideDay.json.item.downloadAllowed, true, 'Downloads must auto-enable when today is outside scheduled days');
+    assert.ok(String(itemOutsideDay.json.item.downloadUrl || '').length > 0);
+    const dlOutsideDay = await httpRequest({ port, reqPath: itemOutsideDay.json.item.downloadUrl });
+    assert.strictEqual(dlOutsideDay.status, 200, 'Direct download endpoint must return 200 automatically when outside scheduled days');
+
+    console.log('✓ 18. Universal Direct Download (All/New Sections + Movie Folders), Unified /admin/speed Policy + Inheritance, Download Pause Schedule (423 + Viewing-Only Badge + ZIP Backup/Restore + Auto-Resume) verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

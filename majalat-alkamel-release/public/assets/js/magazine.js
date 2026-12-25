@@ -2759,7 +2759,10 @@
       function renderActionButtons(activeVideo) {
         el.playerActions.replaceChildren();
         const streamUrl = activeVideo ? activeVideo.streamUrl : item.streamUrl;
-        const downloadUrl = activeVideo ? activeVideo.downloadUrl : item.downloadUrl;
+        const downloadAllowed = item.downloadAllowed !== false;
+        const downloadUrl = downloadAllowed
+          ? ((activeVideo && activeVideo.downloadUrl) || item.downloadUrl || '')
+          : '';
 
         const isFavNow = Boolean(item.isFavorite || state.favoriteIds.has(Number(item.id)));
         const favBtn = document.createElement('button');
@@ -2792,7 +2795,7 @@
           el.playerActions.appendChild(nextBtn);
         }
 
-        if (downloadUrl) {
+        if (downloadAllowed && downloadUrl) {
           const activeSizeBytes = Number((activeVideo && activeVideo.size) || item.fileSize || 0);
           const activeSizeLabel = (activeVideo && activeVideo.sizeFormatted) || item.fileSizeFormatted || (activeSizeBytes > 0 ? formatBytesClient(activeSizeBytes) : '');
           const dlBtn = document.createElement('button');
@@ -2813,6 +2816,12 @@
             });
           });
           el.playerActions.appendChild(dlBtn);
+        } else if (!downloadAllowed && (streamUrl || item.mediaUrl || Number(item.fileSize || 0) > 0 || movieVideos.length > 0)) {
+          const pausedBadge = document.createElement('span');
+          pausedBadge.className = 'download-paused-badge';
+          pausedBadge.setAttribute('role', 'status');
+          pausedBadge.textContent = `⏸ ${item.downloadBadgeText || item.downloadBlockedReason || 'التحميل متوقف مؤقتاً للمشاهدة فقط'}`;
+          el.playerActions.appendChild(pausedBadge);
         }
 
         if (activeSubIdx >= 0 && movieSubtitles[activeSubIdx] && movieSubtitles[activeSubIdx].rawUrl) {
@@ -4630,8 +4639,9 @@
     let resolvedMime = mimeType;
     let resolvedEtag = '';
 
-    // Fetch exact real-time file metadata (size, allowlist, ETag) before starting download
-    if (itemId && resolvedUrl.startsWith('/')) {
+    // Fetch exact real-time file metadata (size, allowlist, schedule policy, ETag) before starting download
+    const isSameOriginDownload = resolvedUrl.startsWith('/') || resolvedUrl.startsWith(`${window.location.origin}/`);
+    if (itemId && isSameOriginDownload) {
       try {
         const infoUrl = Number.isInteger(videoIndex)
           ? `/api/file/${itemId}/info?videoIndex=${videoIndex}`
@@ -4639,7 +4649,7 @@
         const info = await apiFetch(infoUrl);
         if (info) {
           if (info.downloadAllowed === false) {
-            showToast(info.downloadBlockedReason || 'هذا النوع من الملفات غير مسموح بتنزيله.');
+            showToast(info.downloadBlockedReason || info.downloadBadgeText || 'التحميل متوقف حالياً لهذا المحتوى.');
             return;
           }
           if (info.fileSize) resolvedSize = Number(info.fileSize);
@@ -5067,10 +5077,13 @@
         });
       });
       el.imageModalActions.appendChild(dlBtn);
-    } else if (item.type !== 'link' && downloadBlockedReason) {
+    } else if (item.type !== 'link' && (item.downloadBadgeText || downloadBlockedReason)) {
       const blockedBox = document.createElement('div');
-      blockedBox.className = 'download-blocked-box';
-      blockedBox.textContent = downloadBlockedReason;
+      blockedBox.className = item.downloadPausedUntil || item.downloadBlockedCode === 'DOWNLOADS_PAUSED_BY_SCHEDULE'
+        ? 'download-paused-badge'
+        : 'download-blocked-box';
+      blockedBox.setAttribute('role', 'status');
+      blockedBox.textContent = `⏸ ${item.downloadBadgeText || downloadBlockedReason}`;
       el.imageModalActions.appendChild(blockedBox);
     }
 

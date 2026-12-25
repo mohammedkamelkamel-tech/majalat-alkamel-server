@@ -26,6 +26,16 @@ const {
 } = require('./lib/smart-search');
 
 const {
+  DOWNLOAD_SCHEDULE_SETTING_KEYS,
+  ARABIC_WEEKDAYS,
+  normalizeScheduleTime,
+  serializeScheduleDays,
+  sanitizeTimezone,
+  resolveSectionDownloadAllowance,
+  resolveEffectiveDownloadPolicy
+} = require('./lib/download-policy');
+
+const {
   ROLE_PERMISSIONS,
   ALL_PERMISSION_KEYS,
   isRootAdminRole,
@@ -297,7 +307,10 @@ const serverRuntime = {
   configPath: APP_CONFIG.configPath,
   logsDir: LOGS_DIR,
   pidFile: PID_FILE,
-  skipConfigFileSave: false
+  skipConfigFileSave: false,
+  restoreInProgress: false,
+  activeRestoreJobId: '',
+  activeRestoreToken: ''
 };
 
 // ============================================================================
@@ -1222,6 +1235,8 @@ function serializeSectionCard(sec, includeAdminFields = false, adminUser = null)
   const ownViews = Number(sec.views || 0);
   const totalViews = aggViews.sectionTotalViews.get(Number(sec.id)) ?? ownViews;
   const scanPaths = parseScanPaths(sec.scan_paths_json);
+  const secDlPolicy = resolveEffectiveDownloadPolicy(db, sec);
+  const secOwnAllowance = resolveSectionDownloadAllowance(db, sec);
   const base = {
     kind: 'section',
     id: sec.id,
@@ -1246,6 +1261,10 @@ function serializeSectionCard(sec, includeAdminFields = false, adminUser = null)
     isNew: isTimestampNew(counts.latestActivityMs, sec.created_at),
     latestActivityMs: Math.max(counts.latestActivityMs, parseIsoMs(sec.created_at)),
     allowDownloads: Boolean(sec.allow_downloads),
+    effectiveAllowDownloads: secDlPolicy.allowed,
+    inheritedAllowDownloads: secOwnAllowance.allowed,
+    downloadPolicyCode: secDlPolicy.code,
+    downloadPolicyStatusLabel: secDlPolicy.statusLabelAr,
     isHidden: Boolean(sec.is_hidden),
     sortOrder: Number(sec.sort_order || 0)
   };
@@ -1481,9 +1500,8 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
   const isLight = Boolean(extra && extra.light);
   const poster = getItemPosterInfo(item, parentItem, sectionRow);
   const displayTitle = String(item.custom_title || '').trim() || item.title;
-  const globalAllowDl = getCachedSetting('global_allow_downloads', '1') !== '0';
-  const secAllowDl = sectionRow ? Boolean(sectionRow.allow_downloads) : true;
-  const allowDownloads = globalAllowDl && secAllowDl;
+  const dlPolicy = resolveEffectiveDownloadPolicy(db, sectionRow);
+  const allowDownloads = dlPolicy.allowed;
   const hasDiskFile = Boolean(item.full_path && item.item_type !== 'folder');
   const hasExternalUrl = Boolean(item.external_url);
   let movieAssets = null;
@@ -1491,26 +1509,35 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
   let lightSubtitleCount = 0;
   let effectiveFilePath = item.full_path || '';
   let effectiveFileSize = Number(item.file_size || 0);
+  let activeMovieDownloadUrl = null;
 
   if (!isLight) {
     movieAssets = serializeMovieAssets(item, allowDownloads);
-    if (item.item_type === 'movie' && movieAssets && movieAssets.videos.length > 0) {
+    if (movieAssets && movieAssets.videos.length > 0) {
       const activeVid = movieAssets.videos[movieAssets.selectedVideoIndex] || movieAssets.videos[0];
       if (activeVid) {
         if (!effectiveFileSize && activeVid.size) effectiveFileSize = Number(activeVid.size || 0);
-        if (!effectiveFilePath && item.selected_video_path) effectiveFilePath = item.selected_video_path;
+        // For movie folders, item.full_path is the directory (no extension) — always resolve to the actual video file!
+        if (activeVid.path) effectiveFilePath = activeVid.path;
+        else if (item.selected_video_path) effectiveFilePath = item.selected_video_path;
+        if (activeVid.downloadUrl) activeMovieDownloadUrl = activeVid.downloadUrl;
       }
+    } else if (item.selected_video_path) {
+      effectiveFilePath = item.selected_video_path;
     }
   } else if (item.item_type === 'movie' && item.media_assets_json) {
     const parsed = parseMovieAssetsJson(item.media_assets_json);
     lightVideoCount = parsed.videos.length;
     lightSubtitleCount = parsed.subtitles.length;
-    if (!effectiveFileSize && parsed.videos.length > 0) {
-      effectiveFileSize = Number(parsed.videos[0].size || 0);
-    }
-    if (!effectiveFilePath && item.selected_video_path) {
+    if (parsed.videos.length > 0) {
+      if (!effectiveFileSize) effectiveFileSize = Number(parsed.videos[0].size || 0);
+      if (item.selected_video_path) effectiveFilePath = item.selected_video_path;
+      else if (parsed.videos[0].path) effectiveFilePath = parsed.videos[0].path;
+    } else if (item.selected_video_path) {
       effectiveFilePath = item.selected_video_path;
     }
+  } else if (item.selected_video_path && (!path.extname(effectiveFilePath))) {
+    effectiveFilePath = item.selected_video_path;
   }
 
   const isPlayable = item.item_type === 'movie' || item.item_type === 'video' || item.item_type === 'audio';
@@ -1532,13 +1559,26 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
 
   const allowedExtSetting = getAllowedDownloadExtensionsSetting();
   const extCheckTarget = effectiveFilePath || (item.extension ? `file${item.extension}` : '');
-  const dlPerm = hasDiskFile && extCheckTarget
+  const hasDownloadSource = hasExternalUrl || hasDiskFile || Boolean(movieAssets && movieAssets.videos && movieAssets.videos.length > 0);
+  const dlPerm = (hasDiskFile || Boolean(effectiveFilePath)) && extCheckTarget
     ? evaluateDownloadPermission(extCheckTarget, allowedExtSetting)
-    : { allowed: allowDownloads, ext: item.extension || '', reason: '' };
-  const downloadAllowed = Boolean(allowDownloads && (hasExternalUrl || (hasDiskFile && dlPerm.allowed)));
+    : { allowed: Boolean(hasExternalUrl), ext: item.extension || '', reason: '' };
+  const downloadAllowed = Boolean(
+    item.item_type !== 'folder' &&
+    allowDownloads &&
+    hasDownloadSource &&
+    (hasExternalUrl || dlPerm.allowed)
+  );
+  const downloadBlockedCode = !allowDownloads
+    ? dlPolicy.code
+    : (hasDownloadSource && !hasExternalUrl && !dlPerm.allowed ? 'FILE_TYPE_NOT_ALLOWED' : '');
   const downloadBlockedReason = !allowDownloads
-    ? 'التنزيلات معطلة لهذا القسم حالياً.'
-    : (hasDiskFile && !dlPerm.allowed ? dlPerm.reason : '');
+    ? dlPolicy.reason
+    : (hasDownloadSource && !hasExternalUrl && !dlPerm.allowed ? dlPerm.reason : '');
+  const downloadBadgeText = !allowDownloads
+    ? dlPolicy.badgeText
+    : (hasDownloadSource && !hasExternalUrl && !dlPerm.allowed ? dlPerm.reason : '');
+  const downloadPausedUntil = !allowDownloads ? dlPolicy.pausedUntil : null;
   const previewInfo = getFilePreviewInfo(effectiveFilePath || item.extension || '', item.item_type);
   const imageBust = encodeURIComponent(`${item.disk_mtime_ms || effectiveFileSize || 1}`);
 
@@ -1593,7 +1633,10 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
     sectionName: sectionRow ? sectionRow.name : '',
     allowDownloads,
     downloadAllowed,
+    downloadBlockedCode,
     downloadBlockedReason,
+    downloadBadgeText,
+    downloadPausedUntil,
     streamSpeedKbps: Number(item.stream_speed_kbps || 0),
     downloadSpeedKbps: Number(item.download_speed_kbps || 0),
     effectiveStreamSpeedKbps: resolveEffectiveSpeedLimit(sectionRow, 'view', item).rateKbps,
@@ -1614,7 +1657,7 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
         : null,
     downloadUrl:
       item.item_type !== 'folder' && downloadAllowed
-        ? (hasExternalUrl ? item.external_url : (hasDiskFile ? `/download/item/${item.id}` : null))
+        ? (activeMovieDownloadUrl || (hasExternalUrl ? item.external_url : (hasDiskFile ? `/download/item/${item.id}` : null)))
         : null,
     articleUrl: item.item_type === 'article' ? `/api/library/article/${item.id}` : null
   };
@@ -1711,6 +1754,10 @@ function compactCardForBrowse(card) {
   if (card.streamUrl) out.streamUrl = card.streamUrl;
   if (card.mediaUrl) out.mediaUrl = card.mediaUrl;
   if (card.downloadUrl) out.downloadUrl = card.downloadUrl;
+  if (card.downloadBlockedCode) out.downloadBlockedCode = card.downloadBlockedCode;
+  if (card.downloadBlockedReason) out.downloadBlockedReason = card.downloadBlockedReason;
+  if (card.downloadBadgeText) out.downloadBadgeText = card.downloadBadgeText;
+  if (card.downloadPausedUntil) out.downloadPausedUntil = card.downloadPausedUntil;
   if (card.articleUrl) out.articleUrl = card.articleUrl;
   if (card.mobileImageUrl) out.mobileImageUrl = card.mobileImageUrl;
   if (card.fullImageUrl) out.fullImageUrl = card.fullImageUrl;
@@ -3274,6 +3321,22 @@ app.use((req, _res, next) => {
 app.use(express.json({ limit: '28mb' }));
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 app.use((req, res, next) => {
+  const isDbFrozen = Boolean(serverRuntime.restoreInProgress || (db && typeof db.isRestoreFrozen === 'function' && db.isRestoreFrozen()));
+  if (isDbFrozen && req.path.startsWith('/api/')) {
+    if (req.path === '/api/health' || req.path.startsWith('/api/admin/database/restore/progress/')) {
+      return next();
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Retry-After', '2');
+    return res.status(503).json({
+      ok: false,
+      restoring: true,
+      error: 'جاري استعادة النسخة الاحتياطية وتجميد قاعدة البيانات مؤقتاً، يرجى الانتظار بضع ثوانٍ...'
+    });
+  }
+  return next();
+});
+app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
     res.on('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
@@ -3602,8 +3665,12 @@ app.get('/api/public/config', (_req, res) => {
       news
     };
   }, 10000);
+  const liveDlPolicy = resolveEffectiveDownloadPolicy(db, null);
   res.json({
     ...baseConfig,
+    globalAllowDownloads: liveDlPolicy.globalAllowDownloads,
+    effectiveDownloadsEnabled: liveDlPolicy.allowed,
+    downloadPolicy: liveDlPolicy,
     chatOnlineCount: chatEngine.getStats().onlineUsers
   });
 });
@@ -4450,7 +4517,8 @@ app.get('/api/library/browse', (req, res) => {
       return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
     }
 
-    const cachedFolder = getCachedQuery(`browse_item:${browseScopeKey}:${folderItem.id}:${sortMode}`, () => {
+    const dlCacheKey = resolveEffectiveDownloadPolicy(db, sectionRow).allowed ? 'dl1' : 'dl0';
+    const cachedFolder = getCachedQuery(`browse_item:${browseScopeKey}:${folderItem.id}:${sortMode}:${dlCacheKey}`, () => {
       let children = db.prepare(
         'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
       ).all(folderItem.id);
@@ -4514,7 +4582,8 @@ app.get('/api/library/browse', (req, res) => {
       return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
     }
 
-    const cachedSec = getCachedQuery(`browse_sec:${browseScopeKey}:${secId}:${sortMode}`, () => {
+    const secDlCacheKey = resolveEffectiveDownloadPolicy(db, sectionRow).allowed ? 'dl1' : 'dl0';
+    const cachedSec = getCachedQuery(`browse_sec:${browseScopeKey}:${secId}:${sortMode}:${secDlCacheKey}`, () => {
       const subSections = db.prepare(
         'SELECT * FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC'
       ).all(secId).filter((s) => isSectionAllowedForUser(authUser, s));
@@ -5197,8 +5266,16 @@ function handleItemDownload(req, res, videoIndex = null) {
   }
 
   const { item, sec, stat, filePath, mimeType } = resolved;
-  if (getSetting(db, 'global_allow_downloads', '1') === '0' || !sec.allow_downloads) {
-    return res.status(403).json({ error: 'DOWNLOADS_DISABLED', message: 'التنزيلات معطلة لهذا القسم حالياً.' });
+  const dlPolicy = resolveEffectiveDownloadPolicy(db, sec);
+  if (!dlPolicy.allowed) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(dlPolicy.httpStatus).json({
+      error: dlPolicy.code || 'DOWNLOADS_DISABLED',
+      message: dlPolicy.reason,
+      downloadBlockedCode: dlPolicy.code,
+      badgeText: dlPolicy.badgeText,
+      pausedUntil: dlPolicy.pausedUntil
+    });
   }
 
   // Enforce allowed download file types (allowlist + hard-blocked security extensions)
@@ -5334,12 +5411,17 @@ function handleItemFileInfo(req, res) {
   }
 
   const { item, sec, stat, filePath, mimeType } = resolved;
-  const globalAllowDl = getSetting(db, 'global_allow_downloads', '1') !== '0';
-  const secAllowDl = Boolean(sec.allow_downloads);
+  const dlPolicy = resolveEffectiveDownloadPolicy(db, sec);
   const dlPerm = evaluateDownloadPermission(filePath, getAllowedDownloadExtensionsSetting());
-  const downloadAllowed = globalAllowDl && secAllowDl && dlPerm.allowed;
-  const downloadBlockedReason = !globalAllowDl || !secAllowDl
-    ? 'التنزيلات معطلة لهذا القسم حالياً.'
+  const downloadAllowed = dlPolicy.allowed && dlPerm.allowed;
+  const downloadBlockedCode = !dlPolicy.allowed
+    ? dlPolicy.code
+    : (dlPerm.allowed ? '' : 'FILE_TYPE_NOT_ALLOWED');
+  const downloadBlockedReason = !dlPolicy.allowed
+    ? dlPolicy.reason
+    : (dlPerm.allowed ? '' : dlPerm.reason);
+  const downloadBadgeText = !dlPolicy.allowed
+    ? dlPolicy.badgeText
     : (dlPerm.allowed ? '' : dlPerm.reason);
 
   const previewInfo = getFilePreviewInfo(filePath, item.item_type);
@@ -5367,7 +5449,10 @@ function handleItemFileInfo(req, res) {
     lastModified,
     supportsResume: true,
     downloadAllowed,
+    downloadBlockedCode,
     downloadBlockedReason,
+    downloadBadgeText,
+    downloadPausedUntil: !dlPolicy.allowed ? dlPolicy.pausedUntil : null,
     downloadUrl: downloadAllowed
       ? (Number.isInteger(videoIdx) ? `/api/movie/${item.id}/video/${videoIdx}?download=1` : `/download/item/${item.id}`)
       : null,
@@ -5394,9 +5479,9 @@ async function handleItemFilePreview(req, res) {
 
   const { item, sec, stat, filePath, mimeType } = resolved;
   const previewInfo = getFilePreviewInfo(filePath, item.item_type);
-  const globalAllowDl = getSetting(db, 'global_allow_downloads', '1') !== '0';
+  const dlPolicy = resolveEffectiveDownloadPolicy(db, sec);
   const dlPerm = evaluateDownloadPermission(filePath, getAllowedDownloadExtensionsSetting());
-  const downloadAllowed = globalAllowDl && Boolean(sec.allow_downloads) && dlPerm.allowed;
+  const downloadAllowed = dlPolicy.allowed && dlPerm.allowed;
   const fileName = path.basename(filePath);
   const basePayload = {
     id: item.id,
@@ -5410,7 +5495,10 @@ async function handleItemFilePreview(req, res) {
     previewSupported: previewInfo.supported,
     supportsResume: true,
     downloadAllowed,
-    downloadBlockedReason: downloadAllowed ? '' : (!globalAllowDl || !sec.allow_downloads ? 'التنزيلات معطلة لهذا القسم.' : dlPerm.reason),
+    downloadBlockedCode: downloadAllowed ? '' : (!dlPolicy.allowed ? dlPolicy.code : 'FILE_TYPE_NOT_ALLOWED'),
+    downloadBlockedReason: downloadAllowed ? '' : (!dlPolicy.allowed ? dlPolicy.reason : dlPerm.reason),
+    downloadBadgeText: downloadAllowed ? '' : (!dlPolicy.allowed ? dlPolicy.badgeText : dlPerm.reason),
+    downloadPausedUntil: !dlPolicy.allowed ? dlPolicy.pausedUntil : null,
     downloadUrl: downloadAllowed ? `/download/item/${item.id}` : null
   };
 
@@ -6276,8 +6364,12 @@ app.get('/api/admin/settings', requireAdminAuth, (_req, res) => {
   const activeUrls = buildServerAccessUrls(serverRuntime.configuredHost, serverRuntime.port);
   const configuredUrls = buildServerAccessUrls(configuredHost, configuredPort);
 
+  const downloadPolicy = resolveEffectiveDownloadPolicy(db, null);
+
   res.json({
     settings: obj,
+    downloadPolicy,
+    weekdays: ARABIC_WEEKDAYS,
     runtime: {
       activeHost: serverRuntime.configuredHost,
       activeBindHost: serverRuntime.bindHost,
@@ -6291,6 +6383,16 @@ app.get('/api/admin/settings', requireAdminAuth, (_req, res) => {
       activeUrls,
       configuredUrls
     }
+  });
+});
+
+app.get('/api/admin/speed/status', requireAdminAuth, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const downloadPolicy = resolveEffectiveDownloadPolicy(db, null);
+  res.json({
+    ok: true,
+    downloadPolicy,
+    weekdays: ARABIC_WEEKDAYS
   });
 });
 
@@ -6881,6 +6983,7 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
     'show_app_promo_card', 'show_app_hero_cta', 'show_app_wide_banner', 'app_promo_url',
     'show_new_badge', 'show_views_counter', 'enable_speed_limit',
     'global_view_speed_kbps', 'global_download_speed_kbps', 'global_allow_downloads',
+    ...DOWNLOAD_SCHEDULE_SETTING_KEYS,
     'allowed_download_extensions', 'chat_enabled', 'chat_allow_guests',
     'chat_max_message_length', 'chat_rate_limit_max', 'chat_rate_limit_window_sec',
     'chat_duplicate_cooldown_sec', 'auto_scan_interval_minutes', 'terms_text', 'team_text',
@@ -6950,6 +7053,17 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
       const cleanExts = serializeAllowedExtensions(v);
       setSetting(db, k, cleanExts);
       invalidateSearchCache();
+    } else if (k === 'download_pause_schedule_enabled') {
+      const enabledVal = (v === true || v === 1 || String(v) === '1' || String(v).toLowerCase() === 'true') ? '1' : '0';
+      setSetting(db, k, enabledVal);
+    } else if (k === 'download_pause_schedule_days') {
+      setSetting(db, k, serializeScheduleDays(v));
+    } else if (k === 'download_pause_schedule_start') {
+      setSetting(db, k, normalizeScheduleTime(v, '20:00'));
+    } else if (k === 'download_pause_schedule_end') {
+      setSetting(db, k, normalizeScheduleTime(v, '23:59'));
+    } else if (k === 'download_pause_schedule_timezone') {
+      setSetting(db, k, sanitizeTimezone(v));
     } else if (k === 'app_promo_url') {
       try {
         const cleanPromoUrl = sanitizeAppPromoUrl(v);
@@ -6961,7 +7075,7 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
       setSetting(db, k, String(v ?? ''));
     }
   }
-  invalidateQueryCache('setting:');
+  invalidateQueryCache();
 
   const savedHost = sanitizeHost(getSetting(db, 'server_host', serverRuntime.configuredHost), serverRuntime.configuredHost);
   const savedBind = sanitizeBindAddress(getSetting(db, 'server_bind_host', APP_CONFIG.server.bindAddress), APP_CONFIG.server.bindAddress);
@@ -6985,6 +7099,7 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
     : 'تم حفظ إعدادات النظام والواجهة');
 
   const urls = buildServerAccessUrls(savedHost, savedPort);
+  const downloadPolicy = resolveEffectiveDownloadPolicy(db, null);
 
   return res.json({
     ok: true,
@@ -6997,7 +7112,8 @@ app.put('/api/admin/settings', requireAdminAuth, requirePermission('settings'), 
     port: savedPort,
     activePort: serverRuntime.port,
     portCheck: portCheckResult,
-    urls
+    urls,
+    downloadPolicy
   });
 });
 
@@ -7261,110 +7377,155 @@ app.delete('/api/admin/library-paths/:id', requireAdminAuth, requirePermission('
   res.json({ ok: true });
 });
 
-function relinkRestoredPostersInDb(dbRef, primaryPostersDir, fallbackPostersDir) {
-  if (!dbRef) return { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, totalRelinked: 0 };
-  const posterMap = new Map();
-  const scanPosterDir = (dirPath) => {
-    if (!dirPath || !fs.existsSync(dirPath)) return;
-    try {
-      for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
-        if (!ent.isFile()) continue;
-        const lower = ent.name.toLowerCase();
-        if (!posterMap.has(lower)) posterMap.set(lower, ent.name);
-      }
-    } catch (_e) { /* ignore */ }
+function relinkRestoredPostersInDb(dbRef, primaryPostersDir, fallbackPostersDir, announcementsDir = activeAnnouncementsDir, bannersDir = activeBannersDir) {
+  if (!dbRef) return { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, bannersRelinked: 0, announcementsRelinked: 0, totalRelinked: 0 };
+  const buildDirMap = (dirs) => {
+    const map = new Map();
+    for (const dirPath of dirs) {
+      if (!dirPath || !fs.existsSync(dirPath)) continue;
+      try {
+        for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+          if (!ent.isFile()) continue;
+          const lower = ent.name.toLowerCase();
+          if (!map.has(lower)) map.set(lower, ent.name);
+        }
+      } catch (_e) { /* ignore */ }
+    }
+    return map;
   };
-  scanPosterDir(primaryPostersDir);
-  if (fallbackPostersDir && fallbackPostersDir !== primaryPostersDir) scanPosterDir(fallbackPostersDir);
+
+  const posterMap = buildDirMap([primaryPostersDir, fallbackPostersDir && fallbackPostersDir !== primaryPostersDir ? fallbackPostersDir : ''].filter(Boolean));
+  const announcementMap = buildDirMap([announcementsDir, ANNOUNCEMENTS_DIR !== announcementsDir ? ANNOUNCEMENTS_DIR : ''].filter(Boolean));
+  const bannerMap = buildDirMap([bannersDir, BANNERS_DIR !== bannersDir ? BANNERS_DIR : ''].filter(Boolean));
 
   let sectionsRelinked = 0;
   let itemsRelinked = 0;
   let diskPostersRelinked = 0;
+  let announcementsRelinked = 0;
+  let bannersRelinked = 0;
 
-  try {
-    const secRows = dbRef.prepare("SELECT id, poster_path FROM sections WHERE poster_path IS NOT NULL AND poster_path != ''").all();
-    const updSec = dbRef.prepare('UPDATE sections SET poster_path = ? WHERE id = ?');
-    for (const s of secRows) {
-      const raw = String(s.poster_path || '').trim();
-      const base = path.basename(raw.replace(/\\/g, '/'));
-      const matched = posterMap.get(base.toLowerCase());
-      if (matched && matched !== raw) {
-        updSec.run(matched, s.id);
-        sectionsRelinked += 1;
-      }
-    }
-  } catch (_e) { /* non-fatal */ }
-
-  try {
-    const itemRows = dbRef.prepare(`
-      SELECT id, item_type, full_path, custom_poster_path, disk_poster_path, selected_poster_path
-      FROM library_items
-      WHERE is_hidden = 0
-    `).all();
-    const updCustom = dbRef.prepare('UPDATE library_items SET custom_poster_path = ? WHERE id = ?');
-    const updDisk = dbRef.prepare('UPDATE library_items SET disk_poster_path = ?, selected_poster_path = ? WHERE id = ?');
-    const sidecarExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
-
-    for (const it of itemRows) {
-      if (it.custom_poster_path) {
-        const rawCustom = String(it.custom_poster_path).trim();
-        const base = path.basename(rawCustom.replace(/\\/g, '/'));
+  const runRelinkTx = dbRef.transaction(() => {
+    try {
+      const secRows = dbRef.prepare("SELECT id, poster_path FROM sections WHERE poster_path IS NOT NULL AND poster_path != ''").all();
+      const updSec = dbRef.prepare('UPDATE sections SET poster_path = ? WHERE id = ?');
+      for (const s of secRows) {
+        const raw = String(s.poster_path || '').trim();
+        const base = path.basename(raw.replace(/\\/g, '/').split(/[?#]/)[0]);
         const matched = posterMap.get(base.toLowerCase());
-        if (matched && matched !== rawCustom) {
-          updCustom.run(matched, it.id);
-          itemsRelinked += 1;
+        if (matched && matched !== raw) {
+          updSec.run(matched, s.id);
+          sectionsRelinked += 1;
         }
       }
+    } catch (_e) { /* non-fatal */ }
 
-      const fullPath = String(it.full_path || '').trim();
-      if (!fullPath) continue;
-      const curSelected = String(it.selected_poster_path || '').trim();
-      const curDisk = String(it.disk_poster_path || '').trim();
-      const hasValidSelected = Boolean(curSelected && fs.existsSync(curSelected));
-      const hasValidDisk = Boolean(curDisk && fs.existsSync(curDisk));
-      if (hasValidSelected || hasValidDisk) {
-        if (curSelected && !hasValidSelected && hasValidDisk) {
-          updDisk.run(curDisk, '', it.id);
-          diskPostersRelinked += 1;
+    try {
+      const annRows = dbRef.prepare("SELECT id, image_path FROM popup_announcements WHERE image_path IS NOT NULL AND image_path != ''").all();
+      const updAnn = dbRef.prepare('UPDATE popup_announcements SET image_path = ? WHERE id = ?');
+      for (const a of annRows) {
+        const raw = String(a.image_path || '').trim();
+        if (/^https?:\/\//i.test(raw)) continue;
+        const base = path.basename(raw.replace(/\\/g, '/').split(/[?#]/)[0]);
+        const matched = announcementMap.get(base.toLowerCase());
+        if (matched && matched !== raw) {
+          updAnn.run(matched, a.id);
+          announcementsRelinked += 1;
         }
-        continue;
       }
+    } catch (_e) { /* non-fatal */ }
 
-      if (!fs.existsSync(fullPath)) continue;
-      let detected = '';
-      try {
-        if (it.item_type === 'folder') {
-          const entries = fs.readdirSync(fullPath, { withFileTypes: true });
-          detected = findFolderPosterFile(entries, fullPath) || '';
-        } else {
-          const dir = path.dirname(fullPath);
-          const stem = path.basename(fullPath, path.extname(fullPath));
-          for (const ext of sidecarExts) {
-            const candidate = path.join(dir, `${stem}${ext}`);
-            if (fs.existsSync(candidate)) {
-              detected = candidate;
-              break;
+    try {
+      const bannerRows = dbRef.prepare("SELECT id, image_path FROM promo_banner_slides WHERE image_path IS NOT NULL AND image_path != ''").all();
+      const updBanner = dbRef.prepare('UPDATE promo_banner_slides SET image_path = ? WHERE id = ?');
+      for (const b of bannerRows) {
+        const raw = String(b.image_path || '').trim();
+        if (/^https?:\/\//i.test(raw)) continue;
+        const base = path.basename(raw.replace(/\\/g, '/').split(/[?#]/)[0]);
+        const matched = bannerMap.get(base.toLowerCase());
+        if (matched && matched !== raw) {
+          updBanner.run(matched, b.id);
+          bannersRelinked += 1;
+        }
+      }
+    } catch (_e) { /* non-fatal */ }
+
+    try {
+      const itemRows = dbRef.prepare(`
+        SELECT id, item_type, full_path, custom_poster_path, disk_poster_path, selected_poster_path
+        FROM library_items
+        WHERE is_hidden = 0
+      `).all();
+      const updCustom = dbRef.prepare('UPDATE library_items SET custom_poster_path = ? WHERE id = ?');
+      const updDisk = dbRef.prepare('UPDATE library_items SET disk_poster_path = ?, selected_poster_path = ? WHERE id = ?');
+      const sidecarExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
+
+      for (const it of itemRows) {
+        if (it.custom_poster_path) {
+          const rawCustom = String(it.custom_poster_path).trim();
+          const base = path.basename(rawCustom.replace(/\\/g, '/').split(/[?#]/)[0]);
+          const matched = posterMap.get(base.toLowerCase());
+          if (matched && matched !== rawCustom) {
+            updCustom.run(matched, it.id);
+            itemsRelinked += 1;
+          }
+        }
+
+        const fullPath = String(it.full_path || '').trim();
+        if (!fullPath) continue;
+        const curSelected = String(it.selected_poster_path || '').trim();
+        const curDisk = String(it.disk_poster_path || '').trim();
+        const hasValidSelected = Boolean(curSelected && fs.existsSync(curSelected));
+        const hasValidDisk = Boolean(curDisk && fs.existsSync(curDisk));
+        if (hasValidSelected || hasValidDisk) {
+          if (curSelected && !hasValidSelected && hasValidDisk) {
+            updDisk.run(curDisk, '', it.id);
+            diskPostersRelinked += 1;
+          }
+          continue;
+        }
+
+        if (!fs.existsSync(fullPath)) continue;
+        let detected = '';
+        try {
+          if (it.item_type === 'folder') {
+            const entries = fs.readdirSync(fullPath, { withFileTypes: true });
+            detected = findFolderPosterFile(entries, fullPath) || '';
+          } else {
+            const dir = path.dirname(fullPath);
+            const stem = path.basename(fullPath, path.extname(fullPath));
+            for (const ext of sidecarExts) {
+              const candidate = path.join(dir, `${stem}${ext}`);
+              if (fs.existsSync(candidate)) {
+                detected = candidate;
+                break;
+              }
+            }
+            if (!detected && fs.existsSync(dir)) {
+              const entries = fs.readdirSync(dir, { withFileTypes: true });
+              detected = findFolderPosterFile(entries, dir) || '';
             }
           }
-          if (!detected && fs.existsSync(dir)) {
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
-            detected = findFolderPosterFile(entries, dir) || '';
-          }
-        }
-      } catch (_e) { /* ignore unreadable path */ }
+        } catch (_e) { /* ignore unreadable path */ }
 
-      if (detected) {
-        updDisk.run(detected, hasValidSelected ? curSelected : '', it.id);
-        diskPostersRelinked += 1;
+        if (detected) {
+          updDisk.run(detected, hasValidSelected ? curSelected : '', it.id);
+          diskPostersRelinked += 1;
+        }
       }
-    }
-  } catch (_e) { /* non-fatal */ }
+    } catch (_e) { /* non-fatal */ }
+  });
+
+  try {
+    runRelinkTx();
+  } catch (_txErr) { /* non-fatal */ }
 
   return {
     sectionsRelinked,
     itemsRelinked,
     diskPostersRelinked,
-    totalRelinked: sectionsRelinked + itemsRelinked + diskPostersRelinked
+    announcementsRelinked,
+    bannersRelinked,
+    totalRelinked: sectionsRelinked + itemsRelinked + diskPostersRelinked + announcementsRelinked + bannersRelinked
   };
 }
 
@@ -7544,13 +7705,18 @@ const restoreProgressJobs = new Map();
 function setRestoreJobProgress(jobId, payload) {
   if (!jobId) return;
   const now = Date.now();
+  const prev = restoreProgressJobs.get(jobId) || {};
   restoreProgressJobs.set(jobId, {
     jobId,
-    stage: String(payload.stage || 'working'),
-    percent: Math.max(0, Math.min(100, Number(payload.percent || 0))),
-    message: String(payload.message || ''),
-    done: Boolean(payload.done),
+    stage: String(payload.stage || prev.stage || 'working'),
+    percent: Math.max(0, Math.min(100, Number(payload.percent !== undefined ? payload.percent : (prev.percent || 0)))),
+    processed: payload.processed !== undefined ? Number(payload.processed) : (prev.processed !== undefined ? prev.processed : null),
+    total: payload.total !== undefined ? Number(payload.total) : (prev.total !== undefined ? prev.total : null),
+    currentFile: payload.currentFile !== undefined ? String(payload.currentFile || '') : String(prev.currentFile || ''),
+    message: String(payload.message !== undefined ? payload.message : (prev.message || '')),
+    done: payload.done !== undefined ? Boolean(payload.done) : Boolean(prev.done),
     error: payload.error ? String(payload.error) : '',
+    ownerToken: payload.ownerToken !== undefined ? String(payload.ownerToken || '') : String(prev.ownerToken || ''),
     updatedAtMs: now
   });
   // Prune stale job entries (> 10 minutes)
@@ -7561,31 +7727,161 @@ function setRestoreJobProgress(jobId, payload) {
   }
 }
 
-app.get('/api/admin/database/restore/progress/:jobId', requireAdminAuth, requirePermission('database'), (req, res) => {
+async function syncAutoSectionsNonBlocking(dbRef, options = {}) {
+  const startedAt = Date.now();
+  const budgetMs = Number(options.budgetMs || 4000);
+  const sections = dbRef
+    .prepare("SELECT * FROM sections WHERE auto_scan_enabled = 1 AND content_mode != 'manual' ORDER BY sort_order ASC, id ASC")
+    .all();
+
+  const aggregate = {
+    sectionsSynced: 0,
+    moviesIndexed: 0,
+    foldersIndexed: 0,
+    filesIndexed: 0,
+    subtitlesIndexed: 0,
+    imagesIndexed: 0,
+    addedCount: 0,
+    updatedCount: 0,
+    removedCount: 0,
+    deferredSections: 0,
+    errors: [],
+    errorDetails: [],
+    finishedAt: new Date().toISOString()
+  };
+
+  const remainingSections = [];
+  for (let i = 0; i < sections.length; i++) {
+    const sec = sections[i];
+    const paths = parseScanPaths(sec.scan_paths_json);
+    if (paths.length === 0) continue;
+
+    if (Date.now() - startedAt > budgetMs) {
+      remainingSections.push(...sections.slice(i));
+      break;
+    }
+
+    const res = syncSection(dbRef, sec, options);
+    if (!res.skipped) {
+      aggregate.sectionsSynced += 1;
+      aggregate.moviesIndexed += res.moviesIndexed || 0;
+      aggregate.foldersIndexed += res.foldersIndexed || 0;
+      aggregate.filesIndexed += res.filesIndexed || 0;
+      aggregate.subtitlesIndexed += res.subtitlesIndexed || 0;
+      aggregate.imagesIndexed += res.imagesIndexed || 0;
+      aggregate.addedCount += res.addedCount || 0;
+      aggregate.updatedCount += res.updatedCount || 0;
+      aggregate.removedCount += res.removedCount || 0;
+      if (res.errors && res.errors.length) aggregate.errors.push(...res.errors);
+      if (res.errorDetails && res.errorDetails.length) aggregate.errorDetails.push(...res.errorDetails);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  if (remainingSections.length > 0) {
+    aggregate.deferredSections = remainingSections.length;
+    setImmediate(async () => {
+      for (const sec of remainingSections) {
+        if (!db || serverRuntime.restoreInProgress) break;
+        const paths = parseScanPaths(sec.scan_paths_json);
+        if (paths.length === 0) continue;
+        try {
+          syncSection(db, sec, options);
+        } catch (_bgErr) { /* non-fatal */ }
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      if (db && !serverRuntime.restoreInProgress) {
+        try { relinkRestoredPostersInDb(db, activePostersDir, POSTERS_DIR, activeAnnouncementsDir, activeBannersDir); } catch (_e) { /* ignore */ }
+        try { bumpMediaAssetRevision(); invalidateQueryCache(); invalidateSearchCache(); clearImageMetaCache(); db.persist(true); } catch (_e) { /* ignore */ }
+      }
+    });
+  }
+
+  aggregate.durationMs = Date.now() - startedAt;
+  aggregate.finishedAt = new Date().toISOString();
+  return aggregate;
+}
+
+app.get('/api/admin/database/restore/progress/:jobId', (req, res) => {
   const jobId = String(req.params.jobId || '').trim().slice(0, 64);
   const status = restoreProgressJobs.get(jobId);
+  const { token } = extractTokenInfo(req);
+
+  // Allow polling safely even while magazine.db is frozen or freshly swapped by matching the restore owner's token
+  const matchesActiveOwner = Boolean(
+    token && (
+      (status && status.ownerToken && token === status.ownerToken) ||
+      (serverRuntime.activeRestoreToken && token === serverRuntime.activeRestoreToken)
+    )
+  );
+
+  if (!matchesActiveOwner) {
+    if (serverRuntime.restoreInProgress || (db && typeof db.isRestoreFrozen === 'function' && db.isRestoreFrozen())) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: 'يرجى تسجيل الدخول لمتابعة حالة الاستعادة.' });
+    }
+    const user = validateAdminSession(db, token);
+    if (!user) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: 'انتهت جلسة الدخول. يرجى تسجيل الدخول مجدداً.' });
+    }
+    if (!canAccessAdminPanel(user) || !hasPermission(user, 'database')) {
+      return res.status(403).json({ error: 'FORBIDDEN', message: 'ليست لديك صلاحية متابعة الاستعادة.' });
+    }
+  }
+
   res.setHeader('Cache-Control', 'no-store');
   if (!status) {
-    return res.json({ jobId, stage: 'pending', percent: 5, message: 'جاري تهيئة عملية الاستعادة...', done: false, error: '' });
+    return res.json({ jobId, stage: 'pending', percent: 5, processed: null, total: null, currentFile: '', message: 'جاري تهيئة عملية الاستعادة...', done: false, error: '' });
   }
-  res.json(status);
+  const { ownerToken: _omitOwner, ...publicStatus } = status;
+  res.json(publicStatus);
 });
 
 app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), rawBackupUploadMiddleware, async (req, res) => {
+  if (serverRuntime.restoreInProgress) {
+    return res.status(409).json({ error: 'توجد عملية استعادة جارية حالياً، يرجى الانتظار حتى اكتمالها.' });
+  }
+
   const rawJobId = String(req.headers['x-restore-job-id'] || req.body?.jobId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const callerToken = String(req.adminToken || '');
+  let lastProgress = { percent: 8, processed: null, total: null };
   const onProgress = (prog) => {
-    if (rawJobId) setRestoreJobProgress(rawJobId, prog);
+    if (prog && prog.percent !== undefined) lastProgress.percent = prog.percent;
+    if (prog && prog.processed !== undefined) lastProgress.processed = prog.processed;
+    if (prog && prog.total !== undefined) lastProgress.total = prog.total;
+    if (rawJobId) setRestoreJobProgress(rawJobId, { ...prog, ownerToken: callerToken });
   };
+
+  // Snapshot active admin session so replacing magazine.db never drops the admin's session mid-restore
+  let savedSessionRow = null;
+  try {
+    if (callerToken && db) {
+      savedSessionRow = db.prepare('SELECT * FROM admin_sessions WHERE token = ?').get(callerToken) || null;
+    }
+  } catch (_sessErr) { /* non-fatal */ }
+
+  // Freeze reads/writes on magazine.db and pause periodic auto-scan during restore
+  const previousScanTimerActive = Boolean(serverRuntime.scanTimer);
+  if (serverRuntime.scanTimer) {
+    clearInterval(serverRuntime.scanTimer);
+    serverRuntime.scanTimer = null;
+  }
+  serverRuntime.restoreInProgress = true;
+  serverRuntime.activeRestoreJobId = rawJobId;
+  serverRuntime.activeRestoreToken = callerToken;
+  if (db && typeof db.beginRestoreFreeze === 'function') {
+    db.beginRestoreFreeze('جاري استعادة النسخة الاحتياطية...');
+  }
 
   try {
     if (rawJobId) {
-      setRestoreJobProgress(rawJobId, { stage: 'start', percent: 8, message: 'استلام ملف النسخة الاحتياطية...' });
+      setRestoreJobProgress(rawJobId, { stage: 'start', percent: 8, processed: null, total: null, message: 'استلام ملف النسخة الاحتياطية وتجميد قاعدة البيانات بأمان...', ownerToken: callerToken });
     }
     const restoreOpts = {
       postersDir: activePostersDir,
       uploadsDir: activeUploadsDir,
       announcementsDir: activeAnnouncementsDir,
       bannersDir: activeBannersDir,
+      avatarsDir: AVATARS_DIR,
       onProgress
     };
     let result;
@@ -7597,7 +7893,9 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
         try { fileName = decodeURIComponent(rawHdr); } catch (_e) { fileName = rawHdr; }
       }
       if (req.body.length > 100 * 1024 * 1024) {
-        return res.status(400).json({ error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (100MB).' });
+        const msg = 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (100MB).';
+        if (rawJobId) setRestoreJobProgress(rawJobId, { stage: 'error', percent: lastProgress.percent, message: msg, done: true, error: msg, ownerToken: callerToken });
+        return res.status(400).json({ error: msg });
       }
       result = await restoreBackupBufferAsync(db, activeBackupsDir, req.body, fileName, restoreOpts);
     } else {
@@ -7611,33 +7909,71 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
         const cleaned = backupBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
         const buf = Buffer.from(cleaned, 'base64');
         if (buf.length > 100 * 1024 * 1024) {
-          return res.status(400).json({ error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (100MB).' });
+          const msg = 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (100MB).';
+          if (rawJobId) setRestoreJobProgress(rawJobId, { stage: 'error', percent: lastProgress.percent, message: msg, done: true, error: msg, ownerToken: callerToken });
+          return res.status(400).json({ error: msg });
         }
         result = await restoreBackupBufferAsync(db, activeBackupsDir, buf, fileName, restoreOpts);
       } else {
-        return res.status(400).json({ error: 'يرجى تحديد نسخة محفوظة أو رفع ملف نسخة احتياطية (.zip أو .db) للاستعادة.' });
+        const msg = 'يرجى تحديد نسخة محفوظة أو رفع ملف نسخة احتياطية (.zip أو .db) للاستعادة.';
+        if (rawJobId) setRestoreJobProgress(rawJobId, { stage: 'error', percent: lastProgress.percent, message: msg, done: true, error: msg, ownerToken: callerToken });
+        return res.status(400).json({ error: msg });
       }
     }
 
-    // Post-restore automatic recovery: relink restored posters, sync library paths, rescan active sections, and bust all media/query caches
-    if (rawJobId) {
-      setRestoreJobProgress(rawJobId, { stage: 'sync', percent: 94, message: 'إعادة ربط الصور ومزامنة المكتبة وتحديث الكاش...' });
+    // Preserve active admin session if the restored magazine.db did not include today's session token
+    if (savedSessionRow && callerToken && db) {
+      try {
+        const stillExists = db.prepare('SELECT token FROM admin_sessions WHERE token = ?').get(callerToken);
+        if (!stillExists) {
+          let targetUser = db.prepare('SELECT id FROM admin_users WHERE id = ? AND is_active = 1').get(savedSessionRow.user_id);
+          if (!targetUser) {
+            targetUser = db.prepare("SELECT id FROM admin_users WHERE is_active = 1 ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC LIMIT 1").get();
+          }
+          if (targetUser) {
+            db.prepare(`
+              INSERT OR REPLACE INTO admin_sessions (token, session_id, user_id, remember, ip_address, user_agent, created_at_ms, last_active_at_ms, expires_at_ms)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+              savedSessionRow.token,
+              savedSessionRow.session_id || '',
+              targetUser.id,
+              savedSessionRow.remember ? 1 : 0,
+              savedSessionRow.ip_address || '',
+              savedSessionRow.user_agent || '',
+              Number(savedSessionRow.created_at_ms || Date.now()),
+              Date.now(),
+              Number(savedSessionRow.expires_at_ms || (Date.now() + 7 * 24 * 60 * 60 * 1000))
+            );
+          }
+        }
+      } catch (_preserveSessErr) { /* non-fatal */ }
     }
-    let relinkStats = { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, totalRelinked: 0 };
+
+    // Post-restore automatic recovery: relink restored posters/banners/announcements, sync library paths, rescan active sections, and bust all caches
+    if (rawJobId) {
+      setRestoreJobProgress(rawJobId, { stage: 'sync', percent: 94, processed: lastProgress.processed, total: lastProgress.total, message: 'إعادة ربط الصور والبنرات ومزامنة المكتبة وتفريغ الكاش...', ownerToken: callerToken });
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+
+    let relinkStats = { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, announcementsRelinked: 0, bannersRelinked: 0, totalRelinked: 0 };
     let postRestoreSync = null;
-    try { relinkStats = relinkRestoredPostersInDb(db, activePostersDir, POSTERS_DIR); } catch (_relinkErr) { /* non-fatal */ }
+    try { relinkStats = relinkRestoredPostersInDb(db, activePostersDir, POSTERS_DIR, activeAnnouncementsDir, activeBannersDir); } catch (_relinkErr) { /* non-fatal */ }
     try { syncLibraryPathsFromSections(); } catch (_lpErr) { /* non-fatal */ }
     try {
-      postRestoreSync = syncAllAutoSections(db, { logger });
+      postRestoreSync = await syncAutoSectionsNonBlocking(db, { logger, budgetMs: 4000 });
       serverRuntime.lastSyncSummary = postRestoreSync;
     } catch (_syncErr) {
+      postRestoreSync = { sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, errors: [] };
       serverRuntime.lastSyncSummary = null;
     }
     try {
-      const postSyncRelink = relinkRestoredPostersInDb(db, activePostersDir, POSTERS_DIR);
+      const postSyncRelink = relinkRestoredPostersInDb(db, activePostersDir, POSTERS_DIR, activeAnnouncementsDir, activeBannersDir);
       relinkStats.sectionsRelinked += postSyncRelink.sectionsRelinked;
       relinkStats.itemsRelinked += postSyncRelink.itemsRelinked;
       relinkStats.diskPostersRelinked += postSyncRelink.diskPostersRelinked;
+      relinkStats.announcementsRelinked += postSyncRelink.announcementsRelinked;
+      relinkStats.bannersRelinked += postSyncRelink.bannersRelinked;
       relinkStats.totalRelinked += postSyncRelink.totalRelinked;
     } catch (_relink2Err) { /* non-fatal */ }
 
@@ -7665,9 +8001,11 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     } else {
       setImmediate(() => {
         try {
-          rebuildAllSearchIndexes(db);
-          invalidateQueryCache();
-          invalidateSearchCache();
+          if (db && !serverRuntime.restoreInProgress) {
+            rebuildAllSearchIndexes(db);
+            invalidateQueryCache();
+            invalidateSearchCache();
+          }
         } catch (_idxErr) { /* non-fatal */ }
       });
     }
@@ -7686,7 +8024,16 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       'warn'
     );
     if (rawJobId) {
-      setRestoreJobProgress(rawJobId, { stage: 'done', percent: 100, message: summaryText, done: true });
+      setRestoreJobProgress(rawJobId, {
+        stage: 'done',
+        percent: 100,
+        processed: lastProgress.total !== null ? lastProgress.total : verifiedImages,
+        total: lastProgress.total !== null ? lastProgress.total : verifiedImages,
+        message: summaryText,
+        done: true,
+        error: '',
+        ownerToken: callerToken
+      });
     }
     try {
       chatEngine.broadcastSystemEvent('notifications:restored', {
@@ -7720,11 +8067,34 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       sizeFormatted: formatFileSize(result.sizeBytes) || `${result.sizeBytes} B`
     });
   } catch (err) {
+    const errMsg = err && err.message ? err.message : 'فشل استعادة النسخة الاحتياطية.';
     if (rawJobId) {
-      setRestoreJobProgress(rawJobId, { stage: 'error', percent: 100, message: err.message || 'فشل الاستعادة', done: true, error: err.message || 'فشل الاستعادة' });
+      setRestoreJobProgress(rawJobId, {
+        stage: 'error',
+        percent: Math.max(5, Math.min(99, Number(lastProgress.percent || 65))),
+        processed: lastProgress.processed,
+        total: lastProgress.total,
+        message: errMsg,
+        done: true,
+        error: errMsg,
+        ownerToken: callerToken
+      });
     }
     logger.error('فشل استعادة النسخة الاحتياطية', err, { actor: req.adminUser.username });
-    res.status(400).json({ error: err.message || 'فشل استعادة النسخة الاحتياطية.' });
+    res.status(400).json({ ok: false, error: errMsg });
+  } finally {
+    if (db && typeof db.endRestoreFreeze === 'function') {
+      db.endRestoreFreeze();
+    }
+    serverRuntime.restoreInProgress = false;
+    serverRuntime.activeRestoreJobId = '';
+    serverRuntime.activeRestoreToken = '';
+    if (previousScanTimerActive && db) {
+      try {
+        const savedMins = Number.parseInt(getSetting(db, 'auto_scan_interval_minutes', '0'), 10) || 0;
+        configurePeriodicScan(savedMins);
+      } catch (_timerErr) { /* non-fatal */ }
+    }
   }
 });
 
@@ -7909,7 +8279,13 @@ app.post('/api/admin/sections', requireAdminAuth, requirePermission('sections'),
   const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : 'both';
   const viewSpeedKbps = clampSpeedKbps(req.body?.streamSpeedKbps ?? req.body?.viewSpeedKbps);
   const downloadSpeedKbps = clampSpeedKbps(req.body?.downloadSpeedKbps);
-  const allowDownloads = req.body?.allowDownloads !== false ? 1 : 0;
+  let allowDownloads = 1;
+  if (req.body?.allowDownloads !== undefined) {
+    allowDownloads = req.body.allowDownloads ? 1 : 0;
+  } else if (parentId) {
+    const parentRow = db.prepare('SELECT id, parent_id, name, allow_downloads FROM sections WHERE id = ?').get(parentId);
+    allowDownloads = resolveSectionDownloadAllowance(db, parentRow).allowed ? 1 : 0;
+  }
   const isHidden = req.body?.isHidden ? 1 : 0;
   const canSetAcl = isRootAdminRole(req.adminUser.role) || hasPermission(req.adminUser, 'users');
   const allowedPublishers = canSetAcl ? sanitizeAclList(req.body?.allowedPublishers) : [];
@@ -7947,6 +8323,7 @@ app.post('/api/admin/sections', requireAdminAuth, requirePermission('sections'),
     syncSummary = syncSection(db, created, { logger });
   }
 
+  invalidateQueryCache();
   logActivity(db, req.adminUser.username, 'إنشاء قسم جديد', name);
   res.status(201).json({ ok: true, section: serializeSectionCard(created, true, req.adminUser), syncSummary });
 });
@@ -8052,6 +8429,7 @@ app.put('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections
   );
 
   const updated = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+  invalidateQueryCache();
   logActivity(db, req.adminUser.username, 'تعديل قسم', name);
   res.json({ ok: true, section: serializeSectionCard(updated, true, req.adminUser) });
 });
