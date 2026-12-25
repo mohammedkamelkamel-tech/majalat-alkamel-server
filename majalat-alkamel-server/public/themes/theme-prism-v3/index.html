@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" class="pr-html">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#FDBA74" />
+  <title>استراحة الكامل — واجهة الطيف</title>
+  <link rel="icon" type="image/png" href="/assets/straha-logo.png" />
+  <link rel="stylesheet" href="style.css?v=20261224-4" />
+</head>
+<body class="pr-body">
+  <!-- Single-Row Balanced RTL Top Header -->
+  <header class="pr-header" id="prHeader" dir="rtl">
+    <div class="pr-header-inner">
+      <div class="pr-header-start">
+        <button type="button" class="pr-icon-btn pr-menu-btn" id="prMenuBtn" aria-label="فتح القائمة الجانبية" aria-expanded="false" aria-controls="prDrawer">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="6.5" x2="20" y2="6.5"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17.5" x2="20" y2="17.5"></line>
+          </svg>
+        </button>
+
+        <a href="#/" class="pr-brand" id="prBrandLink" aria-label="استراحة الكامل — الصفحة الرئيسية">
+          <span class="pr-brand-mark" aria-hidden="true">
+            <img src="/assets/straha-logo.png" alt="شعار استراحة الكامل" class="pr-brand-logo" decoding="async" />
+          </span>
+          <span class="pr-brand-text" id="prSiteTitle">
+            <span class="pr-brand-line-1" id="prBrandLine1">استراحة</span>
+            <span class="pr-brand-line-2" id="prBrandLine2">الكامل</span>
+          </span>
+        </a>
+      </div>
+
+      <div class="pr-header-actions">
+        <button type="button" class="pr-badge-live pr-header-live-btn" id="prTopLiveBtn" aria-label="البث المباشر LIVE" title="البث المباشر">
+          <span class="pr-dot-glow" id="prTopLiveDot" aria-hidden="true"></span>
+          <span class="pr-live-label">LIVE</span>
+        </button>
+
+        <button type="button" class="pr-icon-btn pr-notif-btn" id="prNotifBtn" aria-label="الإشعارات" title="الإشعارات">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+          <span id="prNotifBadge" class="pr-notif-badge pr-hidden" aria-label="عدد الإشعارات غير المقروءة">0</span>
+        </button>
+
+        <button type="button" class="pr-icon-btn pr-search-btn" id="prSearchBtn" aria-label="البحث في استراحة الكامل" title="البحث" aria-expanded="false" aria-controls="prQuickSearchBar">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.8"></circle>
+            <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Collapsible Lightweight Search Bar -->
+    <div class="pr-search-drawer pr-hidden" id="prQuickSearchBar" dir="rtl">
+      <form class="pr-search-form" id="prQuickSearchForm" role="search">
+        <input type="search" id="prQuickSearchInput" class="pr-search-input" placeholder="ابحث عن فيلم، مسلسل، أو قسم في استراحة الكامل..." autocomplete="off" />
+        <button type="submit" class="pr-btn-watch pr-search-submit">بحث</button>
+        <button type="button" class="pr-icon-btn pr-search-close" id="prQuickSearchCloseBtn" aria-label="إغلاق البحث">✕</button>
+      </form>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="pr-main" id="prMain" dir="rtl">
+    <!-- Home View -->
+    <section id="prHomeView" class="pr-view" aria-label="الصفحة الرئيسية — استراحة الكامل">
+      <!-- 1. Stories Strip ("قصص البث والعروض") -->
+      <section class="pr-block pr-stories-section" id="prStoriesSection" aria-label="قصص البث والعروض">
+        <div class="pr-block-head">
+          <h2 class="pr-block-title">✨ قصص البث والعروض</h2>
+        </div>
+        <div class="pr-stories-track" id="prStoriesTrack" role="list"></div>
+      </section>
+
+      <!-- 2. Hero Carousel (Peek Edges, Rating, Popular Badge, Specs, Watch & My List, Gold Dots) -->
+      <section class="pr-block pr-hero-section" id="prHeroSection" aria-label="العروض المميزة">
+        <div class="pr-hero-carousel" id="prHeroTrack" role="region" aria-roledescription="carousel" aria-label="سلايدر العروض المميزة"></div>
+        <div class="pr-hero-dots" id="prHeroDots" role="tablist" aria-label="تنقل شرائح السلايدر"></div>
+      </section>
+
+      <!-- Admin Promo Banner Slider (Shown automatically when admin uploads promo banners) -->
+      <section class="pr-block pr-promo-banner-wrap pr-hidden" id="prPromoBannerWrap" aria-label="الإعلانات المصوّرة">
+        <div class="pr-promo-stage" id="prPromoStage"></div>
+        <div class="pr-hero-dots pr-hidden" id="prPromoDots" role="tablist" aria-label="شرائح البنر الإعلاني"></div>
+      </section>
+
+      <!-- 3. Main Sections Capsule Strip ("الأقسام الرئيسية") -->
+      <section class="pr-block pr-sections-section" id="prMainSectionsWrap" aria-label="الأقسام الرئيسية">
+        <div class="pr-block-head">
+          <div class="pr-block-title-group">
+            <h2 class="pr-block-title">الأقسام الرئيسية</h2>
+            <span id="prMainSectionsCount" class="pr-count-pill">0</span>
+          </div>
+          <button type="button" class="pr-more-link" id="prSectionsAllBtn">كل الأقسام ‹</button>
+        </div>
+        <div class="pr-capsules-viewport" id="prCapsulesViewport">
+          <div class="pr-capsules-track" id="prMainSectionsTrack"></div>
+        </div>
+      </section>
+
+      <!-- 4. Most Viewed ("🔥 الأكثر مشاهدة" — Horizontal Series & Movies Only) -->
+      <section class="pr-block pr-most-viewed-section" id="prMostViewedWrap" aria-label="الأكثر مشاهدة">
+        <div class="pr-block-head">
+          <h2 class="pr-block-title">🔥 الأكثر مشاهدة</h2>
+          <button type="button" class="pr-more-link" id="prMostViewedAllBtn">عرض الكل ‹</button>
+        </div>
+        <div class="pr-row-scroll" id="prMostViewedGrid"></div>
+      </section>
+
+      <!-- 5. Quick Live TV Strip ("البث المباشر السريع") -->
+      <section class="pr-block pr-quick-live-section" id="prQuickLiveWrap" aria-label="البث المباشر السريع">
+        <div class="pr-block-head">
+          <div class="pr-block-title-group">
+            <h2 class="pr-block-title">📡 البث المباشر السريع</h2>
+            <span class="pr-badge-live pr-badge-sm" aria-hidden="true">
+              <span class="pr-dot-glow"></span>
+              <span>LIVE</span>
+            </span>
+          </div>
+          <button type="button" class="pr-more-link" id="prQuickLiveAllBtn">كل القنوات ‹</button>
+        </div>
+        <div class="pr-live-chips-track" id="prQuickLiveTrack"></div>
+      </section>
+
+      <!-- Dynamic Latest Section Shelves From Real API -->
+      <div id="prShelvesContainer" class="pr-shelves-container"></div>
+    </section>
+
+    <!-- All Sections Directory View (Bottom Nav Tab: "الأقسام") -->
+    <section id="prSectionsDirView" class="pr-view pr-hidden" aria-live="polite">
+      <div class="pr-sub-header">
+        <button type="button" class="pr-back-btn" id="prSectionsBackBtn">→ الرئيسية</button>
+        <div class="pr-sub-title-wrap">
+          <h2 class="pr-sub-title">الأقسام الرئيسية</h2>
+          <span class="pr-count-pill" id="prSectionsDirCount">0</span>
+        </div>
+      </div>
+      <div id="prSectionsDirGrid" class="pr-sections-dir-grid"></div>
+    </section>
+
+    <!-- Section / Folder / Most Viewed / Favorites Browse View -->
+    <section id="prBrowseView" class="pr-view pr-hidden" aria-live="polite">
+      <div class="pr-sub-header">
+        <button type="button" class="pr-back-btn" id="prBackBtn">→ رجوع</button>
+        <div class="pr-sub-title-wrap">
+          <h2 class="pr-sub-title" id="prBrowseTitle">القسم</h2>
+          <span class="pr-count-pill" id="prBrowseCount"></span>
+        </div>
+      </div>
+      <nav id="prBreadcrumbs" class="pr-breadcrumbs pr-hidden" aria-label="مسار التنقل"></nav>
+      <div id="prBrowseGrid" class="pr-cards-grid"></div>
+      <div id="prBrowseMoreWrap" class="pr-more-wrap pr-hidden">
+        <button type="button" class="pr-btn-watch" id="prBrowseMoreBtn">عرض المزيد</button>
+      </div>
+    </section>
+
+    <!-- Search View (Bottom Nav Tab: "بحث") -->
+    <section id="prSearchView" class="pr-view pr-hidden" aria-live="polite">
+      <div class="pr-sub-header">
+        <button type="button" class="pr-back-btn" id="prSearchBackBtn">→ الرئيسية</button>
+        <h2 class="pr-sub-title">البحث في استراحة الكامل</h2>
+      </div>
+      <form id="prSearchForm" class="pr-search-page-form" role="search">
+        <input type="search" id="prSearchInput" class="pr-search-input" placeholder="ابحث عن فيلم، مسلسل، حلقة أو قسم..." autocomplete="off" />
+        <button type="submit" class="pr-btn-watch pr-search-submit">بحث</button>
+      </form>
+      <div id="prSearchResults" class="pr-cards-grid"></div>
+    </section>
+  </main>
+
+  <!-- Lightweight RTL Slide-Out Drawer -->
+  <div id="prDrawerBackdrop" class="pr-drawer-backdrop pr-hidden" aria-hidden="true"></div>
+  <aside id="prDrawer" class="pr-drawer" aria-label="القائمة الجانبية" aria-hidden="true" dir="rtl">
+    <div class="pr-drawer-head">
+      <div class="pr-brand">
+        <span class="pr-brand-mark" aria-hidden="true">
+          <img src="/assets/straha-logo.png" alt="" class="pr-brand-logo" loading="lazy" decoding="async" />
+        </span>
+        <span class="pr-brand-text">
+          <span class="pr-brand-line-1">استراحة</span>
+          <span class="pr-brand-line-2">الكامل</span>
+        </span>
+      </div>
+      <button type="button" class="pr-icon-btn" id="prDrawerCloseBtn" aria-label="إغلاق القائمة">✕</button>
+    </div>
+
+    <nav class="pr-drawer-nav" id="prDrawerNav" aria-label="روابط استراحة الكامل"></nav>
+
+    <div class="pr-drawer-foot">
+      <a href="/admin" class="pr-drawer-admin-link">⚙️ لوحة الإدارة</a>
+    </div>
+  </aside>
+
+  <!-- Built-in HTML5 Video / Media Player Modal -->
+  <div id="prPlayerModal" class="pr-modal pr-hidden" role="dialog" aria-modal="true" aria-labelledby="prPlayerTitle" dir="rtl">
+    <div class="pr-modal-card pr-player-card">
+      <div class="pr-modal-head">
+        <div class="pr-modal-title-wrap">
+          <h3 id="prPlayerTitle" class="pr-modal-title">المشغّل المدمج</h3>
+          <div id="prPlayerMeta" class="pr-modal-sub"></div>
+        </div>
+        <button type="button" class="pr-icon-btn" id="prPlayerCloseBtn" aria-label="إغلاق المشغل">✕</button>
+      </div>
+      <div id="prPlayerShell" class="pr-player-shell">
+        <div id="prPlayerStage" class="pr-player-stage"></div>
+        <button type="button" class="pr-fs-exit-btn pr-hidden" id="prPlayerFsExitBtn" aria-label="إنهاء ملء الشاشة">✕ تصغير</button>
+      </div>
+      <div class="pr-player-controls">
+        <button type="button" class="pr-ctrl-btn" id="prPrevEpBtn">السابق</button>
+        <button type="button" class="pr-ctrl-btn" id="prNextEpBtn">التالي</button>
+        <button type="button" class="pr-ctrl-btn pr-ctrl-gold" id="prFsBtn">⛶ تكبير</button>
+        <button type="button" class="pr-ctrl-btn pr-ctrl-dark" id="prFavBtn">+ قائمتي</button>
+        <a class="pr-ctrl-btn pr-ctrl-gold" id="prDownloadBtn" href="#" download>⬇ تحميل مباشر</a>
+        <button type="button" class="pr-ctrl-btn pr-ctrl-red" id="prReportBtn">⚠ إبلاغ</button>
+      </div>
+      <div id="prQualityBar" class="pr-quality-bar pr-hidden"></div>
+      <div id="prEpisodeList" class="pr-episode-list"></div>
+    </div>
+  </div>
+
+  <!-- Built-in Live TV Modal -->
+  <div id="prLiveModal" class="pr-modal pr-hidden" role="dialog" aria-modal="true" aria-labelledby="prLiveTitle" dir="rtl">
+    <div class="pr-modal-card pr-player-card">
+      <div class="pr-modal-head">
+        <div class="pr-modal-title-wrap">
+          <h3 id="prLiveTitle" class="pr-modal-title">📡 البث المباشر TV</h3>
+          <div id="prLiveMeta" class="pr-modal-sub">مشغّل مدمج مباشر عبر الشبكة المحلية</div>
+        </div>
+        <div class="pr-modal-head-actions">
+          <button type="button" class="pr-ctrl-btn pr-ctrl-gold pr-hidden" id="prLiveFsBtn">⛶ تكبير</button>
+          <button type="button" class="pr-icon-btn" id="prLiveCloseBtn" aria-label="إغلاق البث المباشر">✕</button>
+        </div>
+      </div>
+      <div id="prLivePlayerShell" class="pr-player-shell pr-hidden">
+        <div id="prLivePlayerWrap" class="pr-player-stage"></div>
+        <button type="button" class="pr-fs-exit-btn pr-hidden" id="prLiveFsExitBtn" aria-label="إنهاء ملء الشاشة">✕ تصغير</button>
+      </div>
+      <div id="prLiveList" class="pr-live-list"></div>
+    </div>
+  </div>
+
+  <!-- Lightweight Notifications Modal -->
+  <div id="prNotifModal" class="pr-modal pr-hidden" role="dialog" aria-modal="true" aria-labelledby="prNotifModalTitle" dir="rtl">
+    <div class="pr-modal-card">
+      <div class="pr-modal-head">
+        <h2 id="prNotifModalTitle" class="pr-modal-title">🔔 إشعارات استراحة الكامل</h2>
+        <div class="pr-modal-head-actions">
+          <button type="button" class="pr-ctrl-btn" id="prNotifReadAllBtn">قراءة الكل</button>
+          <button type="button" class="pr-icon-btn" id="prNotifCloseBtn" aria-label="إغلاق الإشعارات">✕</button>
+        </div>
+      </div>
+      <div id="prNotifList" class="pr-notif-list">
+        <div class="pr-empty-note">جاري تحميل الإشعارات...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scheduled Popup Announcement Modal (Synced with Admin Announcements & ZIP Backup) -->
+  <div id="prAnnModal" class="pr-modal pr-hidden" role="dialog" aria-modal="true" aria-labelledby="prAnnTitle" dir="rtl">
+    <div class="pr-modal-card pr-ann-card">
+      <div class="pr-modal-head">
+        <div class="pr-modal-title-wrap">
+          <h3 id="prAnnTitle" class="pr-modal-title">إعلان من استراحة الكامل</h3>
+          <div id="prAnnTimer" class="pr-modal-sub pr-hidden"></div>
+        </div>
+        <button type="button" class="pr-icon-btn" id="prAnnCloseBtn" aria-label="إغلاق الإعلان">✕</button>
+      </div>
+      <div id="prAnnImgWrap" class="pr-ann-img-wrap pr-hidden">
+        <img id="prAnnImg" class="pr-ann-img" alt="صورة الإعلان" loading="lazy" decoding="async" />
+      </div>
+      <div class="pr-ann-body-wrap">
+        <p id="prAnnBody" class="pr-ann-body"></p>
+        <div class="pr-ann-actions">
+          <button type="button" class="pr-btn-watch pr-hidden" id="prAnnCtaBtn">عرض التفاصيل</button>
+          <button type="button" class="pr-btn-mylist" id="prAnnDismissBtn">إغلاق</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fixed 5-Tab Bottom Navigation Bar (Active Tab Highlighted in Gold) -->
+  <nav class="pr-bottom-nav" id="prBottomNav" aria-label="شريط التنقل السفلي" dir="rtl">
+    <button type="button" class="pr-bnav-item is-active" data-nav="home" id="prNavHome">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true">
+        <path d="M12 3.2 3 10.6v10.2h6.2v-6.1h5.6v6.1H21V10.6L12 3.2z"/>
+      </svg>
+      <span>الرئيسية</span>
+    </button>
+
+    <button type="button" class="pr-bnav-item" data-nav="sections" id="prNavSections">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3.5" y="3.5" width="7" height="7" rx="1.8"></rect>
+        <rect x="13.5" y="3.5" width="7" height="7" rx="1.8"></rect>
+        <rect x="3.5" y="13.5" width="7" height="7" rx="1.8"></rect>
+        <rect x="13.5" y="13.5" width="7" height="7" rx="1.8"></rect>
+      </svg>
+      <span>الأقسام</span>
+    </button>
+
+    <button type="button" class="pr-bnav-item" data-nav="favorites" id="prNavFavorites">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 20.4 4.8 13.5a4.6 4.6 0 0 1 6.5-6.5L12 7.7l.7-.7a4.6 4.6 0 0 1 6.5 6.5L12 20.4z"></path>
+      </svg>
+      <span>المفضلة</span>
+    </button>
+
+    <button type="button" class="pr-bnav-item" data-nav="search" id="prNavSearch">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="6.8"></circle>
+        <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+      </svg>
+      <span>البحث</span>
+    </button>
+
+    <button type="button" class="pr-bnav-item" data-nav="live" id="prNavLive">
+      <span class="pr-bnav-live-wrap" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="7" width="18" height="12" rx="2.5"></rect>
+          <path d="M8.5 4 12 7l3.5-3"></path>
+        </svg>
+        <span class="pr-bnav-live-dot"></span>
+      </span>
+      <span>البث المباشر</span>
+    </button>
+  </nav>
+
+  <!-- Toast Status Feedback -->
+  <div id="prToast" class="pr-toast pr-hidden" role="status" aria-live="polite"></div>
+
+  <script src="app.js?v=20261224-4" defer></script>
+</body>
+</html>

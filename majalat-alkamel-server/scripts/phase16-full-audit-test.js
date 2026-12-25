@@ -920,6 +920,133 @@ async function run() {
     });
     assert.strictEqual(delBuiltinGreen.status, 400, 'Built-in straha-green theme must be protected from deletion');
 
+    // Verify built-in Theme 3 (theme-prism-v3 / الواجهة الثالثة الطيف) registration, colors, zero backdrop-filter, RTL header & activation
+    const prismCard = (listInit.json.themes || []).find((t) => t.id === 'theme-prism-v3');
+    assert.ok(
+      prismCard &&
+      prismCard.isBuiltin === true &&
+      prismCard.canDelete === false &&
+      prismCard.name === 'الواجهة الثالثة (الطيف)' &&
+      prismCard.previewUrl === '/themes/theme-prism-v3/preview.svg',
+      `Themes API must list built-in theme-prism-v3 beside default & straha-green (got: ${JSON.stringify(prismCard)})`
+    );
+
+    const prismPreviewRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/preview.svg' });
+    assert.strictEqual(prismPreviewRes.status, 200);
+    assert.ok(prismPreviewRes.body.includes('<svg') && prismPreviewRes.body.includes('#FDBA74'), 'theme-prism-v3 SVG preview must be served');
+
+    const prismCssRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/style.css?v=20261224-4', headers: { 'Accept-Encoding': 'gzip' } });
+    assert.strictEqual(prismCssRes.status, 200);
+    assert.strictEqual(prismCssRes.headers['content-encoding'], 'gzip', 'theme-prism-v3 CSS must support gzip');
+    assert.ok(String(prismCssRes.headers['cache-control'] || '').includes('max-age=604800'), 'theme-prism-v3 versioned CSS must use 7-day Cache-Control');
+    const prismCssText = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'theme-prism-v3', 'style.css'), 'utf8');
+    const requiredPrismColors = ['#FDBA74', '#FB7185', '#FDE047', '#FEF08A', '#6EE7B7', '#2DD4BF', '#DDD6FE', '#C084FC', '#0F172A', '#1E293B', '#F59E0B', '#FBBF24', '#1E2430', '#EF4444'];
+    for (const hex of requiredPrismColors) {
+      assert.ok(prismCssText.includes(hex), `theme-prism-v3 CSS must include exact palette color ${hex}`);
+    }
+    assert.ok(!/backdrop-filter\s*:/i.test(prismCssText), 'theme-prism-v3 CSS must NOT use heavy backdrop-filter');
+    assert.ok(
+      prismCssText.includes('border-radius: 22px') &&
+      prismCssText.includes('.pr-stories-track') &&
+      prismCssText.includes('.pr-hero-carousel') &&
+      prismCssText.includes('.pr-section-capsule') &&
+      prismCssText.includes('.pr-live-chip') &&
+      prismCssText.includes('.pr-promo-stage') &&
+      prismCssText.includes('.pr-ann-body') &&
+      prismCssText.includes('.pr-bottom-nav'),
+      'theme-prism-v3 CSS must define Stories, 22px Hero Carousel, Capsule Sections, Quick Live, Promo Banners, Announcements & 5-Tab Bottom Nav'
+    );
+
+    const prismJsRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/app.js?v=20261224-4' });
+    assert.strictEqual(prismJsRes.status, 200);
+    assert.ok(!/vlc:\/\/|intent:\/\/|mx\s*player|window\.close\s*\(/i.test(prismJsRes.body), 'theme-prism-v3 JS must contain zero VLC/MX Player or window.close calls');
+    assert.ok(
+      !prismJsRes.body.includes('بطاقة معاينة جاهزة') &&
+      prismJsRes.body.includes('مباشر الآن •') &&
+      prismJsRes.body.includes('مسلسلات 2026') &&
+      prismJsRes.body.includes('أفلام حصرية') &&
+      prismJsRes.body.includes('الواحة الإسلامية') &&
+      prismJsRes.body.includes('أنمي وكرتون') &&
+      prismJsRes.body.includes('وثائقيات') &&
+      prismJsRes.body.includes('الأكثر شعبية 🔥') &&
+      prismJsRes.body.includes('isSeriesOrMovieTitle') &&
+      prismJsRes.body.includes('ROUTE_CACHE_TTL_MS') &&
+      prismJsRes.body.includes('buildBrowseSignature') &&
+      prismJsRes.body.includes('loading="lazy"') &&
+      prismJsRes.body.includes('decoding="async"') &&
+      prismJsRes.body.includes('history.pushState') &&
+      prismJsRes.body.includes("addEventListener('popstate'") &&
+      prismJsRes.body.includes('/api/library/sections') &&
+      prismJsRes.body.includes('/api/library/browse?filter=most_viewed_titles') &&
+      prismJsRes.body.includes('/api/library/shelves') &&
+      prismJsRes.body.includes('/api/live') &&
+      prismJsRes.body.includes('/api/favorites') &&
+      prismJsRes.body.includes('/api/notifications/bootstrap') &&
+      prismJsRes.body.includes('/api/announcements/active') &&
+      prismJsRes.body.includes('/track'),
+      'theme-prism-v3 JS must connect all real APIs, Announcements, Promo Banners, Lazy Images, TTL Cache & History/Popstate Back-Stack'
+    );
+
+    const actPrismRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/theme-prism-v3/activate',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(actPrismRes.status, 200);
+    assert.strictEqual(actPrismRes.json.activeThemeId, 'theme-prism-v3');
+
+    const livePrismRoot = await httpRequest({ port, reqPath: '/' });
+    assert.strictEqual(livePrismRoot.status, 200);
+    assert.strictEqual(livePrismRoot.headers['x-alkamel-theme'], 'theme-prism-v3');
+    assert.ok(
+      livePrismRoot.body.includes('<base href="/themes/theme-prism-v3/"') &&
+      livePrismRoot.body.includes('id="prMenuBtn"') &&
+      livePrismRoot.body.includes('id="prBrandLink"') &&
+      livePrismRoot.body.includes('id="prBrandLine1"') &&
+      livePrismRoot.body.includes('id="prBrandLine2"') &&
+      livePrismRoot.body.includes('id="prTopLiveBtn"') &&
+      livePrismRoot.body.includes('id="prNotifBtn"') &&
+      livePrismRoot.body.includes('id="prNotifBadge"') &&
+      livePrismRoot.body.includes('id="prSearchBtn"') &&
+      livePrismRoot.body.includes('id="prStoriesTrack"') &&
+      livePrismRoot.body.includes('قصص البث والعروض') &&
+      livePrismRoot.body.includes('id="prHeroTrack"') &&
+      livePrismRoot.body.includes('id="prHeroDots"') &&
+      livePrismRoot.body.includes('id="prPromoBannerWrap"') &&
+      livePrismRoot.body.includes('id="prMainSectionsTrack"') &&
+      livePrismRoot.body.includes('id="prMostViewedGrid"') &&
+      livePrismRoot.body.includes('🔥 الأكثر مشاهدة') &&
+      livePrismRoot.body.includes('id="prQuickLiveTrack"') &&
+      livePrismRoot.body.includes('البث المباشر السريع') &&
+      livePrismRoot.body.includes('id="prAnnModal"') &&
+      livePrismRoot.body.includes('id="prQualityBar"') &&
+      livePrismRoot.body.includes('id="prBottomNav"') &&
+      livePrismRoot.body.includes('id="prNavHome"') &&
+      livePrismRoot.body.includes('id="prNavSections"') &&
+      livePrismRoot.body.includes('id="prNavFavorites"') &&
+      livePrismRoot.body.includes('id="prNavSearch"') &&
+      livePrismRoot.body.includes('id="prNavLive"') &&
+      !/vlc:\/\/|intent:\/\/|mx\s*player/i.test(livePrismRoot.body),
+      'Root / must serve theme-prism-v3 Stage 3 with Stories, Hero Carousel, Promo Banners, Capsule Sections, Most Viewed, Quick Live, Announcements & 5-Tab Bottom Nav'
+    );
+
+    const restoreDefaultAfterPrism = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/default/activate',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(restoreDefaultAfterPrism.status, 200);
+
+    const delBuiltinPrism = await httpRequest({
+      port,
+      method: 'DELETE',
+      reqPath: '/api/admin/themes/theme-prism-v3',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(delBuiltinPrism.status, 400, 'Built-in theme-prism-v3 must be protected from deletion');
+
     const { createZipBuffer } = require(path.join(RELEASE_DIR, 'lib', 'zip-archive.js'));
 
     // Upload valid ZIP theme (wrapped in a single top-level folder)
@@ -1627,6 +1754,16 @@ async function run() {
     assert.strictEqual(preExportOverview.status, 200);
     assert.ok(String(preExportOverview.headers['cache-control'] || '').includes('no-store'), 'Notifications overview must send Cache-Control: no-store');
 
+    // Activate Theme 3 (theme-prism-v3) BEFORE ZIP export to verify active_theme_id round-trips through ZIP backup & restore
+    const actPrismForZip = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/theme-prism-v3/activate',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(actPrismForZip.status, 200);
+    assert.strictEqual(actPrismForZip.json.activeThemeId, 'theme-prism-v3');
+
     // Export full ZIP backup and inspect embedded JSON + images
     const fullZipExport = await httpRequest({
       port,
@@ -1683,6 +1820,17 @@ async function run() {
         promoBannerLines: ''
       }
     });
+
+    // Reset active theme back to default BEFORE restoring ZIP so we prove ZIP immediately restores theme-prism-v3
+    const resetThemeBeforeZip = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/themes/default/activate',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(resetThemeBeforeZip.status, 200);
+    const rootBeforeRestore = await httpRequest({ port, reqPath: '/' });
+    assert.strictEqual(rootBeforeRestore.headers['x-alkamel-theme'], 'default');
 
     const wipedOverview = await httpRequest({ port, reqPath: '/api/admin/notifications/overview', headers: { Cookie: adminCookie } });
     assert.strictEqual(wipedOverview.json.announcements.length, 0);
@@ -1747,6 +1895,17 @@ async function run() {
     const restoredBannerImg = await httpRequest({ port, reqPath: postRestoreOverview.json.promoBanners[0].imageUrl });
     assert.strictEqual(restoredBannerImg.status, 200, 'Restored promo banner image must return 200');
     assert.strictEqual(restoredBannerImg.raw[0], 0x89);
+
+    // Verify ZIP restore IMMEDIATELY restored active_theme_id = theme-prism-v3 (zero restart!)
+    const themesAfterZip = await httpRequest({ port, reqPath: '/api/admin/themes', headers: { Cookie: adminCookie } });
+    assert.strictEqual(themesAfterZip.status, 200);
+    assert.strictEqual(themesAfterZip.json.activeThemeId, 'theme-prism-v3', 'ZIP restore must immediately restore active_theme_id=theme-prism-v3');
+    const rootAfterZipRestore = await httpRequest({ port, reqPath: '/' });
+    assert.strictEqual(rootAfterZipRestore.status, 200);
+    assert.strictEqual(rootAfterZipRestore.headers['x-alkamel-theme'], 'theme-prism-v3', 'Root / must immediately serve theme-prism-v3 after ZIP restore');
+
+    // Switch cleanly back to default for subsequent checks
+    await httpRequest({ port, method: 'POST', reqPath: '/api/admin/themes/default/activate', headers: { Cookie: adminCookie } });
 
     // Verify /api/public/config cache was invalidated and immediately reflects restored appPromo & promoBanners
     const postRestorePubCfg = await httpRequest({ port, reqPath: '/api/public/config' });

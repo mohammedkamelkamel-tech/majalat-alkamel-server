@@ -45,6 +45,10 @@ const SAFE_SETTINGS_ALLOWLIST = new Set([
   'global_stream_speed_kbps',
   'global_download_speed_kbps',
   'show_live_button',
+  'active_theme_id',
+  'accent_color',
+  'show_new_badge',
+  'show_views_counter',
   ...NOTIFICATION_SETTING_KEYS
 ]);
 
@@ -1417,6 +1421,10 @@ function importEstra7ahJsonIntoDb(db, normalized, imageMapsInput) {
       let safeVal = String(v);
       if (key === 'app_promo_url') {
         safeVal = sanitizeRestoredLink(safeVal, { allowExternal: true });
+      } else if (key === 'active_theme_id') {
+        const cleanThemeId = safeVal.trim();
+        safeVal = /^(default|[a-z0-9][a-z0-9_-]{1,60})$/.test(cleanThemeId) ? cleanThemeId : 'default';
+        stats.restoredActiveThemeId = safeVal;
       }
       upsertSetting.run(key, safeVal);
       stats.settingsUpdated++;
