@@ -1326,28 +1326,80 @@
   }
 
   // =========================================================================
-  // Real Search View
+  // Real Smart Search View (250ms Debounce + Cache + Fuzzy Hint)
   // =========================================================================
+  let prSearchDebounceTimer = null;
+  let prSearchAbort = null;
+
   async function runSearch(query) {
     const q = String(query || '').trim();
     const grid = $('prSearchResults');
+    const hintEl = $('prSearchHint');
     if (!grid) return;
+
+    if (prSearchAbort) {
+      try { prSearchAbort.abort(); } catch (_e) {}
+      prSearchAbort = null;
+    }
+
     if (!q) {
-      grid.innerHTML = '<div class="pr-empty-note">اكتب اسم فيلم أو مسلسل أو قسم للبحث.</div>';
+      if (hintEl) {
+        hintEl.classList.add('pr-hidden');
+        hintEl.classList.remove('is-fuzzy');
+        hintEl.innerHTML = '';
+      }
+      grid.innerHTML = '<div class="pr-empty-note">اكتب اسم فيلم أو مسلسل أو قسم للبحث الذكي (عربي أو إنجليزي).</div>';
       return;
     }
-    grid.innerHTML = '<div class="pr-empty-note">جاري البحث...</div>';
+
+    const reqUrl = `/api/library/browse?q=${encodeURIComponent(q)}&page=1&limit=40`;
+    const cachedHit = peekRouteCache(reqUrl);
+    if (!cachedHit) {
+      grid.innerHTML = '<div class="pr-empty-note">جاري البحث...</div>';
+    }
+
+    prSearchAbort = new AbortController();
     try {
-      const res = await apiGet(`/api/library/browse?q=${encodeURIComponent(q)}&page=1&limit=30`);
+      const res = await apiGet(reqUrl, { useCache: true, signal: prSearchAbort.signal });
       const items = Array.isArray(res.items) ? res.items : [];
+      const total = Number(res.counts?.total ?? res.pagination?.total ?? items.length);
+      const fuzzyNotice = String(res.fuzzyNotice || '').trim();
+
+      if (hintEl) {
+        if (items.length > 0 && fuzzyNotice) {
+          hintEl.classList.remove('pr-hidden');
+          hintEl.classList.add('is-fuzzy');
+          hintEl.innerHTML = `
+            <span>✨ ${esc(fuzzyNotice)}</span>
+            <span class="pr-search-hint-count">${esc(total)} نتيجة</span>
+          `;
+        } else if (items.length > 0) {
+          hintEl.classList.remove('pr-hidden');
+          hintEl.classList.remove('is-fuzzy');
+          hintEl.innerHTML = `
+            <span>🔎 نتائج البحث عن «${esc(q)}»</span>
+            <span class="pr-search-hint-count">${esc(total)} نتيجة</span>
+          `;
+        } else {
+          hintEl.classList.add('pr-hidden');
+          hintEl.classList.remove('is-fuzzy');
+          hintEl.innerHTML = '';
+        }
+      }
+
       if (!items.length) {
-        grid.innerHTML = `<div class="pr-empty-note">لا توجد نتائج مطابقة لـ «${esc(q)}».</div>`;
+        grid.innerHTML = `<div class="pr-empty-note">لا توجد نتائج مطابقة لـ «${esc(q)}». جرّب كتابة جزء من الاسم أو نطقه بالعربية أو الإنجليزية.</div>`;
         return;
       }
       grid.innerHTML = items.map((it) => buildMediaCardHtml(it)).join('');
       bindFallbackImages(grid);
-    } catch (_e) {
-      grid.innerHTML = '<div class="pr-empty-note">تعذر إتمام البحث حالياً.</div>';
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (hintEl) {
+        hintEl.classList.add('pr-hidden');
+        hintEl.innerHTML = '';
+      }
+      grid.innerHTML = `<div class="pr-empty-note">${esc((err && err.message) || 'تعذر إتمام البحث حالياً.')}</div>`;
     }
   }
 
@@ -1984,9 +2036,19 @@
 
     $('prSearchForm')?.addEventListener('submit', (ev) => {
       ev.preventDefault();
+      clearTimeout(prSearchDebounceTimer);
       const q = String($('prSearchInput')?.value || '').trim();
       pushRouteHistory({ view: 'search', sectionId: null, itemId: null, filter: '', title: 'البحث', q }, { replace: true });
       runSearch(q);
+    });
+
+    $('prSearchInput')?.addEventListener('input', (ev) => {
+      const q = String(ev.target.value || '').trim();
+      clearTimeout(prSearchDebounceTimer);
+      prSearchDebounceTimer = setTimeout(() => {
+        pushRouteHistory({ view: 'search', sectionId: null, itemId: null, filter: '', title: 'البحث', q }, { replace: true });
+        runSearch(q);
+      }, 250);
     });
 
     $('prStoriesAllBtn')?.addEventListener('click', () => openSectionsDirectory());

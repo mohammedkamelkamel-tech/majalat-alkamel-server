@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#FDBA74" />
   <title>استراحة الكامل — واجهة الطيف</title>
   <link rel="icon" type="image/png" href="/assets/straha-logo.png" />
-  <link rel="stylesheet" href="style.css?v=20261224-6" />
+  <link rel="stylesheet" href="style.css?v=20261224-7" />
 </head>
 <body class="pr-body">
   <!-- Single-Row Balanced RTL Top Header -->
@@ -183,6 +183,7 @@
         <input type="search" id="prSearchInput" class="pr-search-input" placeholder="ابحث عن فيلم، مسلسل، حلقة أو قسم..." autocomplete="off" />
         <button type="submit" class="pr-btn-watch pr-search-submit">بحث</button>
       </form>
+      <div id="prSearchHint" class="pr-search-hint pr-hidden" aria-live="polite"></div>
       <div id="prSearchResults" class="pr-cards-grid"></div>
     </section>
   </main>
@@ -346,6 +347,6 @@
   <!-- Toast Status Feedback -->
   <div id="prToast" class="pr-toast pr-hidden" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261224-6" defer></script>
+  <script src="app.js?v=20261224-7" defer></script>
 </body>
 </html>

@@ -935,7 +935,7 @@ async function run() {
     assert.strictEqual(prismPreviewRes.status, 200);
     assert.ok(prismPreviewRes.body.includes('<svg') && prismPreviewRes.body.includes('#FDBA74'), 'theme-prism-v3 SVG preview must be served');
 
-    const prismCssRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/style.css?v=20261224-6', headers: { 'Accept-Encoding': 'gzip' } });
+    const prismCssRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/style.css?v=20261224-7', headers: { 'Accept-Encoding': 'gzip' } });
     assert.strictEqual(prismCssRes.status, 200);
     assert.strictEqual(prismCssRes.headers['content-encoding'], 'gzip', 'theme-prism-v3 CSS must support gzip');
     assert.ok(String(prismCssRes.headers['cache-control'] || '').includes('max-age=604800'), 'theme-prism-v3 versioned CSS must use 7-day Cache-Control');
@@ -963,11 +963,12 @@ async function run() {
       prismCssText.includes('.pr-bottom-nav') &&
       prismCssText.includes('.pr-last-watched-banner') &&
       prismCssText.includes('.pr-card-last-watched-tag') &&
-      prismCssText.includes('.pr-ep-btn.is-last-watched'),
-      'theme-prism-v3 CSS must define Main Sections Track, 22px Hero Carousel, Capsule Sections, Quick Live, Promo Banners, Announcements, 5-Tab Bottom Nav & Last-Watched Episode UI'
+      prismCssText.includes('.pr-ep-btn.is-last-watched') &&
+      prismCssText.includes('.pr-search-hint'),
+      'theme-prism-v3 CSS must define Main Sections Track, 22px Hero Carousel, Capsule Sections, Quick Live, Promo Banners, Announcements, 5-Tab Bottom Nav, Last-Watched Episode & Smart Search Hint UI'
     );
 
-    const prismJsRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/app.js?v=20261224-6' });
+    const prismJsRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/app.js?v=20261224-7' });
     assert.strictEqual(prismJsRes.status, 200);
     assert.ok(!/vlc:\/\/|intent:\/\/|mx\s*player|window\.close\s*\(/i.test(prismJsRes.body), 'theme-prism-v3 JS must contain zero VLC/MX Player or window.close calls');
     assert.ok(
@@ -987,6 +988,8 @@ async function run() {
       prismJsRes.body.includes('data-open-section') &&
       prismJsRes.body.includes("item.kind === 'section'") &&
       prismJsRes.body.includes('data-retry-browse') &&
+      prismJsRes.body.includes('prSearchDebounceTimer') &&
+      prismJsRes.body.includes('fuzzyNotice') &&
       prismJsRes.body.includes('الأكثر شعبية 🔥') &&
       prismJsRes.body.includes('isSeriesTitle') &&
       prismJsRes.body.includes('isMovieTitle') &&
@@ -1989,15 +1992,17 @@ async function run() {
     const versionedJs = await httpRequest({ port, reqPath: '/assets/js/magazine.js?v=20261224-1' });
     assert.strictEqual(versionedJs.status, 200);
     assert.ok(String(versionedJs.headers['cache-control'] || '').includes('max-age=604800'), 'Versioned JS asset must have 7d Cache-Control');
-    const versionedSgJs = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261224-2' });
+    const versionedSgJs = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261224-3' });
     assert.strictEqual(versionedSgJs.status, 200);
     assert.ok(String(versionedSgJs.headers['cache-control'] || '').includes('max-age=604800'), 'Versioned Straha-Green JS must have 7d Cache-Control');
     assert.ok(
       versionedSgJs.body.includes('/api/library/shelves') &&
       versionedSgJs.body.includes('peekRouteCache') &&
       versionedSgJs.body.includes('LAST_WATCHED_STORAGE_KEY') &&
-      versionedSgJs.body.includes('المفضلة ❤️'),
-      'Straha-Green must use batched shelves, zero-flash cache peek, last-watched tracking & المفضلة ❤️ label'
+      versionedSgJs.body.includes('المفضلة ❤️') &&
+      versionedSgJs.body.includes('sgSearchDebounceTimer') &&
+      versionedSgJs.body.includes('fuzzyNotice'),
+      'Straha-Green must use batched shelves, zero-flash cache peek, last-watched tracking, المفضلة ❤️ label & debounced smart search'
     );
     assert.ok(versionedJs.body.includes('buildBrowseSignature') && versionedJs.body.includes('skipIfIdentical'), 'Default theme must skip redundant DOM redraws on unchanged SWR responses');
 
@@ -2232,6 +2237,95 @@ async function run() {
     assert.ok(typeof missingSecRes.json.message === 'string' && missingSecRes.json.message.length > 5);
 
     console.log('✓ 15. Nested Arabic Sub-Sections ("افلام عربي" / "مسلسلات عربيه") URL Encoding, Section Routing & On-Demand Disk Relink verified');
+
+    // 3o. Check 16: Smart Search Engine (Arabic Normalization, Space-Insensitive Compact, EN<->AR Phonetic/Transliteration, Synonyms, AltTitles & Fuzzy Matching)
+    const smartSecRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'مكتبة البحث الذكي', sectionType: 'movies', scanPaths: [], autoScanEnabled: false })
+    });
+    assert.strictEqual(smartSecRes.status, 201);
+    const smartSecId = smartSecRes.json.section.id;
+
+    const smartSeeds = [
+      { title: 'أحمد وأحمد', itemType: 'article', articleBody: 'فيلم كوميدي عربي' },
+      { title: 'Black Clover', itemType: 'article', articleBody: 'Anime series' },
+      { title: 'Ben 10', itemType: 'article', articleBody: 'Cartoon series' },
+      { title: 'One Piece', itemType: 'article', articleBody: 'Pirate anime' },
+      { title: 'Attack on Titan', itemType: 'article', articleBody: 'Action anime' },
+      { title: 'Naruto', itemType: 'article', articleBody: 'Ninja anime' },
+      { title: 'Spider-Man', itemType: 'article', articleBody: 'Superhero movie' },
+      { title: 'Dexter', itemType: 'article', articleBody: 'Series not in synonym dictionary (tests auto phonetic)' },
+      { title: 'Shadow Blade', itemType: 'article', articleBody: 'Action movie', altTitles: ['المقاتل الصامت', 'سيف الظل'] }
+    ];
+    for (const seed of smartSeeds) {
+      const cr = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/admin/items',
+        headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sectionId: smartSecId, ...seed })
+      });
+      assert.strictEqual(cr.status, 201, `Seed smart search item ${seed.title} failed: ${cr.body}`);
+    }
+
+    const assertSmartQueryFinds = async (query, expectedTitle, { expectFuzzyHint = false } = {}) => {
+      const r = await httpRequest({ port, reqPath: `/api/library/browse?q=${encodeURIComponent(query)}&page=1&limit=20` });
+      assert.strictEqual(r.status, 200, `Smart search "${query}" failed with ${r.status}`);
+      const titles = (r.json.items || []).map((x) => x.title);
+      assert.ok(
+        titles.some((t) => t === expectedTitle),
+        `Smart search "${query}" MUST match "${expectedTitle}" (got: ${JSON.stringify(titles.slice(0, 5))})`
+      );
+      if (expectFuzzyHint) {
+        assert.ok(
+          String(r.json.fuzzyNotice || '').includes(query),
+          `Smart search "${query}" should include fuzzyNotice hint (got: "${r.json.fuzzyNotice || ''}")`
+        );
+      }
+      return r.json;
+    };
+
+    // 1. Arabic normalization & space-insensitive compact ("أحمد وأحمد" <-> "احمدواحمد" <-> "أَحْمَدُ وَأَحْمَد")
+    await assertSmartQueryFinds('احمدواحمد', 'أحمد وأحمد');
+    await assertSmartQueryFinds('أَحْمَدُ وَأَحْمـد', 'أحمد وأحمد');
+
+    // 2. Ben 10 space/phonetic variants ("بن تن", "بنتن", "بينتن", "بين تن")
+    await assertSmartQueryFinds('بن تن', 'Ben 10');
+    await assertSmartQueryFinds('بنتن', 'Ben 10');
+    await assertSmartQueryFinds('بينتن', 'Ben 10');
+    await assertSmartQueryFinds('بين تن', 'Ben 10');
+
+    // 3. Black Clover phonetic & typo variants ("بلاك كلوفر", "بلاك اوفر", "بلاك كلوفير")
+    await assertSmartQueryFinds('بلاك كلوفر', 'Black Clover');
+    await assertSmartQueryFinds('بلاك كلوفير', 'Black Clover');
+    await assertSmartQueryFinds('بلاك اوفر', 'Black Clover', { expectFuzzyHint: true });
+
+    // 4. Other key EN <-> AR bidirectional mappings
+    await assertSmartQueryFinds('ون بيس', 'One Piece');
+    await assertSmartQueryFinds('وان بيس', 'One Piece');
+    await assertSmartQueryFinds('اتاك اون تايتن', 'Attack on Titan');
+    await assertSmartQueryFinds('هجوم العمالقة', 'Attack on Titan');
+    await assertSmartQueryFinds('ناروتو', 'Naruto');
+    await assertSmartQueryFinds('سبايدر مان', 'Spider-Man');
+    await assertSmartQueryFinds('سبايدرمان', 'Spider-Man');
+
+    // 5. Auto phonetic transliteration for English title NOT in dictionary ("ديكستر" -> "Dexter")
+    await assertSmartQueryFinds('ديكستر', 'Dexter');
+
+    // 6. Persian/regional character unification ("سپايدرمان" with پ -> "Spider-Man")
+    await assertSmartQueryFinds('سپايدرمان', 'Spider-Man');
+
+    // 7. Custom altTitles / aliases field ("المقاتل الصامت" -> "Shadow Blade")
+    await assertSmartQueryFinds('المقاتل الصامت', 'Shadow Blade');
+
+    // 8. Pure fuzzy typo fallback ("نارووتو" -> "Naruto" & "بلاك كلوف" -> "Black Clover")
+    await assertSmartQueryFinds('نارووتو', 'Naruto', { expectFuzzyHint: true });
+    await assertSmartQueryFinds('سبايدرمين', 'Spider-Man', { expectFuzzyHint: true });
+
+    console.log('✓ 16. Smart Search Engine (Arabic Normalization, Compact No-Space, EN<->AR Phonetic/Transliteration, Synonyms, AltTitles, Fuzzy Fallback & Debounced UI) verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

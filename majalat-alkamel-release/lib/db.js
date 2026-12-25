@@ -4,6 +4,13 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const initSqlJs = require('sql.js');
+const {
+  normalizeArabicDigits,
+  normalizeArabicSearchText,
+  tokenizeNormalizedText,
+  buildEnrichedIndexTokens,
+  parseAltTitles
+} = require('./smart-search');
 
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
@@ -547,6 +554,7 @@ function ensureSchemaTablesInternal(db) {
       parent_id INTEGER DEFAULT NULL,
       name TEXT NOT NULL,
       subtitle TEXT NOT NULL DEFAULT '',
+      alt_titles TEXT NOT NULL DEFAULT '',
       section_type TEXT NOT NULL DEFAULT 'main',
       poster_path TEXT NOT NULL DEFAULT '',
       gradient TEXT NOT NULL DEFAULT 'from-sky-700 via-slate-900 to-slate-950',
@@ -595,6 +603,7 @@ function ensureSchemaTablesInternal(db) {
       item_type TEXT NOT NULL DEFAULT 'folder',
       title TEXT NOT NULL,
       custom_title TEXT NOT NULL DEFAULT '',
+      alt_titles TEXT NOT NULL DEFAULT '',
       subtitle TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL DEFAULT '',
       article_body TEXT NOT NULL DEFAULT '',
@@ -966,6 +975,9 @@ function ensureSchemaTablesInternal(db) {
   if (!secColNames.has('allowed_editors_json')) {
     db.exec("ALTER TABLE sections ADD COLUMN allowed_editors_json TEXT NOT NULL DEFAULT '[]';");
   }
+  if (!secColNames.has('alt_titles')) {
+    db.exec("ALTER TABLE sections ADD COLUMN alt_titles TEXT NOT NULL DEFAULT '';");
+  }
 
   const itemCols = db.prepare('PRAGMA table_info(library_items)').all();
   const itemColNames = new Set(itemCols.map((c) => c.name));
@@ -1004,6 +1016,9 @@ function ensureSchemaTablesInternal(db) {
   }
   if (!itemColNames.has('download_speed_kbps')) {
     db.exec('ALTER TABLE library_items ADD COLUMN download_speed_kbps INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!itemColNames.has('alt_titles')) {
+    db.exec("ALTER TABLE library_items ADD COLUMN alt_titles TEXT NOT NULL DEFAULT '';");
   }
 
   const whCols = db.prepare('PRAGMA table_info(watch_history)').all();
@@ -1189,34 +1204,9 @@ function logWatchEvent(db, {
 }
 
 // ============================================================================
-// Phase 9: Arabic Search Normalization, Metadata Extraction, Token Index & Favorites
+// Phase 9+: Smart Arabic Search Normalization, Metadata Extraction & Favorites
+// (Core normalization & tokenization imported from ./smart-search.js)
 // ============================================================================
-const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED]/g;
-const ARABIC_INDIC_DIGITS = {
-  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
-  '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
-  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
-  '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9'
-};
-const ARABIC_INDIC_RE = /[٠-٩۰-۹]/g;
-
-function normalizeArabicDigits(input) {
-  return String(input || '').replace(ARABIC_INDIC_RE, (ch) => ARABIC_INDIC_DIGITS[ch] || ch);
-}
-
-function normalizeArabicSearchText(input) {
-  let s = normalizeArabicDigits(String(input || '').normalize('NFC')).toLowerCase();
-  s = s.replace(ARABIC_DIACRITICS_RE, '');
-  s = s.replace(/\u0640/g, ''); // Tatweel
-  s = s.replace(/[أإآٱ]/g, 'ا');
-  s = s.replace(/ة/g, 'ه');
-  s = s.replace(/ى/g, 'ي');
-  s = s.replace(/ؤ/g, 'و');
-  s = s.replace(/ئ/g, 'ي');
-  s = s.replace(/[._\-/\\|()[\]{}«»"':;,!?+*~^`@#$%&=<>\n\r\t]+/g, ' ');
-  s = s.replace(/\s{2,}/g, ' ').trim();
-  return s;
-}
 
 function extractReleaseYear(...candidates) {
   const currentMax = new Date().getFullYear() + 2;
@@ -1293,39 +1283,11 @@ function extractItemCategory({ explicitCategory = '', title = '', subtitle = '',
   return 'عام';
 }
 
-function tokenizeNormalizedText(normText) {
-  if (!normText) return [];
-  const raw = String(normText).split(' ');
-  const out = [];
-  const seen = new Set();
-  for (const t of raw) {
-    const tok = t.trim();
-    if (!tok || tok.length < 2) continue;
-    if (tok.length > 48) continue;
-    if (!seen.has(tok)) {
-      seen.add(tok);
-      out.push(tok);
-    }
-    // Also index Arabic definite-article & attached preposition stems (الـ، للـ، بالـ، والـ، فالـ، كالـ)
-    const arPrefixes = ['وال', 'بال', 'كال', 'فال', 'لل', 'ال'];
-    for (const pfx of arPrefixes) {
-      if (tok.startsWith(pfx) && tok.length >= pfx.length + 2) {
-        const stem = tok.slice(pfx.length);
-        if (stem.length >= 2 && !seen.has(stem)) {
-          seen.add(stem);
-          out.push(stem);
-        }
-        break;
-      }
-    }
-  }
-  return out;
-}
-
 function buildItemSearchFields(itemRow, sectionRow = null) {
   const displayTitle = String(itemRow.custom_title || '').trim() || String(itemRow.title || '').trim();
   const sectionName = sectionRow ? String(sectionRow.name || '') : '';
   const sectionType = sectionRow ? String(sectionRow.section_type || '') : '';
+  const altTitlesArr = parseAltTitles(itemRow.alt_titles || '');
 
   const explicitYear = itemRow.release_year !== undefined && itemRow.release_year !== null && String(itemRow.release_year).trim() !== ''
     ? Number.parseInt(itemRow.release_year, 10)
@@ -1348,7 +1310,7 @@ function buildItemSearchFields(itemRow, sectionRow = null) {
     itemType: itemRow.item_type || ''
   });
 
-  const titleNorm = normalizeArabicSearchText([displayTitle, itemRow.title, itemRow.raw_name].filter(Boolean).join(' '));
+  const titleNorm = normalizeArabicSearchText([displayTitle, itemRow.title, itemRow.raw_name, ...altTitlesArr].filter(Boolean).join(' '));
   const metaNorm = normalizeArabicSearchText([category, releaseYear ? String(releaseYear) : '', sectionName, itemRow.subtitle].filter(Boolean).join(' '));
   const bodyNorm = normalizeArabicSearchText([itemRow.description, itemRow.relative_path].filter(Boolean).join(' '));
   const searchTextNorm = [titleNorm, metaNorm, bodyNorm].filter(Boolean).join(' ').slice(0, 1500);
@@ -1363,6 +1325,12 @@ function buildItemSearchFields(itemRow, sectionRow = null) {
   addTokens(titleNorm, 3);
   addTokens(metaNorm, 2);
   addTokens(bodyNorm, 1);
+
+  // Also index compact, transliterated Arabic, and synonym alias tokens for fast B-tree lookup
+  for (const enrichedTok of buildEnrichedIndexTokens([displayTitle, itemRow.title, itemRow.raw_name, ...altTitlesArr])) {
+    const prev = tokenWeights.get(enrichedTok) || 0;
+    if (2 > prev) tokenWeights.set(enrichedTok, 2);
+  }
 
   return {
     category,

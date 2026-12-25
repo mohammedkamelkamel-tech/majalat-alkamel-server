@@ -18,6 +18,14 @@ const {
 } = require('./config');
 
 const {
+  toCompactSearchText,
+  parseAltTitles,
+  buildSmartQueryProfile,
+  buildSmartDocProfile,
+  scoreSmartDocument
+} = require('./lib/smart-search');
+
+const {
   ROLE_PERMISSIONS,
   ALL_PERMISSION_KEYS,
   isRootAdminRole,
@@ -1169,6 +1177,7 @@ function serializeSectionCard(sec, includeAdminFields = false, adminUser = null)
     sectionTypeLabel: getSectionTypeLabel(sec.section_type),
     badgeLabel: 'قسم',
     title: sec.name,
+    altTitles: parseAltTitles(sec.alt_titles || ''),
     subtitle: sec.subtitle || (sec.parent_id ? getSectionTypeLabel(sec.section_type) : 'قسم رئيسي'),
     posterUrl: poster.posterUrl,
     hasPoster: poster.hasPoster,
@@ -1491,6 +1500,7 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
     badgeLabel: getItemBadgeLabel(item.item_type),
     title: displayTitle,
     customTitle: item.custom_title || '',
+    altTitles: parseAltTitles(item.alt_titles || ''),
     rawTitle: item.title,
     subtitle:
       item.item_type === 'folder' && Number(item.child_count || 0) > 0
@@ -1773,10 +1783,75 @@ const searchQueryCache = new Map();
 const SEARCH_CACHE_MAX = 160;
 const SEARCH_CACHE_TTL_MS = 15000;
 let searchCacheVersion = 1;
+let smartSearchSnapshot = null;
+const SMART_SNAPSHOT_TTL_MS = 45000;
 
 function invalidateSearchCache() {
   searchCacheVersion += 1;
+  smartSearchSnapshot = null;
   if (searchQueryCache.size > 0) searchQueryCache.clear();
+}
+
+function getSmartSearchSnapshot() {
+  const now = Date.now();
+  if (
+    smartSearchSnapshot &&
+    smartSearchSnapshot.version === searchCacheVersion &&
+    (now - smartSearchSnapshot.ts) < SMART_SNAPSHOT_TTL_MS
+  ) {
+    return smartSearchSnapshot;
+  }
+
+  const secRows = db.prepare('SELECT * FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC').all();
+  const secById = new Map();
+  const sectionDocs = [];
+  for (const s of secRows) {
+    secById.set(Number(s.id), s);
+    sectionDocs.push({
+      id: Number(s.id),
+      row: s,
+      profile: buildSmartDocProfile({
+        title: s.name || '',
+        altTitles: s.alt_titles || '',
+        subtitle: s.subtitle || '',
+        sectionName: s.name || ''
+      })
+    });
+  }
+
+  const itemRows = db.prepare('SELECT * FROM library_items WHERE is_hidden = 0').all();
+  const itemDocs = [];
+  for (const it of itemRows) {
+    const sRow = secById.get(Number(it.section_id)) || null;
+    const displayTitle = String(it.custom_title || '').trim() || String(it.title || '').trim();
+    itemDocs.push({
+      id: Number(it.id),
+      sectionId: Number(it.section_id),
+      itemType: String(it.item_type || ''),
+      releaseYear: it.release_year !== undefined && it.release_year !== null ? Number(it.release_year) : null,
+      categoryNorm: normalizeArabicSearchText(it.category || (sRow ? sRow.name : '')),
+      row: it,
+      profile: buildSmartDocProfile({
+        title: displayTitle,
+        rawName: it.raw_name || it.title || '',
+        altTitles: it.alt_titles || '',
+        subtitle: it.subtitle || '',
+        sectionName: sRow ? sRow.name : '',
+        category: it.category || '',
+        relativePath: it.relative_path || '',
+        description: it.description || '',
+        releaseYear: it.release_year
+      })
+    });
+  }
+
+  smartSearchSnapshot = {
+    version: searchCacheVersion,
+    ts: now,
+    sectionDocs,
+    itemDocs
+  };
+  return smartSearchSnapshot;
 }
 
 function getSearchCacheEntry(key) {
@@ -1955,128 +2030,162 @@ function executeLibrarySearch({
   }
 
   const secPlaceholders = allowedIds.map(() => '?').join(', ');
+  const allowedIdSet = new Set(allowedIds.map((id) => Number(id)));
   const matchedSectionCards = [];
+  const queryProfile = normQuery ? buildSmartQueryProfile(rawQuery) : null;
+  let isFuzzyFallback = false;
+  let matchQuality = normQuery ? 'exact' : 'filter';
+  let fuzzyNotice = '';
+  let suggestedTitle = '';
 
-  if (includeSections && normQuery && !rawCategory && !safeYear && !safeType) {
-    for (const sid of allowedIds) {
-      if (scopeSection && Number(sid) === Number(scopeSection.id)) continue;
-      const s = sectionMap.get(sid);
-      if (!s) continue;
-      const secNorm = normalizeArabicSearchText(`${s.name} ${s.subtitle || ''}`);
-      if (secNorm.includes(normQuery) || (queryTokens.length > 0 && queryTokens.every((t) => secNorm.includes(t)))) {
-        const card = serializeSectionCard(s, false);
-        card._score = secNorm.startsWith(normQuery) ? 120 : 85;
-        matchedSectionCards.push(card);
-      }
-    }
-  }
+  const seenPaths = new Set();
+  const itemCards = [];
 
-  // Fast candidate lookup using search_tokens B-tree prefix range scan + partial substring fallback
-  let candidateIds = null;
-  const tokenScoreMap = new Map();
+  if (normQuery && queryProfile) {
+    // Smart Search Path (Arabic normalization + compact space-insensitive + EN<->AR transliteration + synonyms + altTitles + fuzzy fallback)
+    const snapshot = getSmartSearchSnapshot();
+    const scoreByItemId = new Map();
+    const matchMetaByItemId = new Map();
 
-  if (queryTokens.length > 0) {
-    const prefixStmt = db.prepare(`
-      SELECT item_id, MAX(weight) AS max_w
-      FROM search_tokens
-      WHERE token >= ? AND token < ? AND section_id IN (${secPlaceholders})
-      GROUP BY item_id
-      LIMIT 2000
-    `);
-
-    const arQueryPrefixes = ['وال', 'بال', 'كال', 'فال', 'لل', 'ال'];
-    let allTokensMatchedPrefix = true;
-    for (const tok of queryTokens) {
-      const lookupTerms = [tok];
-      for (const pfx of arQueryPrefixes) {
-        if (tok.startsWith(pfx) && tok.length >= pfx.length + 2) {
-          lookupTerms.push(tok.slice(pfx.length));
-          break;
-        }
-      }
-      const idSet = new Set();
-      for (let ti = 0; ti < lookupTerms.length; ti += 1) {
-        const term = lookupTerms[ti];
-        const upper = `${term}\uffff`;
-        const rows = prefixStmt.all(term, upper, ...allowedIds);
-        const boost = ti === 0 ? 12 : 9;
-        for (const r of rows) {
-          const iid = Number(r.item_id);
-          idSet.add(iid);
-          tokenScoreMap.set(iid, (tokenScoreMap.get(iid) || 0) + Number(r.max_w || 1) * boost);
-        }
-      }
-      if (idSet.size === 0) {
-        allTokensMatchedPrefix = false;
-        break;
-      }
-      if (candidateIds === null) {
-        candidateIds = idSet;
-      } else {
-        const nextSet = new Set();
-        for (const id of candidateIds) {
-          if (idSet.has(id)) nextSet.add(id);
-        }
-        candidateIds = nextSet;
-        if (candidateIds.size === 0) {
-          allTokensMatchedPrefix = false;
-          break;
+    // Match visible sections (when no strict item-only filter is applied)
+    const fuzzySectionCandidates = [];
+    if (includeSections && !rawCategory && !safeYear && !safeType) {
+      for (const sDoc of snapshot.sectionDocs) {
+        if (!allowedIdSet.has(sDoc.id)) continue;
+        if (scopeSection && sDoc.id === Number(scopeSection.id)) continue;
+        const m = scoreSmartDocument(queryProfile, sDoc.profile, { allowFuzzy: false });
+        if (m.score > 0) {
+          const card = serializeSectionCard(sDoc.row, false);
+          card._score = m.score * 0.65;
+          card._matchType = m.matchType;
+          matchedSectionCards.push(card);
+        } else {
+          fuzzySectionCandidates.push(sDoc);
         }
       }
     }
 
-    if (!allTokensMatchedPrefix) {
-      candidateIds = null;
-    }
-  }
+    // Pass 1: Direct / Compact / Synonym / Transliteration / Phonetic matching across allowed items (including series/season folders!)
+    const eligibleDocs = [];
+    for (const iDoc of snapshot.itemDocs) {
+      if (!allowedIdSet.has(iDoc.sectionId)) continue;
+      if (safeYear !== null && iDoc.releaseYear !== safeYear) continue;
+      if (safeType) {
+        if (safeType === 'movie') {
+          if (iDoc.itemType !== 'movie' && iDoc.itemType !== 'video') continue;
+        } else if (iDoc.itemType !== safeType) {
+          continue;
+        }
+      }
+      if (normCategory && iDoc.categoryNorm !== normCategory && !iDoc.categoryNorm.includes(normCategory)) {
+        continue;
+      }
+      eligibleDocs.push(iDoc);
 
-  // Build parameterized SQL WHERE clauses for structured filters + fallback partial substring search
-  const whereClauses = ['i.is_hidden = 0', `i.section_id IN (${secPlaceholders})`];
-  const sqlParams = [...allowedIds];
-
-  if (safeYear !== null) {
-    whereClauses.push('i.release_year = ?');
-    sqlParams.push(safeYear);
-  }
-  if (safeType) {
-    if (safeType === 'movie') {
-      whereClauses.push("i.item_type IN ('movie', 'video')");
-    } else {
-      whereClauses.push('i.item_type = ?');
-      sqlParams.push(safeType);
+      const m = scoreSmartDocument(queryProfile, iDoc.profile, { allowFuzzy: false });
+      if (m.score > 0) {
+        // Slightly prioritize movies & series folders over loose episodes when scores tie
+        let bonus = Math.min(14, Math.log10(Number(iDoc.row.views || 0) + 1) * 4.5);
+        if (iDoc.itemType === 'movie') bonus += 8;
+        else if (iDoc.itemType === 'folder') bonus += (Number(iDoc.row.child_count || 0) > 0 ? 10 : -8);
+        scoreByItemId.set(iDoc.id, m.score + bonus);
+        matchMetaByItemId.set(iDoc.id, m);
+      }
     }
-  } else {
-    // Exclude structural container folders unless explicitly filtering by type=folder
-    whereClauses.push("i.item_type != 'folder'");
-  }
 
-  let rows = [];
-  if (candidateIds !== null && candidateIds.size > 0) {
-    const idList = Array.from(candidateIds);
-    // Batch if large (> 900 SQLite bind variables)
-    const CHUNK = 500;
-    for (let offset = 0; offset < idList.length; offset += CHUNK) {
-      const slice = idList.slice(offset, offset + CHUNK);
-      const idPh = slice.map(() => '?').join(', ');
-      const chunkRows = db.prepare(`
-        SELECT i.* FROM library_items i
-        WHERE ${whereClauses.join(' AND ')} AND i.id IN (${idPh})
-      `).all(...sqlParams, ...slice);
-      rows.push(...chunkRows);
+    // Pass 2: Fuzzy Fallback (Levenshtein + Bigram/Trigram Dice + Phonetic Distance + Token Overlap)
+    // Only triggers when Pass 1 produced 0 item & section matches so exact queries stay 100% noise-free!
+    if (scoreByItemId.size === 0 && matchedSectionCards.length === 0 && queryProfile.compact.length >= 3) {
+      for (const iDoc of eligibleDocs) {
+        const fm = scoreSmartDocument(queryProfile, iDoc.profile, { allowFuzzy: true });
+        if (fm.score > 0) {
+          let bonus = Math.min(10, Math.log10(Number(iDoc.row.views || 0) + 1) * 3);
+          if (iDoc.itemType === 'movie') bonus += 5;
+          else if (iDoc.itemType === 'folder' && Number(iDoc.row.child_count || 0) > 0) bonus += 6;
+          scoreByItemId.set(iDoc.id, fm.score + bonus);
+          matchMetaByItemId.set(iDoc.id, fm);
+        }
+      }
+      for (const sDoc of fuzzySectionCandidates) {
+        const fm = scoreSmartDocument(queryProfile, sDoc.profile, { allowFuzzy: true });
+        if (fm.score > 0) {
+          const card = serializeSectionCard(sDoc.row, false);
+          card._score = fm.score * 0.65;
+          card._matchType = 'fuzzy';
+          matchedSectionCards.push(card);
+        }
+      }
+      if (scoreByItemId.size > 0 || matchedSectionCards.length > 0) {
+        isFuzzyFallback = true;
+        matchQuality = 'fuzzy';
+        fuzzyNotice = `نتائج قريبة لـ: ${rawQuery}`;
+      }
     }
-  } else if (normQuery) {
-    // Partial/infix Arabic substring search over precomputed normalized search_text_norm column
-    const likeTerms = queryTokens.length > 0 ? queryTokens : [normQuery];
-    const likeClauses = likeTerms.map(() => 'i.search_text_norm LIKE ?');
-    const likeParams = likeTerms.map((t) => `%${t}%`);
-    rows = db.prepare(`
-      SELECT i.* FROM library_items i
-      WHERE ${whereClauses.join(' AND ')} AND (${likeClauses.join(' AND ')})
-      ORDER BY i.views DESC, i.latest_activity_ms DESC
-      LIMIT 600
-    `).all(...sqlParams, ...likeParams);
+
+    // Serialize matched item rows with canonical path deduplication
+    const matchedEntries = [];
+    for (const iDoc of eligibleDocs) {
+      const sc = scoreByItemId.get(iDoc.id);
+      if (sc === undefined) continue;
+      matchedEntries.push({ iDoc, score: sc, meta: matchMetaByItemId.get(iDoc.id) });
+    }
+    matchedEntries.sort((a, b) => b.score - a.score);
+
+    for (const entry of matchedEntries) {
+      const it = entry.iDoc.row;
+      const sRow = sectionMap.get(entry.iDoc.sectionId);
+      if (!sRow) continue;
+      if (it.full_path) {
+        const pKey = canonicalPathKey(it.full_path);
+        if (seenPaths.has(pKey)) continue;
+        seenPaths.add(pKey);
+      }
+      const card = serializeItemCard(it, sRow, null, { favoriteIds: favSet });
+      card._score = entry.score;
+      card._matchType = entry.meta ? entry.meta.matchType : 'exact';
+      itemCards.push(card);
+      if (itemCards.length >= 600) break;
+    }
+
+    // Determine helpful approximate-match notice when matched via fuzzy, phonetic, or non-literal typo synonym
+    if (!isFuzzyFallback && (itemCards.length > 0 || matchedSectionCards.length > 0)) {
+      const topCard = itemCards[0] || matchedSectionCards[0];
+      const topType = topCard ? topCard._matchType : 'exact';
+      matchQuality = topType || 'exact';
+      if (topCard) {
+        suggestedTitle = topCard.title || '';
+        const topTitleNorm = normalizeArabicSearchText(topCard.title || '');
+        const topTitleCompact = toCompactSearchText(topTitleNorm);
+        const literalHit = topTitleNorm.includes(normQuery) || (queryProfile.compact.length >= 2 && topTitleCompact.includes(queryProfile.compact));
+        if (!literalHit && (topType === 'phonetic' || topType === 'synonym')) {
+          fuzzyNotice = `نتائج قريبة لـ: ${rawQuery}`;
+        }
+      }
+    } else if (isFuzzyFallback) {
+      const topCard = itemCards[0] || matchedSectionCards[0];
+      if (topCard) suggestedTitle = topCard.title || '';
+    }
   } else {
     // Pure filter browse (by category, year, section, type) using SQLite indexes directly
+    const whereClauses = ['i.is_hidden = 0', `i.section_id IN (${secPlaceholders})`];
+    const sqlParams = [...allowedIds];
+
+    if (safeYear !== null) {
+      whereClauses.push('i.release_year = ?');
+      sqlParams.push(safeYear);
+    }
+    if (safeType) {
+      if (safeType === 'movie') {
+        whereClauses.push("i.item_type IN ('movie', 'video')");
+      } else {
+        whereClauses.push('i.item_type = ?');
+        sqlParams.push(safeType);
+      }
+    } else {
+      // Exclude structural container folders unless explicitly filtering by type=folder
+      whereClauses.push("i.item_type != 'folder'");
+    }
+
     let orderSql = 'i.latest_activity_ms DESC, i.id DESC';
     if (effectiveSort === 'views' || effectiveSort === 'popular') orderSql = 'i.views DESC, i.latest_activity_ms DESC';
     else if (effectiveSort === 'name' || effectiveSort === 'title') orderSql = 'i.title_norm ASC, i.id ASC';
@@ -2084,42 +2193,28 @@ function executeLibrarySearch({
     else if (effectiveSort === 'oldest') orderSql = 'i.latest_activity_ms ASC, i.id ASC';
     else if (effectiveSort === 'year') orderSql = 'COALESCE(i.release_year, 0) DESC, i.latest_activity_ms DESC';
 
-    rows = db.prepare(`
+    const rows = db.prepare(`
       SELECT i.* FROM library_items i
       WHERE ${whereClauses.join(' AND ')}
       ORDER BY ${orderSql}
       LIMIT 600
     `).all(...sqlParams);
-  }
 
-  // Category filter (Arabic-normalized exact or partial match) + canonical path deduplication + relevance scoring
-  const seenPaths = new Set();
-  const itemCards = [];
-  for (const it of rows) {
-    const sRow = sectionMap.get(Number(it.section_id));
-    if (!sRow) continue;
-    if (normCategory) {
-      const itemCatNorm = normalizeArabicSearchText(it.category || sRow.name || '');
-      if (itemCatNorm !== normCategory && !itemCatNorm.includes(normCategory)) continue;
+    for (const it of rows) {
+      const sRow = sectionMap.get(Number(it.section_id));
+      if (!sRow) continue;
+      if (normCategory) {
+        const itemCatNorm = normalizeArabicSearchText(it.category || sRow.name || '');
+        if (itemCatNorm !== normCategory && !itemCatNorm.includes(normCategory)) continue;
+      }
+      if (it.full_path) {
+        const pKey = canonicalPathKey(it.full_path);
+        if (seenPaths.has(pKey)) continue;
+        seenPaths.add(pKey);
+      }
+      const card = serializeItemCard(it, sRow, null, { favoriteIds: favSet });
+      itemCards.push(card);
     }
-    if (it.full_path) {
-      const pKey = canonicalPathKey(it.full_path);
-      if (seenPaths.has(pKey)) continue;
-      seenPaths.add(pKey);
-    }
-
-    const card = serializeItemCard(it, sRow, null, { favoriteIds: favSet });
-    if (normQuery) {
-      const tNorm = it.title_norm || normalizeArabicSearchText(card.title);
-      let score = tokenScoreMap.get(Number(it.id)) || 10;
-      if (tNorm === normQuery) score += 120;
-      else if (tNorm.startsWith(normQuery)) score += 75;
-      else if (tNorm.includes(normQuery)) score += 45;
-      if (card.type === 'movie') score += 8;
-      score += Math.min(15, Math.log10(Number(it.views || 0) + 1) * 5);
-      card._score = score;
-    }
-    itemCards.push(card);
   }
 
   const combined = [...matchedSectionCards, ...itemCards];
@@ -2129,9 +2224,10 @@ function executeLibrarySearch({
   const clampedPage = Math.min(safePage, totalPages);
   const startIdx = (clampedPage - 1) * safeLimit;
   const pageItems = sortedAll.slice(startIdx, startIdx + safeLimit).map((c) => {
-    if ('_score' in c) {
+    if ('_score' in c || '_matchType' in c) {
       const copy = { ...c };
       delete copy._score;
+      delete copy._matchType;
       return copy;
     }
     return c;
@@ -2143,6 +2239,10 @@ function executeLibrarySearch({
     section: scopeSection ? serializeSectionCard(scopeSection, false) : null,
     query: rawQuery,
     normalizedQuery: normQuery,
+    isFuzzyFallback,
+    matchQuality,
+    fuzzyNotice,
+    suggestedTitle,
     filters: {
       sectionId: scopeSection ? scopeSection.id : null,
       category: rawCategory,
@@ -3812,6 +3912,10 @@ app.get('/api/search/suggest', (req, res) => {
   res.json({
     query: rawQ,
     normalizedQuery: normQ,
+    isFuzzyFallback: Boolean(searchRes.isFuzzyFallback),
+    matchQuality: searchRes.matchQuality || 'exact',
+    fuzzyNotice: searchRes.fuzzyNotice || '',
+    suggestedTitle: searchRes.suggestedTitle || '',
     suggestions: matchedItems,
     sections: matchedSections,
     categories: Array.from(matchedCategories.entries()).slice(0, 5).map(([name, count]) => ({ name, count })),
@@ -4184,6 +4288,11 @@ app.get('/api/library/browse', (req, res) => {
       parentTarget: searchRes.section ? { kind: 'section', id: searchRes.section.id } : { kind: 'root', id: null },
       breadcrumbs: crumbs,
       query: searchRes.query,
+      normalizedQuery: searchRes.normalizedQuery,
+      isFuzzyFallback: Boolean(searchRes.isFuzzyFallback),
+      matchQuality: searchRes.matchQuality || 'exact',
+      fuzzyNotice: searchRes.fuzzyNotice || '',
+      suggestedTitle: searchRes.suggestedTitle || '',
       filters: searchRes.filters,
       sort: searchRes.sort,
       elapsedMs: searchRes.elapsedMs,
@@ -8219,18 +8328,23 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
   const itemStreamSpeedKbps = clampSpeedKbps(req.body?.streamSpeedKbps ?? req.body?.viewSpeedKbps);
   const itemDownloadSpeedKbps = clampSpeedKbps(req.body?.downloadSpeedKbps);
 
+  const altTitlesRaw = req.body?.altTitles !== undefined ? req.body.altTitles : req.body?.aliases;
+  const altTitlesStr = Array.isArray(altTitlesRaw)
+    ? altTitlesRaw.map((s) => String(s || '').trim()).filter(Boolean).join(', ').slice(0, 500)
+    : String(altTitlesRaw || '').trim().slice(0, 500);
+
   const nowMs = Date.now();
   const inserted = db.prepare(`
     INSERT INTO library_items (
-      section_id, parent_item_id, source_type, item_type, title, custom_title, subtitle,
+      section_id, parent_item_id, source_type, item_type, title, custom_title, alt_titles, subtitle,
       description, article_body, full_path, external_url, raw_name, custom_poster_path,
       file_size, mime_type, extension, category, release_year,
       is_featured, featured_order, is_exclusive,
       stream_speed_kbps, download_speed_kbps,
       created_by_user_id, disk_mtime_ms, latest_activity_ms
-    ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    sectionId, parentItemId, itemType, title, subtitle,
+    sectionId, parentItemId, itemType, title, altTitlesStr, subtitle,
     description, articleBody, fullPath, externalUrl, path.basename(fullPath || title), customPoster,
     fileSize, mimeType, extension, category, releaseYear,
     isFeatured, featuredOrder, isExclusive,
@@ -8417,9 +8531,16 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
     ? clampSpeedKbps(req.body.downloadSpeedKbps)
     : clampSpeedKbps(item.download_speed_kbps);
 
+  const rawAltIn = req.body?.altTitles !== undefined ? req.body.altTitles : req.body?.aliases;
+  const nextAltTitles = rawAltIn !== undefined
+    ? (Array.isArray(rawAltIn)
+      ? rawAltIn.map((s) => String(s || '').trim()).filter(Boolean).join(', ').slice(0, 500)
+      : String(rawAltIn || '').trim().slice(0, 500))
+    : String(item.alt_titles || '');
+
   db.prepare(`
     UPDATE library_items SET
-      section_id = ?, custom_title = ?, subtitle = ?, description = ?, article_body = ?,
+      section_id = ?, custom_title = ?, alt_titles = ?, subtitle = ?, description = ?, article_body = ?,
       full_path = ?, external_url = ?, custom_poster_path = ?, disk_poster_path = ?, media_assets_json = ?,
       selected_video_path = ?, selected_subtitle_path = ?, selected_poster_path = ?,
       file_size = ?, mime_type = ?, extension = ?, category = ?, release_year = ?,
@@ -8427,7 +8548,7 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
       stream_speed_kbps = ?, download_speed_kbps = ?, updated_at = datetime('now')
     WHERE id = ?
   `).run(
-    targetSectionId, customTitle, subtitle, description, articleBody,
+    targetSectionId, customTitle, nextAltTitles, subtitle, description, articleBody,
     fullPath, externalUrl, poster, diskPosterPath, mediaAssetsJson,
     selectedVideoPath, selectedSubtitlePath, selectedPosterPath,
     fileSize, mimeType, extension, nextCategory, nextReleaseYear,

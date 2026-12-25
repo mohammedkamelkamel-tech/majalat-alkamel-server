@@ -1652,7 +1652,8 @@
   function renderCardsGrid() {
     const items = state.items || [];
     const totalCount = Number(state.pagination?.total || items.length || 0);
-    el.itemsCountBadge.textContent = `${formatNumber(totalCount)} عنصر`;
+    const fuzzyLabel = state.searchFuzzyNotice && items.length > 0 ? ` — ✨ ${state.searchFuzzyNotice}` : '';
+    el.itemsCountBadge.textContent = `${formatNumber(totalCount)} عنصر${fuzzyLabel}`;
     renderBreadcrumbs();
     renderRecentWatched();
     renderMostViewed();
@@ -2083,6 +2084,7 @@
     state.recentlyWatched = Array.isArray(data.recentlyWatched) ? data.recentlyWatched : [];
     state.mostViewed = Array.isArray(data.mostViewed) ? data.mostViewed : [];
     state.searchElapsedMs = typeof data.elapsedMs === 'number' ? data.elapsedMs : null;
+    state.searchFuzzyNotice = typeof data.fuzzyNotice === 'string' ? data.fuzzyNotice : '';
     const totalFromServer = Number(data.pagination?.total ?? data.counts?.total ?? state.items.length);
     state.pagination = {
       page: Number(data.pagination?.page || 1),

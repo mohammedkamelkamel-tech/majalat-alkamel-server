@@ -1478,26 +1478,72 @@
     if (wasOpen) popSgOverlay('notif', fromPopstate);
   }
 
+  let sgSearchDebounceTimer = null;
+  let sgSearchAbort = null;
+
   async function runSearch(query) {
     const q = String(query || '').trim();
     const resEl = document.getElementById('sgSearchResults');
-    clearContainerMedia(resEl);
+    const hintEl = document.getElementById('sgSearchHint');
+
+    if (sgSearchAbort) {
+      try { sgSearchAbort.abort(); } catch (_e) {}
+      sgSearchAbort = null;
+    }
+
     if (!q) {
-      resEl.innerHTML = '<div class="sg-empty-state">اكتب اسم الفيلم أو المسلسل للبحث في استراحة الكامل.</div>';
+      clearContainerMedia(resEl);
+      if (hintEl) {
+        hintEl.classList.add('sg-hidden');
+        hintEl.classList.remove('is-fuzzy');
+        hintEl.innerHTML = '';
+      }
+      resEl.innerHTML = '<div class="sg-empty-state">اكتب اسم الفيلم أو المسلسل للبحث الذكي في استراحة الكامل.</div>';
       return;
     }
-    resEl.innerHTML = '<div class="sg-empty-state">جاري البحث...</div>';
+
+    const reqUrl = `/api/library/browse?q=${encodeURIComponent(q)}&page=1&limit=40`;
+    if (!peekRouteCache(reqUrl)) {
+      clearContainerMedia(resEl);
+      resEl.innerHTML = '<div class="sg-empty-state">جاري البحث...</div>';
+    }
+
+    sgSearchAbort = new AbortController();
     try {
-      const res = await apiGet(`/api/library/browse?q=${encodeURIComponent(q)}&page=1&limit=30`);
+      const res = await apiGet(reqUrl, { useCache: true, signal: sgSearchAbort.signal });
       const items = Array.isArray(res.items) ? res.items : [];
+      const total = Number(res.counts?.total ?? res.pagination?.total ?? items.length);
+      const fuzzyNotice = String(res.fuzzyNotice || '').trim();
+
+      if (hintEl) {
+        if (items.length > 0 && fuzzyNotice) {
+          hintEl.classList.remove('sg-hidden');
+          hintEl.classList.add('is-fuzzy');
+          hintEl.innerHTML = `<span>✨ ${esc(fuzzyNotice)}</span><span class="sg-search-hint-count">${esc(total)} نتيجة</span>`;
+        } else if (items.length > 0) {
+          hintEl.classList.remove('sg-hidden');
+          hintEl.classList.remove('is-fuzzy');
+          hintEl.innerHTML = `<span>🔎 نتائج البحث عن «${esc(q)}»</span><span class="sg-search-hint-count">${esc(total)} نتيجة</span>`;
+        } else {
+          hintEl.classList.add('sg-hidden');
+          hintEl.classList.remove('is-fuzzy');
+          hintEl.innerHTML = '';
+        }
+      }
+
       clearContainerMedia(resEl);
       if (!items.length) {
         resEl.innerHTML = `<div class="sg-empty-state">لم يتم العثور على نتائج مطابقة لـ «${esc(q)}».</div>`;
         return;
       }
-      resEl.innerHTML = items.map((it) => renderPosterCard(it, it.type === 'folder' ? '📁' : '🎬')).join('');
+      resEl.innerHTML = items.map((it) => renderPosterCard(it, it.type === 'folder' || it.kind === 'section' ? '📁' : '🎬')).join('');
       bindFallbackImages(resEl);
-    } catch (_e) {
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (hintEl) {
+        hintEl.classList.add('sg-hidden');
+        hintEl.innerHTML = '';
+      }
       resEl.innerHTML = '<div class="sg-empty-state">تعذر تنفيذ البحث حالياً.</div>';
     }
   }
@@ -2090,9 +2136,19 @@
 
     document.getElementById('sgSearchForm').addEventListener('submit', (e) => {
       e.preventDefault();
+      clearTimeout(sgSearchDebounceTimer);
       const q = (document.getElementById('sgSearchInput').value || '').trim();
       commitSgRoute({ view: 'search', sectionId: null, itemId: null, filter: '', title: 'البحث', q }, { push: false });
       runSearch(q);
+    });
+
+    document.getElementById('sgSearchInput').addEventListener('input', (e) => {
+      const q = (e.target.value || '').trim();
+      clearTimeout(sgSearchDebounceTimer);
+      sgSearchDebounceTimer = setTimeout(() => {
+        commitSgRoute({ view: 'search', sectionId: null, itemId: null, filter: '', title: 'البحث', q }, { push: false });
+        runSearch(q);
+      }, 250);
     });
 
     document.getElementById('sgMain').addEventListener('click', (e) => {
