@@ -163,7 +163,7 @@ async function runPhase7Tests() {
     const coverGet = await httpRequest({ port, reqPath: secMediaRes.json.section.posterUrl });
     assert.strictEqual(coverGet.status, 200, 'Section cover image should be served with 200');
     assert.ok(String(coverGet.headers['content-type'] || '').includes('image/png'));
-    createdUploadPaths.push(path.join(__dirname, '..', 'public', secMediaRes.json.section.posterUrl));
+    createdUploadPaths.push(path.join(__dirname, '..', 'public', String(secMediaRes.json.section.posterUrl || '').split('?')[0]));
 
     // Create nested subsection under secMedia
     const subSecRes = await httpRequest({

@@ -244,6 +244,13 @@ const QUERY_CACHE_DEFAULT_TTL_MS = 15000;
 const QUERY_CACHE_MAX_ENTRIES = 320;
 const queryCacheStore = new Map();
 let queryCacheVersion = 1;
+let mediaAssetRevision = Date.now();
+
+function bumpMediaAssetRevision() {
+  const now = Date.now();
+  mediaAssetRevision = now > mediaAssetRevision ? now : (mediaAssetRevision + 1);
+  return mediaAssetRevision;
+}
 
 function getCachedQuery(key, loader, ttlMs = QUERY_CACHE_DEFAULT_TTL_MS) {
   const now = Date.now();
@@ -1025,12 +1032,13 @@ function ensurePrimaryMoviesSection() {
 // ============================================================================
 function getSectionPosterInfo(sec) {
   if (!sec) return { hasPoster: false, posterUrl: '' };
-  const cacheKey = `sec_poster:${sec.id}:${sec.poster_path || ''}:${sec.scan_paths_json || ''}:${activePostersDir}`;
+  const rev = mediaAssetRevision;
+  const cacheKey = `sec_poster:${sec.id}:${sec.poster_path || ''}:${sec.scan_paths_json || ''}:${activePostersDir}:${rev}`;
   return getCachedQuery(cacheKey, () => {
     if (sec.poster_path) {
-      const safe = path.basename(sec.poster_path);
+      const safe = path.basename(String(sec.poster_path).replace(/\\/g, '/'));
       if (cachedFileExists(path.join(activePostersDir, safe)) || cachedFileExists(path.join(POSTERS_DIR, safe))) {
-        return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}` };
+        return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}?v=${rev}` };
       }
     }
     const paths = parseScanPaths(sec.scan_paths_json);
@@ -1040,7 +1048,7 @@ function getSectionPosterInfo(sec) {
         try {
           const entries = fs.readdirSync(norm, { withFileTypes: true });
           const found = findFolderPosterFile(entries, norm);
-          if (found) return { hasPoster: true, posterUrl: `/api/section-poster/${sec.id}` };
+          if (found) return { hasPoster: true, posterUrl: `/api/section-poster/${sec.id}?v=${rev}` };
         } catch (_e) { /* ignore */ }
       }
     }
@@ -1049,15 +1057,16 @@ function getSectionPosterInfo(sec) {
 }
 
 function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
+  const rev = mediaAssetRevision;
   if (item.custom_poster_path) {
-    const safe = path.basename(item.custom_poster_path);
+    const safe = path.basename(String(item.custom_poster_path).replace(/\\/g, '/'));
     if (cachedFileExists(path.join(activePostersDir, safe)) || cachedFileExists(path.join(POSTERS_DIR, safe))) {
-      return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}`, source: 'custom' };
+      return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}?v=${rev}`, source: 'custom' };
     }
   }
   if (item.item_type === 'image') {
     if (item.full_path && cachedFileExists(item.full_path)) {
-      const cacheBust = `${item.disk_mtime_ms || item.file_size || 1}`;
+      const cacheBust = `${item.disk_mtime_ms || item.file_size || 1}_${rev}`;
       return { hasPoster: true, posterUrl: `/api/image/${item.id}?variant=mobile&v=${encodeURIComponent(cacheBust)}`, source: 'image' };
     }
     if (item.external_url) {
@@ -1066,7 +1075,7 @@ function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
   }
   const activeDiskPoster = item.selected_poster_path || item.disk_poster_path;
   if (activeDiskPoster && cachedFileExists(activeDiskPoster)) {
-    const cacheBust = `${item.disk_mtime_ms || 1}_${path.basename(activeDiskPoster).length}`;
+    const cacheBust = `${item.disk_mtime_ms || 1}_${path.basename(activeDiskPoster).length}_${rev}`;
     return { hasPoster: true, posterUrl: `/api/item-poster/${item.id}?v=${encodeURIComponent(cacheBust)}`, source: 'disk' };
   }
   if (item.item_type !== 'folder' && parentItem) {
@@ -1622,6 +1631,12 @@ function compactCardForBrowse(card) {
   };
   if (card.totalViews !== undefined) out.totalViews = Number(card.totalViews || 0);
   if (card.mostViewedEntity) out.mostViewedEntity = card.mostViewedEntity;
+  if (card.updatedAt) out.updatedAt = card.updatedAt;
+  if (card.lastEpisodeAddedAt) out.lastEpisodeAddedAt = card.lastEpisodeAddedAt;
+  if (card.addedAt) out.addedAt = card.addedAt;
+  if (card.episodesCount !== undefined) out.episodesCount = Number(card.episodesCount || 0);
+  if (card.isRecentlyUpdated) out.isRecentlyUpdated = true;
+  if (card.exclusiveReason) out.exclusiveReason = card.exclusiveReason;
   if (subtitleCount > 0) out.subtitleCount = subtitleCount;
   if (videoCount > 0) out.videoCount = videoCount;
   if (card.resumeProgress) out.resumeProgress = card.resumeProgress;
@@ -2488,25 +2503,36 @@ function getHomeMostViewedShowcase(authUser, ownerKey = '', { limit = 4 } = {}) 
   return { items };
 }
 
+function parseIsoTimestampMs(raw) {
+  if (!raw) return 0;
+  const num = Number(raw);
+  if (Number.isFinite(num) && num > 100000000000) return num;
+  const str = String(raw).trim();
+  if (!str) return 0;
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(str) && !str.includes('T')
+    ? `${str.replace(' ', 'T')}Z`
+    : str;
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 /**
- * Most Viewed Titles (Series/Season Folders + Individual Movies ONLY):
- * Strictly excludes root/sub sections and generic non-series category folders.
- * Ranks descending by aggregated views (for series folders) or item views (for movies).
+ * Shared classifier for Series Folders vs Individual Movies.
+ * Strictly excludes root/sub sections and non-media sections (apps, articles, gallery, audio, downloads).
  */
-function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, category = '', year = null, limit = 30 } = {}) {
-  const safeLimit = Math.max(1, Math.min(120, Number.parseInt(limit, 10) || 30));
+function collectMediaTitleCandidates(authUser, { sectionId = null, category = '', year = null } = {}) {
   const scope = getAllowedSectionScope(authUser, sectionId);
   if (scope.errorStatus) return scope;
   const { allowedIds, sectionMap } = scope;
-  if (allowedIds.length === 0) return { items: [] };
+  if (allowedIds.length === 0) return { series: [], movies: [], all: [] };
 
   const parsedYear = year !== null && year !== undefined && String(year).trim() !== ''
     ? Number.parseInt(year, 10)
     : null;
   const normCat = normalizeArabicSearchText(category || '');
-  const cacheKey = `mv_titles:${allowedIds.join(',')}:${normCat}:${parsedYear || ''}:${safeLimit}`;
+  const cacheKey = `media_title_candidates:${allowedIds.join(',')}:${normCat}:${parsedYear || ''}`;
 
-  const baseItems = getCachedQuery(cacheKey, () => {
+  return getCachedQuery(cacheKey, () => {
     const agg = getAggregatedViewsCache();
     const ph = allowedIds.map(() => '?').join(', ');
 
@@ -2519,13 +2545,29 @@ function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, ca
 
     const byId = new Map();
     const childFoldersByParent = new Map();
+    const directVideoStatsByParent = new Map();
+
     for (const r of rows) {
       const rid = Number(r.id);
       byId.set(rid, r);
-      if (r.parent_item_id && r.item_type === 'folder') {
-        const pid = Number(r.parent_item_id);
+      const pid = r.parent_item_id ? Number(r.parent_item_id) : null;
+      if (pid && r.item_type === 'folder') {
         if (!childFoldersByParent.has(pid)) childFoldersByParent.set(pid, []);
         childFoldersByParent.get(pid).push(rid);
+      } else if (pid && (r.item_type === 'video' || r.item_type === 'movie')) {
+        let st = directVideoStatsByParent.get(pid);
+        if (!st) {
+          st = { count: 0, latestMs: 0 };
+          directVideoStatsByParent.set(pid, st);
+        }
+        st.count += 1;
+        const epMs = Math.max(
+          Number(r.latest_activity_ms || 0),
+          Number(r.disk_mtime_ms || 0),
+          parseIsoTimestampMs(r.updated_at),
+          parseIsoTimestampMs(r.first_seen_at)
+        );
+        if (epMs > st.latestMs) st.latestMs = epMs;
       }
     }
 
@@ -2539,7 +2581,14 @@ function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, ca
       if (secType === 'series') return true;
       if (nonMediaSectionTypes.has(secType)) return false;
       if (secType === 'movies') return seriesKeywordRe.test(title);
-      return seriesKeywordRe.test(title) || seriesKeywordRe.test(secName);
+      if (seriesKeywordRe.test(title) || seriesKeywordRe.test(secName)) return true;
+      // In mixed/generic media sections, folders with 2+ video episodes or nested season folders are series
+      const rid = Number(folderRow.id);
+      const directVideos = directVideoStatsByParent.get(rid)?.count || 0;
+      const subFolders = childFoldersByParent.get(rid) || [];
+      if (directVideos >= 2) return true;
+      if (subFolders.some((sfId) => (directVideoStatsByParent.get(sfId)?.count || 0) >= 1)) return true;
+      return false;
     };
 
     const rawSeriesFolderIds = new Set();
@@ -2570,15 +2619,29 @@ function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, ca
     }
 
     const coveredSeriesFolderIds = new Set();
-    const markCovered = (fid) => {
-      if (coveredSeriesFolderIds.has(fid)) return;
-      coveredSeriesFolderIds.add(fid);
-      const kids = childFoldersByParent.get(fid) || [];
-      for (const kid of kids) markCovered(kid);
+    const seriesSubtreeStats = new Map();
+    const collectSubtree = (rootFid, currentFid, visited) => {
+      if (visited.has(currentFid)) return;
+      visited.add(currentFid);
+      coveredSeriesFolderIds.add(currentFid);
+      const acc = seriesSubtreeStats.get(rootFid);
+      const direct = directVideoStatsByParent.get(currentFid);
+      if (direct) {
+        acc.episodesCount += direct.count;
+        if (direct.latestMs > acc.latestEpisodeMs) acc.latestEpisodeMs = direct.latestMs;
+      }
+      const kids = childFoldersByParent.get(currentFid) || [];
+      for (const kid of kids) collectSubtree(rootFid, kid, visited);
     };
-    for (const fid of includedSeriesFolderIds) markCovered(fid);
+    for (const fid of includedSeriesFolderIds) {
+      seriesSubtreeStats.set(fid, { episodesCount: 0, latestEpisodeMs: 0 });
+      collectSubtree(fid, fid, new Set());
+    }
 
-    const candidates = [];
+    const series = [];
+    const movies = [];
+    const all = [];
+
     for (const r of rows) {
       const rid = Number(r.id);
       const secRow = sectionMap.get(Number(r.section_id));
@@ -2594,41 +2657,191 @@ function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, ca
 
       if (r.item_type === 'folder') {
         if (!includedSeriesFolderIds.has(rid)) continue;
+        const subStats = seriesSubtreeStats.get(rid) || { episodesCount: 0, latestEpisodeMs: 0 };
         const totalViews = Number(agg.folderTotalViews.get(rid) || r.views || 0);
-        const latestMs = Math.max(Number(agg.folderLatestMs.get(rid) || 0), Number(r.latest_activity_ms || 0));
-        candidates.push({ entity: 'series_folder', id: rid, totalViews, latestMs, row: r, sectionRow: secRow });
+        const latestMs = Math.max(
+          Number(agg.folderLatestMs.get(rid) || 0),
+          Number(subStats.latestEpisodeMs || 0),
+          Number(r.latest_activity_ms || 0),
+          Number(r.disk_mtime_ms || 0),
+          parseIsoTimestampMs(r.updated_at),
+          parseIsoTimestampMs(r.first_seen_at)
+        );
+        const entry = {
+          entity: 'series_folder',
+          id: rid,
+          totalViews,
+          latestMs,
+          episodesCount: subStats.episodesCount,
+          row: r,
+          sectionRow: secRow
+        };
+        series.push(entry);
+        all.push(entry);
       } else {
         if (r.parent_item_id && coveredSeriesFolderIds.has(Number(r.parent_item_id))) continue;
         const secType = String(secRow.section_type || '').toLowerCase();
         if (nonMediaSectionTypes.has(secType)) continue;
-        candidates.push({
+        if (secType === 'series' && r.item_type !== 'movie') continue;
+        const latestMs = Math.max(
+          Number(r.latest_activity_ms || 0),
+          Number(r.disk_mtime_ms || 0),
+          parseIsoTimestampMs(r.first_seen_at),
+          parseIsoTimestampMs(r.updated_at)
+        );
+        const entry = {
           entity: 'movie',
           id: rid,
           totalViews: Number(r.views || 0),
-          latestMs: Number(r.latest_activity_ms || 0),
+          latestMs,
+          episodesCount: 0,
           row: r,
           sectionRow: secRow
-        });
+        };
+        movies.push(entry);
+        all.push(entry);
       }
     }
 
-    candidates.sort((a, b) => (b.totalViews - a.totalViews) || (b.latestMs - a.latestMs) || (b.id - a.id));
-
-    return candidates.slice(0, safeLimit).map((entry) => {
-      const card = serializeItemCard(entry.row, entry.sectionRow, null, { light: true });
-      return {
-        ...card,
-        badgeLabel: entry.entity === 'series_folder' ? 'مسلسل' : 'فيلم',
-        views: entry.totalViews,
-        totalViews: entry.totalViews,
-        ownViews: Number(entry.row.views || 0),
-        mostViewedEntity: entry.entity
-      };
-    });
+    return { series, movies, all };
   }, 15000);
+}
+
+/**
+ * Most Viewed Titles (Series/Season Folders + Individual Movies ONLY):
+ * Strictly excludes root/sub sections and generic non-series category folders.
+ * Ranks descending by aggregated views (for series folders) or item views (for movies).
+ */
+function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, category = '', year = null, limit = 30 } = {}) {
+  const safeLimit = Math.max(1, Math.min(120, Number.parseInt(limit, 10) || 30));
+  const collected = collectMediaTitleCandidates(authUser, { sectionId, category, year });
+  if (collected.errorStatus) return collected;
+
+  const candidates = collected.all.slice();
+  candidates.sort((a, b) => (b.totalViews - a.totalViews) || (b.latestMs - a.latestMs) || (b.id - a.id));
 
   const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
-  const items = baseItems.map((card) => ({ ...card, isFavorite: favSet.has(Number(card.id)) }));
+  const items = candidates.slice(0, safeLimit).map((entry) => {
+    const card = serializeItemCard(entry.row, entry.sectionRow, null, { light: true });
+    return {
+      ...card,
+      isFavorite: favSet.has(Number(card.id)),
+      badgeLabel: entry.entity === 'series_folder' ? 'مسلسل' : 'فيلم',
+      views: entry.totalViews,
+      totalViews: entry.totalViews,
+      ownViews: Number(entry.row.views || 0),
+      mostViewedEntity: entry.entity,
+      episodesCount: entry.episodesCount || 0
+    };
+  });
+  return { items };
+}
+
+/**
+ * Exclusive Series (Theme 3 — حصري المسلسلات):
+ * Strictly SERIES ONLY (zero individual movies).
+ * Blends most-viewed series with recently updated series (new episodes added).
+ */
+function getExclusiveSeriesList(authUser, ownerKey = '', { sectionId = null, category = '', year = null, limit = 30 } = {}) {
+  const safeLimit = Math.max(1, Math.min(120, Number.parseInt(limit, 10) || 30));
+  const collected = collectMediaTitleCandidates(authUser, { sectionId, category, year });
+  if (collected.errorStatus) return collected;
+
+  const nowMs = Date.now();
+  const recentWindowMs = 14 * 24 * 60 * 60 * 1000;
+  const list = collected.series.slice();
+  const maxViews = list.reduce((m, c) => Math.max(m, Number(c.totalViews || 0)), 0);
+  const maxMs = list.reduce((m, c) => Math.max(m, Number(c.latestMs || 0)), 0);
+  const minMs = list.reduce((m, c) => (c.latestMs > 0 ? Math.min(m, Number(c.latestMs)) : m), maxMs || 0);
+  const spanMs = Math.max(1, maxMs - minMs);
+
+  const scored = list.map((entry) => {
+    const viewsNorm = maxViews > 0 ? (Math.log1p(Math.max(0, entry.totalViews)) / Math.log1p(maxViews)) : 0;
+    const relRecency = entry.latestMs > 0 ? Math.max(0, Math.min(1, (entry.latestMs - minMs) / spanMs)) : 0;
+    const ageMs = entry.latestMs > 0 ? Math.max(0, nowMs - entry.latestMs) : Number.MAX_SAFE_INTEGER;
+    const freshBoost = ageMs <= recentWindowMs ? (1 - (ageMs / recentWindowMs)) * 0.35 : 0;
+    const isRecentlyUpdated = ageMs <= recentWindowMs;
+    const score = (viewsNorm * 0.56) + (relRecency * 0.44) + freshBoost + (entry.row.is_exclusive ? 0.12 : 0);
+    return { entry, score, isRecentlyUpdated };
+  });
+
+  scored.sort((a, b) => (b.score - a.score) || (b.entry.totalViews - a.entry.totalViews) || (b.entry.latestMs - a.entry.latestMs) || (b.entry.id - a.entry.id));
+
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const items = scored.slice(0, safeLimit).map(({ entry, isRecentlyUpdated }) => {
+    const card = serializeItemCard(entry.row, entry.sectionRow, null, { light: true });
+    const isoUpdated = entry.latestMs > 0 ? new Date(entry.latestMs).toISOString() : (entry.row.updated_at || '');
+    return {
+      ...card,
+      isFavorite: favSet.has(Number(card.id)),
+      badgeLabel: isRecentlyUpdated ? 'حلقات جديدة' : 'مسلسل',
+      views: entry.totalViews,
+      totalViews: entry.totalViews,
+      ownViews: Number(entry.row.views || 0),
+      mostViewedEntity: 'series_folder',
+      episodesCount: entry.episodesCount || 0,
+      updatedAt: isoUpdated,
+      lastEpisodeAddedAt: isoUpdated,
+      latestActivityMs: entry.latestMs || card.latestActivityMs || 0,
+      isRecentlyUpdated,
+      exclusiveReason: isRecentlyUpdated && entry.totalViews > 0
+        ? 'popular_and_updated'
+        : (isRecentlyUpdated ? 'recently_updated' : 'most_viewed')
+    };
+  });
+  return { items };
+}
+
+/**
+ * Exclusive Movies (Theme 3 — حصري الأفلام):
+ * Strictly MOVIES ONLY (zero series/folders).
+ * Blends latest added movies with most-viewed movies.
+ */
+function getExclusiveMoviesList(authUser, ownerKey = '', { sectionId = null, category = '', year = null, limit = 30 } = {}) {
+  const safeLimit = Math.max(1, Math.min(120, Number.parseInt(limit, 10) || 30));
+  const collected = collectMediaTitleCandidates(authUser, { sectionId, category, year });
+  if (collected.errorStatus) return collected;
+
+  const nowMs = Date.now();
+  const recentWindowMs = 14 * 24 * 60 * 60 * 1000;
+  const list = collected.movies.slice();
+  const maxViews = list.reduce((m, c) => Math.max(m, Number(c.totalViews || 0)), 0);
+  const maxMs = list.reduce((m, c) => Math.max(m, Number(c.latestMs || 0)), 0);
+  const minMs = list.reduce((m, c) => (c.latestMs > 0 ? Math.min(m, Number(c.latestMs)) : m), maxMs || 0);
+  const spanMs = Math.max(1, maxMs - minMs);
+
+  const scored = list.map((entry) => {
+    const viewsNorm = maxViews > 0 ? (Math.log1p(Math.max(0, entry.totalViews)) / Math.log1p(maxViews)) : 0;
+    const relRecency = entry.latestMs > 0 ? Math.max(0, Math.min(1, (entry.latestMs - minMs) / spanMs)) : 0;
+    const ageMs = entry.latestMs > 0 ? Math.max(0, nowMs - entry.latestMs) : Number.MAX_SAFE_INTEGER;
+    const freshBoost = ageMs <= recentWindowMs ? (1 - (ageMs / recentWindowMs)) * 0.30 : 0;
+    const isRecentlyAdded = ageMs <= recentWindowMs;
+    const score = (relRecency * 0.52) + (viewsNorm * 0.48) + freshBoost + (entry.row.is_exclusive ? 0.12 : 0);
+    return { entry, score, isRecentlyAdded };
+  });
+
+  scored.sort((a, b) => (b.score - a.score) || (b.entry.latestMs - a.entry.latestMs) || (b.entry.totalViews - a.entry.totalViews) || (b.entry.id - a.entry.id));
+
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const items = scored.slice(0, safeLimit).map(({ entry, isRecentlyAdded }) => {
+    const card = serializeItemCard(entry.row, entry.sectionRow, null, { light: true });
+    const isoAdded = entry.latestMs > 0 ? new Date(entry.latestMs).toISOString() : (entry.row.first_seen_at || entry.row.updated_at || '');
+    return {
+      ...card,
+      isFavorite: favSet.has(Number(card.id)),
+      badgeLabel: 'فيلم',
+      views: entry.totalViews,
+      totalViews: entry.totalViews,
+      ownViews: Number(entry.row.views || 0),
+      mostViewedEntity: 'movie',
+      addedAt: isoAdded,
+      latestActivityMs: entry.latestMs || card.latestActivityMs || 0,
+      isRecentlyUpdated: isRecentlyAdded,
+      exclusiveReason: isRecentlyAdded && entry.totalViews > 0
+        ? 'popular_and_new'
+        : (isRecentlyAdded ? 'newly_added' : 'most_viewed')
+    };
+  });
   return { items };
 }
 
@@ -2917,10 +3130,24 @@ app.use((req, res, next) => {
 });
 
 const serveActivePosters = (req, res, next) => {
-  express.static(activePostersDir, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
+  const hasVersionToken = Boolean(req.query && req.query.v);
+  const opts = {
+    maxAge: hasVersionToken ? '7d' : 0,
+    etag: true,
+    dotfiles: 'deny',
+    setHeaders: (staticRes) => {
+      staticRes.setHeader(
+        'Cache-Control',
+        hasVersionToken
+          ? 'public, max-age=604800, stale-while-revalidate=86400'
+          : 'no-cache, must-revalidate'
+      );
+    }
+  };
+  express.static(activePostersDir, opts)(req, res, (err) => {
     if (err) return next(err);
     if (activePostersDir !== POSTERS_DIR) {
-      return express.static(POSTERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, next);
+      return express.static(POSTERS_DIR, opts)(req, res, next);
     }
     return next();
   });
@@ -3841,6 +4068,54 @@ app.get('/api/library/browse', (req, res) => {
     });
   }
 
+  if (filter === 'exclusive_series') {
+    const ex = getExclusiveSeriesList(authUser, ownerKey, {
+      sectionId: sectionIdRaw || null,
+      category,
+      year: yearRaw || null,
+      limit: 120
+    });
+    if (ex.errorStatus) {
+      return res.status(ex.errorStatus).json({ error: ex.errorCode, message: ex.errorMessage });
+    }
+    const sorted = sortMode === 'default' ? ex.items : sortCards(ex.items, sortMode);
+    const paged = applyListPagination(sorted, req.query);
+    return res.json({
+      mode: 'exclusive_series',
+      breadcrumbs: [
+        { kind: 'root', id: null, title: 'المكتبة' },
+        { kind: 'virtual', id: null, title: 'حصري المسلسلات' }
+      ],
+      counts: { total: sorted.length, folders: sorted.length },
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
+    });
+  }
+
+  if (filter === 'exclusive_movies') {
+    const ex = getExclusiveMoviesList(authUser, ownerKey, {
+      sectionId: sectionIdRaw || null,
+      category,
+      year: yearRaw || null,
+      limit: 120
+    });
+    if (ex.errorStatus) {
+      return res.status(ex.errorStatus).json({ error: ex.errorCode, message: ex.errorMessage });
+    }
+    const sorted = sortMode === 'default' ? ex.items : sortCards(ex.items, sortMode);
+    const paged = applyListPagination(sorted, req.query);
+    return res.json({
+      mode: 'exclusive_movies',
+      breadcrumbs: [
+        { kind: 'root', id: null, title: 'المكتبة' },
+        { kind: 'virtual', id: null, title: 'حصري الأفلام' }
+      ],
+      counts: { total: sorted.length, folders: 0 },
+      pagination: paged.pagination,
+      items: compactBrowseList(paged.items)
+    });
+  }
+
   if (filter === 'most_viewed') {
     const mv = getMostViewedList(authUser, ownerKey, {
       sectionId: sectionIdRaw || null,
@@ -3963,28 +4238,83 @@ app.get('/api/library/browse', (req, res) => {
     ? `u:${authUser.id}:${Array.isArray(authUser.allowedSectionIds) ? authUser.allowedSectionIds.join(',') : 'all'}`
     : 'guest';
 
+  const resolveBrowseSectionRow = (rawIdentifier) => {
+    const raw = String(rawIdentifier || '').trim();
+    if (!raw) return null;
+    if (/^\d+$/.test(raw)) {
+      return db.prepare('SELECT * FROM sections WHERE id = ?').get(Number.parseInt(raw, 10)) || null;
+    }
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch (_e) { /* keep raw */ }
+    const cleaned = decoded.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim();
+    if (!cleaned) return null;
+    const segments = cleaned.split('/').map((s) => s.trim()).filter(Boolean);
+    const tail = segments.length ? segments[segments.length - 1] : cleaned;
+    const normFull = normalizeArabicSearchText(cleaned);
+    const normTail = normalizeArabicSearchText(tail);
+    const allSecs = db.prepare('SELECT * FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC').all();
+    const byExactSlug = allSecs.find((s) => String(s.slug || '').toLowerCase() === cleaned.toLowerCase() || String(s.slug || '').toLowerCase() === tail.toLowerCase());
+    if (byExactSlug) return byExactSlug;
+    const byNormName = allSecs.find((s) => {
+      const n = normalizeArabicSearchText(s.name || '');
+      return n && (n === normFull || n === normTail);
+    });
+    if (byNormName) return byNormName;
+    return allSecs.find((s) => {
+      const n = normalizeArabicSearchText(s.name || '');
+      return n && (n.includes(normTail) || normTail.includes(n));
+    }) || null;
+  };
+
   // Case A: Browsing inside a nested folder item (short-TTL cached + live favorite hydration)
   if (itemIdRaw) {
     const itemId = Number.parseInt(itemIdRaw, 10);
-    const folderItem = db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId);
+    const folderItem = Number.isInteger(itemId) && itemId > 0
+      ? db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId)
+      : null;
     if (!folderItem || folderItem.item_type !== 'folder') {
-      return res.status(404).json({ error: 'المجلد غير موجود.' });
+      return res.status(404).json({
+        error: 'FOLDER_NOT_FOUND',
+        message: 'المجلد المطلوب غير موجود أو تم نقله.'
+      });
     }
     const sectionRow = db.prepare('SELECT * FROM sections WHERE id = ?').get(folderItem.section_id);
-    if (!sectionRow || isSectionEffectivelyHidden(sectionRow)) return res.status(404).json({ error: 'القسم غير متاح.' });
+    if (!sectionRow || isSectionEffectivelyHidden(sectionRow)) {
+      return res.status(404).json({ error: 'SECTION_UNAVAILABLE', message: 'القسم غير متاح حالياً.' });
+    }
     if (!isSectionAllowedForUser(authUser, sectionRow)) {
       return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
     }
 
     const cachedFolder = getCachedQuery(`browse_item:${browseScopeKey}:${folderItem.id}:${sortMode}`, () => {
-      const children = db.prepare(
+      let children = db.prepare(
         'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
       ).all(folderItem.id);
+
+      // Auto-relink folder contents on demand if folder exists on disk but DB has 0 indexed children
+      if (children.length === 0 && folderItem.full_path && cachedFileExists(folderItem.full_path)) {
+        try {
+          const diskEntries = fs.readdirSync(folderItem.full_path);
+          if (Array.isArray(diskEntries) && diskEntries.length > 0) {
+            syncSection(db, sectionRow, { logger });
+            children = db.prepare(
+              'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
+            ).all(folderItem.id);
+          }
+        } catch (_relinkErr) { /* non-fatal */ }
+      }
+
       const cards = sortCards(
         children.map((c) => compactCardForBrowse(serializeItemCard(c, sectionRow, folderItem, { light: true }))),
         sortMode
       );
       return {
+        folder: {
+          id: folderItem.id,
+          title: folderItem.custom_title || folderItem.title || 'مجلد',
+          parentItemId: folderItem.parent_item_id ?? null,
+          sectionId: folderItem.section_id
+        },
         section: compactCardForBrowse(serializeSectionCard(sectionRow, false)),
         parentTarget: folderItem.parent_item_id
           ? { kind: 'item', id: folderItem.parent_item_id }
@@ -3998,6 +4328,8 @@ app.get('/api/library/browse', (req, res) => {
     const paged = applyListPagination(cachedFolder.cards, req.query);
     return res.json({
       mode: 'item',
+      title: cachedFolder.folder.title,
+      folder: cachedFolder.folder,
       section: cachedFolder.section,
       parentTarget: cachedFolder.parentTarget,
       breadcrumbs: cachedFolder.breadcrumbs,
@@ -4007,13 +4339,13 @@ app.get('/api/library/browse', (req, res) => {
     });
   }
 
-  // Case B: Browsing inside a section (short-TTL cached + live favorite hydration)
+  // Case B: Browsing inside a section (supports numeric ID or URL-encoded Arabic section name/path + on-demand relink)
   if (sectionIdRaw) {
-    const secId = Number.parseInt(sectionIdRaw, 10);
-    const sectionRow = db.prepare('SELECT * FROM sections WHERE id = ?').get(secId);
+    const sectionRow = resolveBrowseSectionRow(sectionIdRaw);
     if (!sectionRow || isSectionEffectivelyHidden(sectionRow)) {
-      return res.status(404).json({ error: 'القسم غير موجود.' });
+      return res.status(404).json({ error: 'SECTION_NOT_FOUND', message: 'القسم غير موجود.' });
     }
+    const secId = Number(sectionRow.id);
     if (!isSectionAllowedForUser(authUser, sectionRow)) {
       return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
     }
@@ -4022,9 +4354,26 @@ app.get('/api/library/browse', (req, res) => {
       const subSections = db.prepare(
         'SELECT * FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC'
       ).all(secId).filter((s) => isSectionAllowedForUser(authUser, s));
-      const topItems = db.prepare(
+      let topItems = db.prepare(
         'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
       ).all(secId);
+
+      // Auto-relink section contents on demand if section folder exists on disk but DB has 0 items
+      if (topItems.length === 0 && subSections.length === 0) {
+        const scanPaths = parseScanPaths(sectionRow.scan_paths_json);
+        const hasExistingDiskRoot = scanPaths.some((p) => {
+          const norm = normalizeDiskPath(p);
+          return norm && !isBlockedSystemPath(norm) && cachedFileExists(norm);
+        });
+        if (hasExistingDiskRoot) {
+          try {
+            syncSection(db, sectionRow, { logger });
+            topItems = db.prepare(
+              'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
+            ).all(secId);
+          } catch (_secSyncErr) { /* non-fatal */ }
+        }
+      }
 
       const cards = sortCards([
         ...subSections.map((s) => compactCardForBrowse(serializeSectionCard(s, false))),
@@ -4043,6 +4392,7 @@ app.get('/api/library/browse', (req, res) => {
     const paged = applyListPagination(cachedSec.cards, req.query);
     return res.json({
       mode: 'section',
+      title: sectionRow.name || cachedSec.section.title,
       section: cachedSec.section,
       parentTarget: cachedSec.parentTarget,
       breadcrumbs: cachedSec.breadcrumbs,
@@ -6747,17 +7097,129 @@ app.delete('/api/admin/library-paths/:id', requireAdminAuth, requirePermission('
   res.json({ ok: true });
 });
 
+function relinkRestoredPostersInDb(dbRef, primaryPostersDir, fallbackPostersDir) {
+  if (!dbRef) return { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, totalRelinked: 0 };
+  const posterMap = new Map();
+  const scanPosterDir = (dirPath) => {
+    if (!dirPath || !fs.existsSync(dirPath)) return;
+    try {
+      for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        if (!ent.isFile()) continue;
+        const lower = ent.name.toLowerCase();
+        if (!posterMap.has(lower)) posterMap.set(lower, ent.name);
+      }
+    } catch (_e) { /* ignore */ }
+  };
+  scanPosterDir(primaryPostersDir);
+  if (fallbackPostersDir && fallbackPostersDir !== primaryPostersDir) scanPosterDir(fallbackPostersDir);
+
+  let sectionsRelinked = 0;
+  let itemsRelinked = 0;
+  let diskPostersRelinked = 0;
+
+  try {
+    const secRows = dbRef.prepare("SELECT id, poster_path FROM sections WHERE poster_path IS NOT NULL AND poster_path != ''").all();
+    const updSec = dbRef.prepare('UPDATE sections SET poster_path = ? WHERE id = ?');
+    for (const s of secRows) {
+      const raw = String(s.poster_path || '').trim();
+      const base = path.basename(raw.replace(/\\/g, '/'));
+      const matched = posterMap.get(base.toLowerCase());
+      if (matched && matched !== raw) {
+        updSec.run(matched, s.id);
+        sectionsRelinked += 1;
+      }
+    }
+  } catch (_e) { /* non-fatal */ }
+
+  try {
+    const itemRows = dbRef.prepare(`
+      SELECT id, item_type, full_path, custom_poster_path, disk_poster_path, selected_poster_path
+      FROM library_items
+      WHERE is_hidden = 0
+    `).all();
+    const updCustom = dbRef.prepare('UPDATE library_items SET custom_poster_path = ? WHERE id = ?');
+    const updDisk = dbRef.prepare('UPDATE library_items SET disk_poster_path = ?, selected_poster_path = ? WHERE id = ?');
+    const sidecarExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
+
+    for (const it of itemRows) {
+      if (it.custom_poster_path) {
+        const rawCustom = String(it.custom_poster_path).trim();
+        const base = path.basename(rawCustom.replace(/\\/g, '/'));
+        const matched = posterMap.get(base.toLowerCase());
+        if (matched && matched !== rawCustom) {
+          updCustom.run(matched, it.id);
+          itemsRelinked += 1;
+        }
+      }
+
+      const fullPath = String(it.full_path || '').trim();
+      if (!fullPath) continue;
+      const curSelected = String(it.selected_poster_path || '').trim();
+      const curDisk = String(it.disk_poster_path || '').trim();
+      const hasValidSelected = Boolean(curSelected && fs.existsSync(curSelected));
+      const hasValidDisk = Boolean(curDisk && fs.existsSync(curDisk));
+      if (hasValidSelected || hasValidDisk) {
+        if (curSelected && !hasValidSelected && hasValidDisk) {
+          updDisk.run(curDisk, '', it.id);
+          diskPostersRelinked += 1;
+        }
+        continue;
+      }
+
+      if (!fs.existsSync(fullPath)) continue;
+      let detected = '';
+      try {
+        if (it.item_type === 'folder') {
+          const entries = fs.readdirSync(fullPath, { withFileTypes: true });
+          detected = findFolderPosterFile(entries, fullPath) || '';
+        } else {
+          const dir = path.dirname(fullPath);
+          const stem = path.basename(fullPath, path.extname(fullPath));
+          for (const ext of sidecarExts) {
+            const candidate = path.join(dir, `${stem}${ext}`);
+            if (fs.existsSync(candidate)) {
+              detected = candidate;
+              break;
+            }
+          }
+          if (!detected && fs.existsSync(dir)) {
+            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            detected = findFolderPosterFile(entries, dir) || '';
+          }
+        }
+      } catch (_e) { /* ignore unreadable path */ }
+
+      if (detected) {
+        updDisk.run(detected, hasValidSelected ? curSelected : '', it.id);
+        diskPostersRelinked += 1;
+      }
+    }
+  } catch (_e) { /* non-fatal */ }
+
+  return {
+    sectionsRelinked,
+    itemsRelinked,
+    diskPostersRelinked,
+    totalRelinked: sectionsRelinked + itemsRelinked + diskPostersRelinked
+  };
+}
+
 app.post('/api/admin/server/sync-all', requireAdminAuth, requirePermission('sections'), (req, res) => {
+  try { syncLibraryPathsFromSections(); } catch (_e) { /* non-fatal */ }
   const summary = syncAllAutoSections(db, { logger });
+  const relinked = relinkRestoredPostersInDb(db, activePostersDir, POSTERS_DIR);
   serverRuntime.lastSyncSummary = summary;
+  bumpMediaAssetRevision();
+  invalidateQueryCache();
   invalidateSearchCache();
+  clearImageMetaCache();
   logActivity(
     db,
     req.adminUser.username,
     'مزامنة شاملة للأقسام',
     `تمت مزامنة ${summary.sectionsSynced} قسم (${summary.moviesIndexed || 0} فيلم، ${summary.foldersIndexed} مجلد، ${summary.filesIndexed} ملف، ${summary.addedCount} جديد)`
   );
-  res.json({ ok: true, summary });
+  res.json({ ok: true, summary, relinkedPosters: relinked, mediaRevision: mediaAssetRevision });
 });
 
 app.post('/api/admin/search/reindex', requireAdminAuth, requirePermission('sections'), (req, res) => {
@@ -6993,27 +7455,55 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       }
     }
 
-    // Immediately invalidate ALL in-memory, query, browse & poster caches so restored sections/posters appear instantly
+    // Post-restore automatic recovery: relink restored posters, sync library paths, rescan active sections, and bust all media/query caches
+    if (rawJobId) {
+      setRestoreJobProgress(rawJobId, { stage: 'sync', percent: 94, message: 'إعادة ربط الصور ومزامنة المكتبة وتحديث الكاش...' });
+    }
+    let relinkStats = { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, totalRelinked: 0 };
+    let postRestoreSync = null;
+    try { relinkStats = relinkRestoredPostersInDb(db, activePostersDir, POSTERS_DIR); } catch (_relinkErr) { /* non-fatal */ }
+    try { syncLibraryPathsFromSections(); } catch (_lpErr) { /* non-fatal */ }
+    try {
+      postRestoreSync = syncAllAutoSections(db, { logger });
+      serverRuntime.lastSyncSummary = postRestoreSync;
+    } catch (_syncErr) {
+      serverRuntime.lastSyncSummary = null;
+    }
+    try {
+      const postSyncRelink = relinkRestoredPostersInDb(db, activePostersDir, POSTERS_DIR);
+      relinkStats.sectionsRelinked += postSyncRelink.sectionsRelinked;
+      relinkStats.itemsRelinked += postSyncRelink.itemsRelinked;
+      relinkStats.diskPostersRelinked += postSyncRelink.diskPostersRelinked;
+      relinkStats.totalRelinked += postSyncRelink.totalRelinked;
+    } catch (_relink2Err) { /* non-fatal */ }
+
+    const mediaRev = bumpMediaAssetRevision();
     try { invalidateQueryCache(); } catch (_qCacheErr) { /* non-fatal */ }
+    try { invalidateSearchCache(); } catch (_sCacheErr) { /* non-fatal */ }
     try { clearImageMetaCache(); } catch (_imgCacheErr) { /* non-fatal */ }
     try { clearAllScanErrors(db); } catch (_scanCacheErr) { /* non-fatal */ }
-    serverRuntime.lastSyncSummary = null;
+    try { db.persist(true); } catch (_persistErr) { /* non-fatal */ }
 
+    const liveItemsCount = Number(db.prepare('SELECT COUNT(*) AS c FROM library_items WHERE is_hidden = 0').get()?.c || 0);
     const verifiedSections = Number(result.sectionsCount || result.sectionsImported || 0);
     const verifiedRootSections = Number(result.rootSectionsCount ?? verifiedSections);
     const verifiedSubSections = Number(result.subSectionsCount || 0);
-    const verifiedItems = Number(result.itemsCount || ((result.itemsImported || 0) + (result.extensionsImported || 0)));
+    const verifiedItems = Math.max(
+      Number(result.itemsCount || ((result.itemsImported || 0) + (result.extensionsImported || 0))),
+      liveItemsCount
+    );
     const verifiedImages = Number(result.imagesRestored || 0);
     const orphanItemsCount = Number(result.orphanItemsCount || 0);
 
     // Rebuild search index inline when small (<= 300 items, takes < 15ms) or asynchronously in background for huge archives
     if (verifiedItems <= 300) {
-      try { rebuildAllSearchIndexes(db); } catch (_idxErr) { /* non-fatal */ }
+      try { rebuildAllSearchIndexes(db); invalidateSearchCache(); } catch (_idxErr) { /* non-fatal */ }
     } else {
       setImmediate(() => {
         try {
           rebuildAllSearchIndexes(db);
           invalidateQueryCache();
+          invalidateSearchCache();
         } catch (_idxErr) { /* non-fatal */ }
       });
     }
@@ -7037,6 +7527,7 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     try {
       chatEngine.broadcastSystemEvent('notifications:restored', {
         restoredAt: Date.now(),
+        mediaRevision: mediaRev,
         notificationStats: result.notificationStats || null
       });
     } catch (_wsErr) { /* non-fatal */ }
@@ -7049,6 +7540,10 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       subSectionsCount: verifiedSubSections,
       itemsCount: verifiedItems,
       imagesRestored: verifiedImages,
+      relinkedPostersCount: relinkStats.totalRelinked,
+      relinkedPosters: relinkStats,
+      postRestoreSync,
+      mediaRevision: mediaRev,
       announcementImagesRestored: Number(result.announcementImagesRestored || 0),
       bannerImagesRestored: Number(result.bannerImagesRestored || 0),
       popupAnnouncementsCount: Number(result.popupAnnouncementsCount || 0),

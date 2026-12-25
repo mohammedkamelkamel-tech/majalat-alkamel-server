@@ -329,6 +329,68 @@
     return String((sec && (sec.title || sec.name)) || '').trim();
   }
 
+  const LAST_WATCHED_STORAGE_KEY = 'alkamel_last_watched_episodes_v1';
+
+  function loadLastWatchedMap() {
+    try {
+      const raw = localStorage.getItem(LAST_WATCHED_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function saveLastWatchedMap(map) {
+    try {
+      localStorage.setItem(LAST_WATCHED_STORAGE_KEY, JSON.stringify(map || {}));
+    } catch (_e) {}
+  }
+
+  function getSgSeriesKey(item) {
+    if (item && item.parentItemId) return `item:${item.parentItemId}`;
+    if (state.browseCtx && state.browseCtx.itemId) return `item:${state.browseCtx.itemId}`;
+    if (item && item.sectionId) return `sec:${item.sectionId}`;
+    if (state.browseCtx && state.browseCtx.sectionId) return `sec:${state.browseCtx.sectionId}`;
+    return '';
+  }
+
+  function isSgItemLastWatched(item) {
+    if (!item || !item.id || item.kind === 'section' || item.type === 'folder') return null;
+    const key = getSgSeriesKey(item);
+    if (!key) return null;
+    const rec = loadLastWatchedMap()[key];
+    return rec && String(rec.episodeId) === String(item.id) ? rec : null;
+  }
+
+  function recordSgLastWatched(item, positionSeconds = 0, durationSeconds = 0) {
+    if (!item || !item.id || item.kind === 'section' || item.type === 'folder') return;
+    const key = getSgSeriesKey(item);
+    if (!key) return;
+    const map = loadLastWatchedMap();
+    const prev = map[key] && String(map[key].episodeId) === String(item.id) ? map[key] : null;
+    map[key] = {
+      episodeId: String(item.id),
+      episodeTitle: String(item.title || item.name || 'حلقة'),
+      seriesKey: key,
+      positionSeconds: Math.max(0, Math.floor(Number(positionSeconds || (prev && prev.positionSeconds) || 0))),
+      durationSeconds: Math.max(0, Math.floor(Number(durationSeconds || (prev && prev.durationSeconds) || 0))),
+      updatedAt: Date.now()
+    };
+    saveLastWatchedMap(map);
+  }
+
+  function formatSgTimeMMSS(sec) {
+    const s = Math.max(0, Math.floor(Number(sec || 0)));
+    if (!s) return '';
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
+  }
+
   function showToast(msg) {
     const el = document.getElementById('sgToast');
     if (!el) return;
@@ -495,14 +557,16 @@
         ? (item.badgeLabel || 'مسلسل')
         : (item.releaseYear || item.year || item.badgeLabel || (item.createdAt ? String(item.createdAt).slice(0, 4) : '')));
     const viewsText = formatViews(item.totalViews ?? item.views ?? 0);
+    const lwRec = isSgItemLastWatched(item);
+    const lwTime = lwRec && lwRec.positionSeconds > 5 ? ` • ${formatSgTimeMMSS(lwRec.positionSeconds)}` : '';
     return `
-      <button type="button" class="sg-card" data-item-id="${esc(item.id || '')}" data-section-id="${esc(item.sectionId || (isSection ? item.id : ''))}" data-item-kind="${esc(kind)}" data-title="${esc(title)}">
+      <button type="button" class="sg-card ${lwRec ? 'is-last-watched' : ''}" data-item-id="${esc(item.id || '')}" data-section-id="${esc(item.sectionId || (isSection ? item.id : ''))}" data-item-kind="${esc(kind)}" data-title="${esc(title)}">
         ${imgSrc
           ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" class="sg-card-img" loading="lazy" decoding="async" />`
           : `<div class="sg-card-art">${esc(fallbackIcon || (isSection || kind === 'folder' ? '📂' : '🎬'))}</div>`
         }
         <div class="sg-card-shade"></div>
-        ${!isSection && item.isNew ? '<span class="sg-badge-new">NEW</span>' : ''}
+        ${lwRec ? `<span class="sg-badge-last-watched">آخر مشاهدة ✓${esc(lwTime)}</span>` : (!isSection && item.isNew ? '<span class="sg-badge-new">NEW</span>' : '')}
         <div class="sg-card-info">
           <div class="sg-card-title">${esc(title)}</div>
           <div class="sg-card-meta">
@@ -1232,14 +1296,19 @@
           if (now - lastSavedAt >= 8000 && vid.currentTime > 4) {
             lastSavedAt = now;
             savePlaybackProgress(item.id, vid.currentTime, vid.duration);
+            recordSgLastWatched(item, vid.currentTime, vid.duration);
           }
         };
         const onPause = () => {
-          if (vid.currentTime > 4) savePlaybackProgress(item.id, vid.currentTime, vid.duration);
+          if (vid.currentTime > 4) {
+            savePlaybackProgress(item.id, vid.currentTime, vid.duration);
+            recordSgLastWatched(item, vid.currentTime, vid.duration);
+          }
         };
         const onEnded = () => {
           state.progressMap.delete(String(item.id));
           apiMutate(`/api/playback/progress/${encodeURIComponent(item.id)}`, 'DELETE').catch(() => {});
+          recordSgLastWatched(item, 0, vid.duration);
         };
         vid.addEventListener('loadedmetadata', onLoadedMeta);
         vid.addEventListener('timeupdate', onTimeUpdate);
@@ -1247,7 +1316,10 @@
         vid.addEventListener('ended', onEnded);
 
         state.playerCleanup = () => {
-          if (vid.currentTime > 4 && !vid.ended) savePlaybackProgress(item.id, vid.currentTime, vid.duration);
+          if (vid.currentTime > 4 && !vid.ended) {
+            savePlaybackProgress(item.id, vid.currentTime, vid.duration);
+            recordSgLastWatched(item, vid.currentTime, vid.duration);
+          }
           vid.removeEventListener('loadedmetadata', onLoadedMeta);
           vid.removeEventListener('timeupdate', onTimeUpdate);
           vid.removeEventListener('pause', onPause);
@@ -1265,18 +1337,24 @@
         stage.innerHTML = `<div class="sg-article-box">${esc(item.description || 'يمكنك تحميل هذا الملف مباشرة عبر زر التحميل أدناه.')}</div>`;
       }
 
+      recordSgLastWatched(item, Number((state.progressMap.get(String(item.id)) || item.resumeProgress || {}).positionSeconds || 0), 0);
+
       document.getElementById('sgPrevEpBtn').disabled = state.currentIndex <= 0;
       document.getElementById('sgNextEpBtn').disabled = state.currentIndex < 0 || state.currentIndex >= state.currentPlaylist.length - 1;
 
       const isFav = state.favorites.has(String(item.id)) || Boolean(item.isFavorite);
       if (isFav) state.favorites.add(String(item.id));
-      document.getElementById('sgFavBtn').textContent = isFav ? '♥ في المفضلة' : '♡ إضافة للمفضلة';
+      document.getElementById('sgFavBtn').textContent = isFav ? 'المفضلة ❤️' : 'المفضلة 🤍';
 
       const epList = document.getElementById('sgEpisodeList');
       if (state.currentPlaylist.length > 1) {
-        epList.innerHTML = state.currentPlaylist.map((ep) => (
-          `<button type="button" class="sg-ep-btn ${String(ep.id) === String(item.id) ? 'is-current' : ''}" data-play-ep="${esc(ep.id)}">${esc(ep.title || ep.name || 'عنصر')}</button>`
-        )).join('');
+        const lwKey = getSgSeriesKey(item);
+        const lwRec = lwKey ? loadLastWatchedMap()[lwKey] : null;
+        epList.innerHTML = state.currentPlaylist.map((ep) => {
+          const isCur = String(ep.id) === String(item.id);
+          const isLw = lwRec && String(lwRec.episodeId) === String(ep.id);
+          return `<button type="button" class="sg-ep-btn ${isCur ? 'is-current' : ''} ${isLw ? 'is-last-watched' : ''}" data-play-ep="${esc(ep.id)}">${esc(ep.title || ep.name || 'عنصر')}${isLw ? '<span class="sg-ep-last-tag">آخر مشاهدة ✓</span>' : ''}</button>`;
+        }).join('');
       } else {
         epList.innerHTML = '';
       }
@@ -2091,7 +2169,7 @@
         const nowFav = Boolean(res.isFavorite);
         if (nowFav) state.favorites.add(String(itemId));
         else state.favorites.delete(String(itemId));
-        document.getElementById('sgFavBtn').textContent = nowFav ? '♥ في المفضلة' : '♡ إضافة للمفضلة';
+        document.getElementById('sgFavBtn').textContent = nowFav ? 'المفضلة ❤️' : 'المفضلة 🤍';
         renderDrawerSections();
         showToast(nowFav ? 'تمت الإضافة إلى المفضلة' : 'تمت الإزالة من المفضلة');
       } catch (_e) {

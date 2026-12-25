@@ -935,7 +935,7 @@ async function run() {
     assert.strictEqual(prismPreviewRes.status, 200);
     assert.ok(prismPreviewRes.body.includes('<svg') && prismPreviewRes.body.includes('#FDBA74'), 'theme-prism-v3 SVG preview must be served');
 
-    const prismCssRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/style.css?v=20261224-4', headers: { 'Accept-Encoding': 'gzip' } });
+    const prismCssRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/style.css?v=20261224-6', headers: { 'Accept-Encoding': 'gzip' } });
     assert.strictEqual(prismCssRes.status, 200);
     assert.strictEqual(prismCssRes.headers['content-encoding'], 'gzip', 'theme-prism-v3 CSS must support gzip');
     assert.ok(String(prismCssRes.headers['cache-control'] || '').includes('max-age=604800'), 'theme-prism-v3 versioned CSS must use 7-day Cache-Control');
@@ -945,6 +945,13 @@ async function run() {
       assert.ok(prismCssText.includes(hex), `theme-prism-v3 CSS must include exact palette color ${hex}`);
     }
     assert.ok(!/backdrop-filter\s*:/i.test(prismCssText), 'theme-prism-v3 CSS must NOT use heavy backdrop-filter');
+    const heroMinHeightMatch = prismCssText.match(/\.pr-hero-slide\s*\{[^}]*min-height:\s*(\d+)px/s);
+    const promoMinHeightMatch = prismCssText.match(/\.pr-promo-slide\s*\{[^}]*min-height:\s*(\d+)px/s);
+    assert.ok(heroMinHeightMatch && promoMinHeightMatch, 'theme-prism-v3 CSS must define explicit min-height for Hero and Promo Banner slides');
+    assert.ok(
+      Number(promoMinHeightMatch[1]) > Number(heroMinHeightMatch[1]),
+      `Promo Banner slide min-height (${promoMinHeightMatch[1]}px) must be taller vertically than Hero slide (${heroMinHeightMatch[1]}px)`
+    );
     assert.ok(
       prismCssText.includes('border-radius: 22px') &&
       prismCssText.includes('.pr-stories-track') &&
@@ -953,22 +960,36 @@ async function run() {
       prismCssText.includes('.pr-live-chip') &&
       prismCssText.includes('.pr-promo-stage') &&
       prismCssText.includes('.pr-ann-body') &&
-      prismCssText.includes('.pr-bottom-nav'),
-      'theme-prism-v3 CSS must define Stories, 22px Hero Carousel, Capsule Sections, Quick Live, Promo Banners, Announcements & 5-Tab Bottom Nav'
+      prismCssText.includes('.pr-bottom-nav') &&
+      prismCssText.includes('.pr-last-watched-banner') &&
+      prismCssText.includes('.pr-card-last-watched-tag') &&
+      prismCssText.includes('.pr-ep-btn.is-last-watched'),
+      'theme-prism-v3 CSS must define Main Sections Track, 22px Hero Carousel, Capsule Sections, Quick Live, Promo Banners, Announcements, 5-Tab Bottom Nav & Last-Watched Episode UI'
     );
 
-    const prismJsRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/app.js?v=20261224-4' });
+    const prismJsRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/app.js?v=20261224-6' });
     assert.strictEqual(prismJsRes.status, 200);
     assert.ok(!/vlc:\/\/|intent:\/\/|mx\s*player|window\.close\s*\(/i.test(prismJsRes.body), 'theme-prism-v3 JS must contain zero VLC/MX Player or window.close calls');
     assert.ok(
       !prismJsRes.body.includes('بطاقة معاينة جاهزة') &&
-      prismJsRes.body.includes('مباشر الآن •') &&
-      prismJsRes.body.includes('مسلسلات 2026') &&
-      prismJsRes.body.includes('أفلام حصرية') &&
-      prismJsRes.body.includes('الواحة الإسلامية') &&
-      prismJsRes.body.includes('أنمي وكرتون') &&
-      prismJsRes.body.includes('وثائقيات') &&
+      !prismJsRes.body.includes('مباشر الآن •') &&
+      !prismJsRes.body.includes('مسلسلات 2026') &&
+      !prismJsRes.body.includes('أفلام حصرية') &&
+      !prismJsRes.body.includes('الواحة الإسلامية') &&
+      !prismJsRes.body.includes('أنمي وكرتون') &&
+      !prismJsRes.body.includes('وثائقيات') &&
+      !prismJsRes.body.includes('في قائمتي') &&
+      !prismJsRes.body.includes('+ قائمتي') &&
+      prismJsRes.body.includes('المفضلة ❤️') &&
+      prismJsRes.body.includes('LAST_WATCHED_STORAGE_KEY') &&
+      prismJsRes.body.includes('آخر مشاهدة ✓') &&
+      prismJsRes.body.includes('data-mark-last-watched') &&
+      prismJsRes.body.includes('data-open-section') &&
+      prismJsRes.body.includes("item.kind === 'section'") &&
+      prismJsRes.body.includes('data-retry-browse') &&
       prismJsRes.body.includes('الأكثر شعبية 🔥') &&
+      prismJsRes.body.includes('isSeriesTitle') &&
+      prismJsRes.body.includes('isMovieTitle') &&
       prismJsRes.body.includes('isSeriesOrMovieTitle') &&
       prismJsRes.body.includes('ROUTE_CACHE_TTL_MS') &&
       prismJsRes.body.includes('buildBrowseSignature') &&
@@ -977,14 +998,15 @@ async function run() {
       prismJsRes.body.includes('history.pushState') &&
       prismJsRes.body.includes("addEventListener('popstate'") &&
       prismJsRes.body.includes('/api/library/sections') &&
-      prismJsRes.body.includes('/api/library/browse?filter=most_viewed_titles') &&
+      prismJsRes.body.includes('/api/library/browse?filter=exclusive_series') &&
+      prismJsRes.body.includes('/api/library/browse?filter=exclusive_movies') &&
       prismJsRes.body.includes('/api/library/shelves') &&
       prismJsRes.body.includes('/api/live') &&
       prismJsRes.body.includes('/api/favorites') &&
       prismJsRes.body.includes('/api/notifications/bootstrap') &&
       prismJsRes.body.includes('/api/announcements/active') &&
       prismJsRes.body.includes('/track'),
-      'theme-prism-v3 JS must connect all real APIs, Announcements, Promo Banners, Lazy Images, TTL Cache & History/Popstate Back-Stack'
+      'theme-prism-v3 JS must use real sections, sectionId routing for sub-sections, Last-Watched Episode tracking, المفضلة ❤️ label, Lazy Images, TTL Cache & History/Popstate Back-Stack'
     );
 
     const actPrismRes = await httpRequest({
@@ -999,6 +1021,9 @@ async function run() {
     const livePrismRoot = await httpRequest({ port, reqPath: '/' });
     assert.strictEqual(livePrismRoot.status, 200);
     assert.strictEqual(livePrismRoot.headers['x-alkamel-theme'], 'theme-prism-v3');
+    const idxSeriesShelf = livePrismRoot.body.indexOf('🔥 حصري المسلسلات');
+    const idxMoviesShelf = livePrismRoot.body.indexOf('🎬 حصري الأفلام');
+    assert.ok(idxSeriesShelf > 0 && idxMoviesShelf > idxSeriesShelf, '🎬 حصري الأفلام must appear directly below 🔥 حصري المسلسلات');
     assert.ok(
       livePrismRoot.body.includes('<base href="/themes/theme-prism-v3/"') &&
       livePrismRoot.body.includes('id="prMenuBtn"') &&
@@ -1010,13 +1035,23 @@ async function run() {
       livePrismRoot.body.includes('id="prNotifBadge"') &&
       livePrismRoot.body.includes('id="prSearchBtn"') &&
       livePrismRoot.body.includes('id="prStoriesTrack"') &&
-      livePrismRoot.body.includes('قصص البث والعروض') &&
+      livePrismRoot.body.includes('id="prStoriesCount"') &&
+      livePrismRoot.body.includes('الأقسام الرئيسية') &&
+      !livePrismRoot.body.includes('قصص البث والعروض') &&
+      !livePrismRoot.body.includes('+ قائمتي') &&
+      !livePrismRoot.body.includes('في قائمتي') &&
+      livePrismRoot.body.includes('المفضلة ❤️') &&
+      livePrismRoot.body.includes('id="prLastWatchedBanner"') &&
       livePrismRoot.body.includes('id="prHeroTrack"') &&
       livePrismRoot.body.includes('id="prHeroDots"') &&
       livePrismRoot.body.includes('id="prPromoBannerWrap"') &&
       livePrismRoot.body.includes('id="prMainSectionsTrack"') &&
       livePrismRoot.body.includes('id="prMostViewedGrid"') &&
-      livePrismRoot.body.includes('🔥 الأكثر مشاهدة') &&
+      livePrismRoot.body.includes('🔥 حصري المسلسلات') &&
+      livePrismRoot.body.includes('id="prExclusiveMoviesWrap"') &&
+      livePrismRoot.body.includes('id="prExclusiveMoviesGrid"') &&
+      livePrismRoot.body.includes('id="prExclusiveMoviesAllBtn"') &&
+      livePrismRoot.body.includes('🎬 حصري الأفلام') &&
       livePrismRoot.body.includes('id="prQuickLiveTrack"') &&
       livePrismRoot.body.includes('البث المباشر السريع') &&
       livePrismRoot.body.includes('id="prAnnModal"') &&
@@ -1028,7 +1063,7 @@ async function run() {
       livePrismRoot.body.includes('id="prNavSearch"') &&
       livePrismRoot.body.includes('id="prNavLive"') &&
       !/vlc:\/\/|intent:\/\/|mx\s*player/i.test(livePrismRoot.body),
-      'Root / must serve theme-prism-v3 Stage 3 with Stories, Hero Carousel, Promo Banners, Capsule Sections, Most Viewed, Quick Live, Announcements & 5-Tab Bottom Nav'
+      'Root / must serve theme-prism-v3 with الأقسام الرئيسية, Last-Watched Banner, المفضلة ❤️ button, compact Hero, larger Promo Banner, حصري المسلسلات, حصري الأفلام, Quick Live & 5-Tab Bottom Nav'
     );
 
     const restoreDefaultAfterPrism = await httpRequest({
@@ -1954,13 +1989,249 @@ async function run() {
     const versionedJs = await httpRequest({ port, reqPath: '/assets/js/magazine.js?v=20261224-1' });
     assert.strictEqual(versionedJs.status, 200);
     assert.ok(String(versionedJs.headers['cache-control'] || '').includes('max-age=604800'), 'Versioned JS asset must have 7d Cache-Control');
-    const versionedSgJs = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261224-1' });
+    const versionedSgJs = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261224-2' });
     assert.strictEqual(versionedSgJs.status, 200);
     assert.ok(String(versionedSgJs.headers['cache-control'] || '').includes('max-age=604800'), 'Versioned Straha-Green JS must have 7d Cache-Control');
-    assert.ok(versionedSgJs.body.includes('/api/library/shelves') && versionedSgJs.body.includes('peekRouteCache'), 'Straha-Green must use batched shelves and zero-flash cache peek');
+    assert.ok(
+      versionedSgJs.body.includes('/api/library/shelves') &&
+      versionedSgJs.body.includes('peekRouteCache') &&
+      versionedSgJs.body.includes('LAST_WATCHED_STORAGE_KEY') &&
+      versionedSgJs.body.includes('المفضلة ❤️'),
+      'Straha-Green must use batched shelves, zero-flash cache peek, last-watched tracking & المفضلة ❤️ label'
+    );
     assert.ok(versionedJs.body.includes('buildBrowseSignature') && versionedJs.body.includes('skipIfIdentical'), 'Default theme must skip redundant DOM redraws on unchanged SWR responses');
 
     console.log('✓ 13. High-Speed Browsing (Batched Shelves, Light List Serialization, TTL Caches, Zero-Thrash DOM Append, Announcement Edit Fix & 7d Versioned Caching) verified');
+
+    // 3m. Check 14: Exclusive Series (Series ONLY), Exclusive Movies (Movies ONLY) & Automatic Post-Restore Image Recovery (Zero Manual Sync)
+    const exMediaRoot = path.join(tmpDir, 'exclusive-media-check');
+    const exSeriesDir = path.join(exMediaRoot, 'series');
+    const exMoviesDir = path.join(exMediaRoot, 'movies');
+    const seriesPopularDir = path.join(exSeriesDir, 'مسلسل العاصفة الشهير');
+    const seriesFreshDir = path.join(exSeriesDir, 'مسلسل الفجر الجديد');
+    fs.mkdirSync(seriesPopularDir, { recursive: true });
+    fs.mkdirSync(seriesFreshDir, { recursive: true });
+    fs.mkdirSync(exMoviesDir, { recursive: true });
+
+    const validPngBuf = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    );
+    fs.writeFileSync(path.join(seriesPopularDir, 'poster.png'), validPngBuf);
+    fs.writeFileSync(path.join(seriesPopularDir, 'Episode 01.mp4'), Buffer.from('00000018667479706d703432', 'hex'));
+    fs.writeFileSync(path.join(seriesPopularDir, 'Episode 02.mp4'), Buffer.from('00000018667479706d703432', 'hex'));
+    fs.writeFileSync(path.join(seriesFreshDir, 'poster.png'), validPngBuf);
+    fs.writeFileSync(path.join(seriesFreshDir, 'Episode 01.mp4'), Buffer.from('00000018667479706d703432', 'hex'));
+    fs.writeFileSync(path.join(exMoviesDir, 'فيلم السراب الحصري.mp4'), Buffer.from('00000018667479706d703432', 'hex'));
+    fs.writeFileSync(path.join(exMoviesDir, 'فيلم السراب الحصري.png'), validPngBuf);
+    fs.writeFileSync(path.join(exMoviesDir, 'فيلم القمة الجديد.mp4'), Buffer.from('00000018667479706d703432', 'hex'));
+    fs.writeFileSync(path.join(exMoviesDir, 'فيلم القمة الجديد.png'), validPngBuf);
+
+    const createExSeriesSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'مسلسلات حصرية اختبار',
+        sectionType: 'series',
+        scanPaths: [exSeriesDir],
+        autoScanEnabled: true
+      })
+    });
+    assert.strictEqual(createExSeriesSec.status, 201, `Create exclusive series test section failed: ${createExSeriesSec.body}`);
+    const exSeriesSecId = createExSeriesSec.json.section.id;
+
+    const createExMoviesSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'أفلام حصرية اختبار',
+        sectionType: 'movies',
+        scanPaths: [exMoviesDir],
+        autoScanEnabled: true
+      })
+    });
+    assert.strictEqual(createExMoviesSec.status, 201, `Create exclusive movies test section failed: ${createExMoviesSec.body}`);
+    const exMoviesSecId = createExMoviesSec.json.section.id;
+
+    // Initial sync to index disk folders & movies
+    const syncSeedRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/server/sync-all',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(syncSeedRes.status, 200);
+
+    // Verify filter=exclusive_series returns ONLY series (ZERO movies)
+    const exSeriesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=exclusive_series&page=1&limit=30' });
+    assert.strictEqual(exSeriesRes.status, 200, `exclusive_series failed: ${exSeriesRes.body}`);
+    assert.strictEqual(exSeriesRes.json.mode, 'exclusive_series');
+    const exSeriesItems = exSeriesRes.json.items || [];
+    assert.ok(exSeriesItems.length >= 2, `exclusive_series must return indexed series folders (got ${exSeriesItems.length})`);
+    for (const sItem of exSeriesItems) {
+      assert.strictEqual(sItem.mostViewedEntity, 'series_folder', `exclusive_series must NEVER include movies (got ${sItem.title}: ${sItem.mostViewedEntity})`);
+      assert.strictEqual(sItem.type, 'folder', `exclusive_series item must be a series folder (got ${sItem.type})`);
+    }
+    const foundPopularSeries = exSeriesItems.find((s) => s.title.includes('العاصفة'));
+    const foundFreshSeries = exSeriesItems.find((s) => s.title.includes('الفجر'));
+    assert.ok(foundPopularSeries && foundFreshSeries, 'exclusive_series must include both seeded series');
+    assert.ok(foundPopularSeries.hasPoster && String(foundPopularSeries.posterUrl || '').includes('?v='), 'Series card must include cache-busted posterUrl');
+
+    // Verify filter=exclusive_movies returns ONLY movies (ZERO series/folders)
+    const exMoviesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=exclusive_movies&page=1&limit=30' });
+    assert.strictEqual(exMoviesRes.status, 200, `exclusive_movies failed: ${exMoviesRes.body}`);
+    assert.strictEqual(exMoviesRes.json.mode, 'exclusive_movies');
+    const exMovieItems = exMoviesRes.json.items || [];
+    assert.ok(exMovieItems.length >= 2, `exclusive_movies must return indexed movies (got ${exMovieItems.length})`);
+    for (const mItem of exMovieItems) {
+      assert.strictEqual(mItem.mostViewedEntity, 'movie', `exclusive_movies must NEVER include series/folders (got ${mItem.title}: ${mItem.mostViewedEntity})`);
+      assert.notStrictEqual(mItem.type, 'folder', 'exclusive_movies must NEVER include folder entries');
+    }
+    const foundMovieA = exMovieItems.find((m) => m.title.includes('السراب'));
+    const foundMovieB = exMovieItems.find((m) => m.title.includes('القمة'));
+    assert.ok(foundMovieA && foundMovieB, 'exclusive_movies must include both seeded movies');
+    assert.ok(foundMovieA.hasPoster && String(foundMovieA.posterUrl || '').includes('?v='), 'Movie card must include cache-busted posterUrl');
+
+    // Export full ZIP backup WITH those sections & media, delete them, restore ZIP, and prove images return HTTP 200 IMMEDIATELY WITHOUT manual sync-all!
+    const mediaZipRes = await httpRequest({
+      port,
+      reqPath: '/api/admin/database/backup-zip?label=post-restore-images-check',
+      headers: { Cookie: adminCookie }
+    });
+    assert.strictEqual(mediaZipRes.status, 200);
+    assert.ok(mediaZipRes.raw.length > 500);
+
+    // Delete both test sections to simulate a fresh/wiped state before restore
+    assert.strictEqual((await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/sections/${exSeriesSecId}`, headers: { Cookie: adminCookie } })).status, 200);
+    assert.strictEqual((await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/sections/${exMoviesSecId}`, headers: { Cookie: adminCookie } })).status, 200);
+
+    // Restore ZIP backup directly — DO NOT call /api/admin/server/sync-all afterwards!
+    const postMediaRestore = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        Cookie: adminCookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('post-restore-images-check.zip'),
+        'X-Restore-Job-Id': 'audit_media_poster_recovery'
+      },
+      body: mediaZipRes.raw
+    });
+    assert.strictEqual(postMediaRestore.status, 200, `Media ZIP restore failed: ${postMediaRestore.body}`);
+    assert.ok(Number(postMediaRestore.json.mediaRevision || 0) > 0, 'Restore response must return bumped mediaRevision');
+    assert.ok(postMediaRestore.json.postRestoreSync && typeof postMediaRestore.json.postRestoreSync === 'object', 'Restore must automatically trigger postRestoreSync');
+
+    // Immediately query exclusive_series & exclusive_movies WITHOUT calling sync-all
+    const restoredSeriesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=exclusive_series&page=1&limit=30' });
+    assert.strictEqual(restoredSeriesRes.status, 200);
+    const restoredSeries = (restoredSeriesRes.json.items || []).find((s) => s.title.includes('العاصفة'));
+    assert.ok(restoredSeries && restoredSeries.hasPoster && restoredSeries.posterUrl, 'Restored series poster must appear immediately after ZIP restore without manual sync');
+    const restoredSeriesPosterHttp = await httpRequest({ port, reqPath: restoredSeries.posterUrl });
+    assert.strictEqual(restoredSeriesPosterHttp.status, 200, `Restored series poster ${restoredSeries.posterUrl} must return HTTP 200 immediately`);
+    assert.strictEqual(restoredSeriesPosterHttp.raw[0], 0x89, 'Restored series poster must serve valid PNG bytes');
+
+    const restoredMoviesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=exclusive_movies&page=1&limit=30' });
+    assert.strictEqual(restoredMoviesRes.status, 200);
+    const restoredMovie = (restoredMoviesRes.json.items || []).find((m) => m.title.includes('السراب'));
+    assert.ok(restoredMovie && restoredMovie.hasPoster && restoredMovie.posterUrl, 'Restored movie poster must appear immediately after ZIP restore without manual sync');
+    const restoredMoviePosterHttp = await httpRequest({ port, reqPath: restoredMovie.posterUrl });
+    assert.strictEqual(restoredMoviePosterHttp.status, 200, `Restored movie poster ${restoredMovie.posterUrl} must return HTTP 200 immediately`);
+    assert.strictEqual(restoredMoviePosterHttp.raw[0], 0x89, 'Restored movie poster must serve valid PNG bytes');
+
+    console.log('✓ 14. Exclusive Series (Series ONLY), Exclusive Movies (Movies ONLY) & Instant Post-ZIP-Restore Poster Recovery (Zero Manual Sync) verified');
+
+    // 3n. Check 15: Nested Arabic Sub-Sections ("افلام عربي", "مسلسلات عربيه") Browse Resolution, URL Encoding & On-Demand Disk Relink
+    const subMediaRoot = path.join(tmpDir, 'arabic-subsections-check');
+    const arabicMoviesDir = path.join(subMediaRoot, 'افلام عربي');
+    const arabicSeriesDir = path.join(subMediaRoot, 'مسلسلات عربيه', 'مسلسل النخيل');
+    fs.mkdirSync(arabicMoviesDir, { recursive: true });
+    fs.mkdirSync(arabicSeriesDir, { recursive: true });
+    fs.writeFileSync(path.join(arabicMoviesDir, 'فيلم عربي كلاسيكي.mp4'), Buffer.from('00000018667479706d703432', 'hex'));
+    fs.writeFileSync(path.join(arabicSeriesDir, 'الحلقة 01.mp4'), Buffer.from('00000018667479706d703432', 'hex'));
+    fs.writeFileSync(path.join(arabicSeriesDir, 'الحلقة 02.mp4'), Buffer.from('00000018667479706d703432', 'hex'));
+
+    const parentMoviesSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'الأفلام الرئيسية', sectionType: 'main', scanPaths: [], autoScanEnabled: false })
+    });
+    assert.strictEqual(parentMoviesSec.status, 201);
+    const parentMoviesId = parentMoviesSec.json.section.id;
+
+    // Create nested Arabic sub-section WITHOUT running sync-all first (tests on-demand relink!)
+    const subArabicMovies = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'افلام عربي',
+        parentId: parentMoviesId,
+        sectionType: 'movies',
+        scanPaths: [arabicMoviesDir],
+        autoScanEnabled: true
+      })
+    });
+    assert.strictEqual(subArabicMovies.status, 201, `Create sub-section افلام عربي failed: ${subArabicMovies.body}`);
+    const subArabicMoviesId = subArabicMovies.json.section.id;
+
+    const subArabicSeries = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'مسلسلات عربيه',
+        parentId: parentMoviesId,
+        sectionType: 'series',
+        scanPaths: [path.join(subMediaRoot, 'مسلسلات عربيه')],
+        autoScanEnabled: true
+      })
+    });
+    assert.strictEqual(subArabicSeries.status, 201, `Create sub-section مسلسلات عربيه failed: ${subArabicSeries.body}`);
+    const subArabicSeriesId = subArabicSeries.json.section.id;
+
+    // Parent browse must emit sub-section cards with kind === 'section'
+    const browseParentRes = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${encodeURIComponent(parentMoviesId)}&page=1&limit=30` });
+    assert.strictEqual(browseParentRes.status, 200);
+    const subCardMovies = (browseParentRes.json.items || []).find((it) => it.kind === 'section' && String(it.sectionId || it.id) === String(subArabicMoviesId));
+    const subCardSeries = (browseParentRes.json.items || []).find((it) => it.kind === 'section' && String(it.sectionId || it.id) === String(subArabicSeriesId));
+    assert.ok(subCardMovies && subCardSeries, 'Parent section browse must return nested sub-sections with kind === "section"');
+
+    // Browse sub-section by numeric sectionId IMMEDIATELY (on-demand relink must discover disk items without 404 or empty failure)
+    const browseArabicMoviesById = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${encodeURIComponent(subArabicMoviesId)}&page=1&limit=30` });
+    assert.strictEqual(browseArabicMoviesById.status, 200, `Browse افلام عربي by ID failed: ${browseArabicMoviesById.body}`);
+    assert.ok(
+      (browseArabicMoviesById.json.items || []).some((it) => String(it.title || '').includes('فيلم عربي كلاسيكي')),
+      `افلام عربي must return its disk movie immediately via on-demand relink (got: ${browseArabicMoviesById.body})`
+    );
+
+    // Browse sub-section by URL-encoded Arabic name with space & slashes (e.g. "افلام عربي" & "مسلسلات عربيه")
+    const browseArabicMoviesByName = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${encodeURIComponent('/افلام عربي/')}&page=1&limit=30` });
+    assert.strictEqual(browseArabicMoviesByName.status, 200, `Browse افلام عربي by Arabic name failed: ${browseArabicMoviesByName.body}`);
+    assert.strictEqual(Number(browseArabicMoviesByName.json.section.id), Number(subArabicMoviesId));
+
+    const browseArabicSeriesByName = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${encodeURIComponent('مسلسلات عربيه')}&page=1&limit=30` });
+    assert.strictEqual(browseArabicSeriesByName.status, 200, `Browse مسلسلات عربيه by Arabic name failed: ${browseArabicSeriesByName.body}`);
+    assert.ok(
+      (browseArabicSeriesByName.json.items || []).some((it) => String(it.title || '').includes('النخيل')),
+      `مسلسلات عربيه must return its series folder immediately (got: ${browseArabicSeriesByName.body})`
+    );
+
+    // Verify nonexistent section returns structured Arabic error message (never silent 500)
+    const missingSecRes = await httpRequest({ port, reqPath: `/api/library/browse?sectionId=${encodeURIComponent('قسم غير موجود إطلاقاً')}` });
+    assert.strictEqual(missingSecRes.status, 404);
+    assert.strictEqual(missingSecRes.json.error, 'SECTION_NOT_FOUND');
+    assert.ok(typeof missingSecRes.json.message === 'string' && missingSecRes.json.message.length > 5);
+
+    console.log('✓ 15. Nested Arabic Sub-Sections ("افلام عربي" / "مسلسلات عربيه") URL Encoding, Section Routing & On-Demand Disk Relink verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

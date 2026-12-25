@@ -5,6 +5,7 @@
   const ROUTE_CACHE_TTL_MS = 30000;
   const ROUTE_CACHE_MAX = 36;
   const ANN_TOUCH_STORAGE_KEY = 'alkamel_pr_ann_touch_v1';
+  const LAST_WATCHED_STORAGE_KEY = 'alkamel_last_watched_episodes_v1';
   const routeCache = new Map();
 
   const FALLBACK_POSTER_SVG =
@@ -13,13 +14,13 @@
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 340"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#FDBA74"/><stop offset="50%" stop-color="#6EE7B7"/><stop offset="100%" stop-color="#DDD6FE"/></linearGradient></defs><rect width="240" height="340" fill="url(#g)"/><circle cx="120" cy="155" r="34" fill="#0F172A" fill-opacity="0.82"/><polygon points="111,139 140,155 111,171" fill="#FBBF24"/></svg>'
     );
 
-  const STORY_PRESETS = [
-    { key: 'live', label: 'مباشر الآن •', ringClass: 'ring-live', emblem: '📡', isLive: true, keywords: [] },
-    { key: 'series2026', label: 'مسلسلات 2026', ringClass: 'ring-series', emblem: '📺', keywords: ['2026', 'رمضان', 'مسلسلات', 'مسلسل', 'دراما', 'series'] },
-    { key: 'exclusiveMovies', label: 'أفلام حصرية', ringClass: 'ring-movies', emblem: '🎬', keywords: ['أفلام', 'افلام', 'فيلم', 'حصرية', 'سينما', 'movie'] },
-    { key: 'islamic', label: 'الواحة الإسلامية', ringClass: 'ring-islamic', emblem: '🕌', keywords: ['الواحة', 'اسلام', 'إسلام', 'ديني', 'قرآن', 'قران', 'خطب', 'محاضرات'] },
-    { key: 'anime', label: 'أنمي وكرتون', ringClass: 'ring-anime', emblem: '✨', keywords: ['أنمي', 'انمي', 'أنيم', 'انيم', 'كرتون', 'أطفال', 'اطفال', 'anime', 'cartoon'] },
-    { key: 'docs', label: 'وثائقيات', ringClass: 'ring-docs', emblem: '🌍', keywords: ['وثائق', 'وثائقيات', 'برامج', 'ثقاف', 'تاريخ', 'علوم', 'doc'] }
+  const STORY_RING_CLASSES = [
+    'ring-series',
+    'ring-movies',
+    'ring-islamic',
+    'ring-anime',
+    'ring-docs',
+    'ring-live'
   ];
 
   function getDeviceId() {
@@ -40,6 +41,8 @@
   const state = {
     sections: [],
     mostViewed: [],
+    exclusiveSeries: [],
+    exclusiveMovies: [],
     heroSlides: [],
     heroActiveIdx: 0,
     heroTimer: null,
@@ -131,13 +134,27 @@
     return '';
   }
 
-  function isSeriesOrMovieTitle(item) {
+  function isSeriesTitle(item) {
     if (!item || typeof item !== 'object') return false;
     if (item.kind === 'section') return false;
+    if (item.mostViewedEntity === 'series_folder') return true;
+    if (item.mostViewedEntity === 'movie') return false;
+    return String(item.type || '').toLowerCase() === 'folder';
+  }
+
+  function isMovieTitle(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (item.kind === 'section') return false;
+    if (item.mostViewedEntity === 'movie') return true;
+    if (item.mostViewedEntity === 'series_folder') return false;
     const t = String(item.type || '').toLowerCase();
-    if (t === 'folder' || t === 'movie') return true;
+    if (t === 'movie') return true;
     if (t === 'video' && !item.parentItemId && !item.parent_item_id) return true;
     return false;
+  }
+
+  function isSeriesOrMovieTitle(item) {
+    return isSeriesTitle(item) || isMovieTitle(item);
   }
 
   function buildBrowseSignature(items) {
@@ -172,6 +189,88 @@
     return null;
   }
 
+  function formatTimeMMSS(sec) {
+    const total = Math.max(0, Math.floor(Number(sec || 0)));
+    if (!total) return '';
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const rem = total % 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(rem).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function loadLastWatchedMap() {
+    try {
+      const raw = localStorage.getItem(LAST_WATCHED_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function saveLastWatchedMap(map) {
+    try {
+      const entries = Object.entries(map || {});
+      if (entries.length > 200) {
+        entries.sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0));
+        localStorage.setItem(LAST_WATCHED_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries.slice(0, 200))));
+      } else {
+        localStorage.setItem(LAST_WATCHED_STORAGE_KEY, JSON.stringify(map || {}));
+      }
+    } catch (_e) {}
+  }
+
+  function getSeriesWatchKey(parentItemId, sectionId) {
+    if (parentItemId) return `parent:${String(parentItemId)}`;
+    if (sectionId) return `section:${String(sectionId)}`;
+    return '';
+  }
+
+  function getLastWatchedForSeries(parentItemId, sectionId) {
+    const key = getSeriesWatchKey(parentItemId, sectionId);
+    if (!key) return null;
+    const map = loadLastWatchedMap();
+    return map[key] || null;
+  }
+
+  function setLastWatchedEpisode(parentItemId, sectionId, ep, positionSeconds = null, durationSeconds = null) {
+    const key = getSeriesWatchKey(parentItemId, sectionId);
+    if (!key || !ep || !ep.id) return null;
+    const map = loadLastWatchedMap();
+    const prev = map[key] && String(map[key].episodeId) === String(ep.id) ? map[key] : null;
+    const entry = {
+      episodeId: String(ep.id),
+      episodeTitle: String(ep.title || ep.name || 'حلقة'),
+      positionSeconds: positionSeconds !== null && Number.isFinite(Number(positionSeconds))
+        ? Math.max(0, Math.floor(Number(positionSeconds)))
+        : Number(prev?.positionSeconds || 0),
+      durationSeconds: durationSeconds !== null && Number.isFinite(Number(durationSeconds))
+        ? Math.max(0, Math.floor(Number(durationSeconds)))
+        : Number(prev?.durationSeconds || 0),
+      updatedAt: Date.now()
+    };
+    map[key] = entry;
+    saveLastWatchedMap(map);
+    return entry;
+  }
+
+  function clearLastWatchedEpisode(parentItemId, sectionId) {
+    const key = getSeriesWatchKey(parentItemId, sectionId);
+    if (!key) return;
+    const map = loadLastWatchedMap();
+    if (map[key]) {
+      delete map[key];
+      saveLastWatchedMap(map);
+    }
+  }
+
+  function formatFavoriteLabel(isFav) {
+    return isFav ? 'المفضلة ❤️' : 'المفضلة 🤍';
+  }
+
   async function apiGet(url, { useCache = false, signal } = {}) {
     if (useCache) {
       const hit = peekRouteCache(url);
@@ -182,7 +281,17 @@
       headers: { 'X-Device-Id': DEVICE_ID },
       signal
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      let serverMsg = '';
+      try {
+        const errJson = await res.json();
+        serverMsg = String(errJson?.message || errJson?.error || '').trim();
+      } catch (_e) {}
+      const err = new Error(serverMsg || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.serverMessage = serverMsg;
+      throw err;
+    }
     const data = await res.json();
     if (useCache) {
       routeCache.set(url, { ts: Date.now(), data });
@@ -278,11 +387,13 @@
     if (filterM) {
       const f = filterM[1].toLowerCase();
       const map = {
+        exclusive_series: '🔥 حصري المسلسلات',
+        exclusive_movies: '🎬 حصري الأفلام',
         most_viewed_titles: '🔥 الأكثر مشاهدة',
         most_viewed: '🔥 الأكثر مشاهدة',
         favorites: 'قائمتي المفضلة',
         featured: 'العروض المميزة',
-        exclusive: 'أفلام حصرية'
+        exclusive: 'العروض الحصرية'
       };
       return { view: 'browse', sectionId: null, itemId: null, filter: f === 'most_viewed' ? 'most_viewed_titles' : f, title: map[f] || 'تصفح', q: '' };
     }
@@ -427,58 +538,45 @@
   }
 
   // =========================================================================
-  // 1. Stories Strip ("قصص البث والعروض")
+  // 1. Main Sections Circular Strip ("الأقسام الرئيسية" — Real Sections Only)
   // =========================================================================
-  function findSectionByKeywords(keywords) {
-    if (!Array.isArray(keywords) || !keywords.length || !state.sections.length) return null;
-    for (const kw of keywords) {
-      const normKw = normalizeAr(kw);
-      const match = state.sections.find((s) => normalizeAr(getSectionTitle(s)).includes(normKw));
-      if (match) return match;
-    }
-    return null;
-  }
-
   function renderStoriesStrip() {
     const track = $('prStoriesTrack');
+    const countEl = $('prStoriesCount');
     if (!track) return;
 
-    const firstLive = state.liveChannels[0] || null;
-    const usedSecIds = new Set();
+    const realSections = Array.isArray(state.sections) ? state.sections : [];
+    if (countEl) countEl.textContent = `${realSections.length} قسم`;
 
-    track.innerHTML = STORY_PRESETS.map((preset) => {
-      let matchedSec = null;
-      if (!preset.isLive) {
-        matchedSec = findSectionByKeywords(preset.keywords);
-        if (!matchedSec && state.sections.length) {
-          matchedSec = state.sections.find((s) => !usedSecIds.has(String(s.id))) || state.sections[0];
-        }
-        if (matchedSec) usedSecIds.add(String(matchedSec.id));
-      }
+    if (!realSections.length) {
+      track.innerHTML = '<div class="pr-empty-note">لا توجد أقسام مضافة حالياً — أضف الأقسام من لوحة التحكم.</div>';
+      return;
+    }
 
-      const storyPoster = preset.isLive
-        ? (firstLive?.posterUrl || '')
-        : (matchedSec?.collagePosters?.[0] || matchedSec?.posterUrl || '');
+    track.innerHTML = realSections.map((sec, idx) => {
+      const title = getSectionTitle(sec);
+      const ringClass = STORY_RING_CLASSES[idx % STORY_RING_CLASSES.length];
+      const sectionPoster = sec?.posterUrl || sec?.collagePosters?.[0] || '';
+      const emblem = getSectionIcon(sec);
 
-      const innerMarkup = storyPoster
-        ? `<img src="${esc(storyPoster)}" alt="${esc(preset.label)}" class="pr-story-img" loading="lazy" decoding="async" />`
-        : `<span class="pr-story-emblem" aria-hidden="true">${preset.emblem}</span>`;
+      const innerMarkup = sectionPoster
+        ? `<img src="${esc(sectionPoster)}" alt="${esc(title)}" class="pr-story-img" loading="lazy" decoding="async" />`
+        : `<span class="pr-story-emblem" aria-hidden="true">${emblem}</span>`;
 
       return `
         <button
           type="button"
           class="pr-story-item"
           role="listitem"
-          data-story-key="${esc(preset.key)}"
-          data-section-id="${matchedSec ? esc(matchedSec.id) : ''}"
-          data-section-title="${matchedSec ? esc(getSectionTitle(matchedSec)) : esc(preset.label)}"
-          aria-label="${esc(preset.label)}"
+          data-open-section="${esc(sec.id)}"
+          data-section-id="${esc(sec.id)}"
+          data-section-title="${esc(title)}"
+          aria-label="${esc(title)}"
         >
-          <span class="pr-story-ring ${esc(preset.ringClass)}">
+          <span class="pr-story-ring ${esc(ringClass)}">
             <span class="pr-story-inner">${innerMarkup}</span>
-            ${preset.isLive ? '<span class="pr-story-live-pill">LIVE</span>' : ''}
           </span>
-          <span class="pr-story-label">${esc(preset.label)}</span>
+          <span class="pr-story-label">${esc(title)}</span>
         </button>
       `;
     }).join('');
@@ -533,7 +631,7 @@
             <p class="pr-hero-specs">الموسم الجديد • دقة 4K HDR • بث مباشر سريع عبر الشبكة المحلية</p>
             <div class="pr-hero-cta-row">
               <button type="button" class="pr-btn-watch" data-hero-action="browse-sections">شاهد الآن ▶</button>
-              <button type="button" class="pr-btn-mylist" data-hero-action="open-favorites">+ قائمتي</button>
+              <button type="button" class="pr-btn-mylist" data-hero-action="open-favorites">المفضلة ❤️</button>
             </div>
           </div>
         </article>
@@ -564,7 +662,7 @@
             <p class="pr-hero-specs">${esc(specs)}</p>
             <div class="pr-hero-cta-row">
               <button type="button" class="pr-btn-watch" data-hero-watch="${esc(item.id)}" data-hero-type="${esc(item.type || '')}">شاهد الآن ▶</button>
-              <button type="button" class="pr-btn-mylist ${isFav ? 'is-saved' : ''}" data-hero-fav="${esc(item.id)}">${isFav ? '✓ في قائمتي' : '+ قائمتي'}</button>
+              <button type="button" class="pr-btn-mylist ${isFav ? 'is-saved' : ''}" data-hero-fav="${esc(item.id)}">${formatFavoriteLabel(isFav)}</button>
             </div>
           </div>
         </article>
@@ -741,7 +839,8 @@
     if (drawerNav) {
       const baseLinks = `
         <button type="button" class="pr-drawer-item is-active" data-drawer-action="home"><span>🏠 الصفحة الرئيسية</span></button>
-        <button type="button" class="pr-drawer-item" data-drawer-action="most-viewed"><span>🔥 الأكثر مشاهدة</span></button>
+        <button type="button" class="pr-drawer-item" data-drawer-action="exclusive-series"><span>🔥 حصري المسلسلات</span></button>
+        <button type="button" class="pr-drawer-item" data-drawer-action="exclusive-movies"><span>🎬 حصري الأفلام</span></button>
         <button type="button" class="pr-drawer-item" data-drawer-action="favorites"><span>♥ قائمتي المفضلة</span></button>
         <button type="button" class="pr-drawer-item" data-drawer-action="live"><span>📡 البث المباشر LIVE</span></button>
         <button type="button" class="pr-drawer-item" data-drawer-action="notifications"><span>🔔 الإشعارات</span></button>
@@ -831,25 +930,53 @@
   }
 
   // =========================================================================
-  // 4. Most Viewed ("🔥 الأكثر مشاهدة" — Horizontal Series & Movies Only)
+  // 4. Exclusive Series ("🔥 حصري المسلسلات") & Exclusive Movies ("🎬 حصري الأفلام")
   // =========================================================================
-  function buildMediaCardHtml(item, { showNewBadge = true } = {}) {
-    const poster = getItemPoster(item);
-    const title = item.title || item.name || 'عنصر';
-    const typeLabel = getItemTypeLabel(item);
-    const views = Number(item.views || 0);
-    const isNew = showNewBadge && Boolean(item.isNew);
-    const metaParts = [];
-    if (item.releaseYear) metaParts.push(String(item.releaseYear));
-    if (item.sectionName) metaParts.push(item.sectionName);
-    else if (typeLabel) metaParts.push(typeLabel);
+  function buildMediaCardHtml(item, { showNewBadge = true, lastWatchedEntry = null, showLastWatchedToggle = false, seriesParentId = null, seriesSectionId = null } = {}) {
+    const isSectionCard = item.kind === 'section';
+    const poster = isSectionCard
+      ? (item.posterUrl || item.collagePosters?.[0] || FALLBACK_POSTER_SVG)
+      : getItemPoster(item);
+    const title = item.title || item.name || (isSectionCard ? 'قسم' : 'عنصر');
+    const typeLabel = isSectionCard ? (item.sectionTypeLabel || 'قسم') : (item.badgeLabel || getItemTypeLabel(item));
+    const views = Number(item.totalViews ?? item.views ?? 0);
+    const isNew = !isSectionCard && showNewBadge && Boolean(item.isNew || item.isRecentlyUpdated);
+    const isPlayableEpisode = !isSectionCard && item.type !== 'folder' && showLastWatchedToggle;
+    const isLastWatched = Boolean(
+      isPlayableEpisode &&
+      lastWatchedEntry &&
+      String(lastWatchedEntry.episodeId) === String(item.id)
+    );
+    const lwTimeText = isLastWatched && Number(lastWatchedEntry?.positionSeconds || 0) > 3
+      ? formatTimeMMSS(lastWatchedEntry.positionSeconds)
+      : '';
 
-    return `
-      <button type="button" class="pr-media-card" data-open-item="${esc(item.id)}" data-item-type="${esc(item.type || '')}" data-item-title="${esc(title)}">
+    const metaParts = [];
+    if (isSectionCard) {
+      const secCnt = Number(item.itemsCount ?? item.childCount ?? 0);
+      if (secCnt > 0) metaParts.push(`${secCnt} عنصر`);
+      if (item.sectionTypeLabel) metaParts.push(item.sectionTypeLabel);
+    } else {
+      if (item.releaseYear) metaParts.push(String(item.releaseYear));
+      if (isSeriesTitle(item) && Number(item.episodesCount || 0) > 0) {
+        metaParts.push(`${Number(item.episodesCount)} حلقة`);
+      }
+      if (item.sectionName) metaParts.push(item.sectionName);
+      else if (typeLabel) metaParts.push(typeLabel);
+    }
+
+    const dataAttrs = isSectionCard
+      ? `data-open-section="${esc(item.sectionId || item.id)}" data-section-title="${esc(title)}"`
+      : `data-open-item="${esc(item.id)}" data-item-type="${esc(item.type || '')}" data-item-title="${esc(title)}"`;
+
+    const cardHtml = `
+      <button type="button" class="pr-media-card ${isLastWatched ? 'is-last-watched' : ''}" ${dataAttrs}>
         <div class="pr-card-poster-wrap">
           <img src="${esc(poster)}" alt="${esc(title)}" class="pr-card-poster" loading="lazy" decoding="async" />
           <div class="pr-card-top-badges">
-            ${isNew ? '<span class="pr-card-new-tag"><span class="pr-dot-glow"></span>NEW</span>' : '<span></span>'}
+            ${isLastWatched
+              ? `<span class="pr-card-last-watched-tag">آخر مشاهدة ✓${lwTimeText ? ` • ${esc(lwTimeText)}` : ''}</span>`
+              : (isNew ? '<span class="pr-card-new-tag"><span class="pr-dot-glow"></span>NEW</span>' : '<span></span>')}
           </div>
           ${typeLabel ? `<span class="pr-card-type-tag">${esc(typeLabel)}</span>` : ''}
           <span class="pr-card-views-tag">👁 ${esc(formatViews(views))}</span>
@@ -860,23 +987,58 @@
         </div>
       </button>
     `;
+
+    if (!isPlayableEpisode) return cardHtml;
+    return `
+      <div class="pr-card-wrap">
+        ${cardHtml}
+        <button
+          type="button"
+          class="pr-card-mark-ep-btn ${isLastWatched ? 'is-marked' : ''}"
+          data-mark-last-watched="${esc(item.id)}"
+          data-mark-ep-title="${esc(title)}"
+          data-mark-parent-id="${esc(seriesParentId || item.parentItemId || '')}"
+          data-mark-section-id="${esc(seriesSectionId || item.sectionId || '')}"
+          aria-label="${isLastWatched ? 'إزالة علامة آخر مشاهدة' : 'تعيين كآخر حلقة تمت مشاهدتها'}"
+        >${isLastWatched ? '✓ آخر مشاهدة (إزالة)' : '📌 تعيين كآخر مشاهدة'}</button>
+      </div>
+    `;
   }
 
-  function renderMostViewed() {
+  function renderExclusiveSeries() {
     const wrap = $('prMostViewedWrap');
     const grid = $('prMostViewedGrid');
     if (!wrap || !grid) return;
 
-    const cleanList = state.mostViewed.filter(isSeriesOrMovieTitle);
-    if (!cleanList.length) {
+    const cleanSeries = state.exclusiveSeries.filter(isSeriesTitle);
+    if (!cleanSeries.length) {
       wrap.classList.add('pr-hidden');
       grid.textContent = '';
       return;
     }
 
     wrap.classList.remove('pr-hidden');
-    grid.innerHTML = cleanList.slice(0, 16).map((item, idx) => (
-      buildMediaCardHtml({ ...item, isNew: Boolean(item.isNew) || idx < 3 })
+    grid.innerHTML = cleanSeries.slice(0, 16).map((item, idx) => (
+      buildMediaCardHtml({ ...item, isNew: Boolean(item.isNew || item.isRecentlyUpdated) || idx < 2 })
+    )).join('');
+    bindFallbackImages(grid);
+  }
+
+  function renderExclusiveMovies() {
+    const wrap = $('prExclusiveMoviesWrap');
+    const grid = $('prExclusiveMoviesGrid');
+    if (!wrap || !grid) return;
+
+    const cleanMovies = state.exclusiveMovies.filter(isMovieTitle);
+    if (!cleanMovies.length) {
+      wrap.classList.add('pr-hidden');
+      grid.textContent = '';
+      return;
+    }
+
+    wrap.classList.remove('pr-hidden');
+    grid.innerHTML = cleanMovies.slice(0, 16).map((item, idx) => (
+      buildMediaCardHtml({ ...item, isNew: Boolean(item.isNew || item.isRecentlyUpdated) || idx < 2 })
     )).join('');
     bindFallbackImages(grid);
   }
@@ -958,22 +1120,81 @@
   }
 
   // =========================================================================
-  // Real Browse View (Zero-Thrash Cache + Incremental Append)
+  // Real Browse View (Zero-Thrash Cache + Incremental Append + Last Watched)
   // =========================================================================
-  async function openBrowse({ sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false, fromHistory = false, scrollY = 0 } = {}) {
+  function isEpisodeBrowseContext(ctx) {
+    if (!ctx || !Array.isArray(ctx.items)) return false;
+    const playable = ctx.items.filter((it) => it && it.kind !== 'section' && it.type !== 'folder');
+    if (ctx.itemId && playable.length >= 1) return true;
+    return Boolean(ctx.sectionId && playable.length >= 2);
+  }
+
+  function renderLastWatchedBanner() {
+    const banner = $('prLastWatchedBanner');
+    if (!banner) return;
+    const ctx = state.browseCtx;
+    if (!isEpisodeBrowseContext(ctx)) {
+      banner.classList.add('pr-hidden');
+      banner.textContent = '';
+      return;
+    }
+    const lw = getLastWatchedForSeries(ctx.itemId, ctx.sectionId);
+    if (!lw || !lw.episodeId) {
+      banner.classList.add('pr-hidden');
+      banner.textContent = '';
+      return;
+    }
+    const matchingEp = ctx.items.find((it) => String(it.id) === String(lw.episodeId));
+    if (!matchingEp) {
+      banner.classList.add('pr-hidden');
+      banner.textContent = '';
+      return;
+    }
+    const timeText = Number(lw.positionSeconds || 0) > 3 ? ` • توقفت عند ${formatTimeMMSS(lw.positionSeconds)}` : '';
+    banner.classList.remove('pr-hidden');
+    banner.innerHTML = `
+      <div class="pr-lw-info">
+        <span class="pr-lw-label">آخر مشاهدة ✓${esc(timeText)}</span>
+        <span class="pr-lw-title">${esc(matchingEp.title || lw.episodeTitle || 'الحلقة')}</span>
+      </div>
+      <div class="pr-lw-actions">
+        <button type="button" class="pr-lw-resume-btn" data-open-item="${esc(matchingEp.id)}" data-item-type="${esc(matchingEp.type || '')}" data-item-title="${esc(matchingEp.title || '')}">▶ متابعة المشاهدة</button>
+        <button type="button" class="pr-lw-clear-btn" data-clear-last-watched="1" data-mark-parent-id="${esc(ctx.itemId || '')}" data-mark-section-id="${esc(ctx.sectionId || '')}">إزالة العلامة</button>
+      </div>
+    `;
+  }
+
+  function refreshCurrentBrowseMarkers() {
+    const grid = $('prBrowseGrid');
+    const ctx = state.browseCtx;
+    if (!grid || !ctx || !Array.isArray(ctx.items) || !ctx.items.length) return;
+    if ($('prBrowseView')?.classList.contains('pr-hidden')) return;
+    const showLw = isEpisodeBrowseContext(ctx);
+    const lw = showLw ? getLastWatchedForSeries(ctx.itemId, ctx.sectionId) : null;
+    renderLastWatchedBanner();
+    grid.innerHTML = ctx.items.map((it) => buildMediaCardHtml(it, {
+      lastWatchedEntry: lw,
+      showLastWatchedToggle: showLw,
+      seriesParentId: ctx.itemId,
+      seriesSectionId: ctx.sectionId
+    })).join('');
+    bindFallbackImages(grid);
+  }
+
+  async function openBrowse({ sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false, fromHistory = false, scrollY = 0, forceRefresh = false } = {}) {
     if (state.browseAbort) {
       try { state.browseAbort.abort(); } catch (_e) {}
     }
     state.browseAbort = new AbortController();
 
-    const params = new URLSearchParams();
-    if (itemId) params.set('itemId', String(itemId));
-    else if (sectionId) params.set('sectionId', String(sectionId));
-    else if (filter) params.set('filter', String(filter));
-    params.set('page', String(page));
-    params.set('limit', '24');
+    const queryParts = [];
+    if (itemId) queryParts.push(`itemId=${encodeURIComponent(String(itemId))}`);
+    else if (sectionId) queryParts.push(`sectionId=${encodeURIComponent(String(sectionId))}`);
+    else if (filter) queryParts.push(`filter=${encodeURIComponent(String(filter))}`);
+    queryParts.push(`page=${encodeURIComponent(String(page))}`);
+    queryParts.push('limit=24');
 
-    const reqUrl = `/api/library/browse?${params.toString()}`;
+    const reqUrl = `/api/library/browse?${queryParts.join('&')}`;
     const route = { view: 'browse', sectionId, itemId, filter, title: title || 'تصفح', q: '' };
 
     if (!append) {
@@ -984,7 +1205,8 @@
       else state.currentRoute = route;
       $('prBrowseTitle').textContent = title || 'تصفح';
       $('prBrowseCount').textContent = '';
-      if (!peekRouteCache(reqUrl)) {
+      $('prLastWatchedBanner')?.classList.add('pr-hidden');
+      if (forceRefresh || !peekRouteCache(reqUrl)) {
         $('prBrowseGrid').innerHTML = '<div class="pr-empty-note">جاري التحميل...</div>';
         state.browseCtx.signature = '';
       }
@@ -993,22 +1215,38 @@
     }
 
     try {
-      const data = await apiGet(reqUrl, { useCache: page === 1 && filter !== 'favorites', signal: state.browseAbort.signal });
-      const rawItems = Array.isArray(data.items) ? data.items : [];
-      const items = filter === 'most_viewed_titles' ? rawItems.filter(isSeriesOrMovieTitle) : rawItems;
+      const data = await apiGet(reqUrl, {
+        useCache: !forceRefresh && page === 1 && filter !== 'favorites',
+        signal: state.browseAbort.signal
+      });
+      if (!data || !Array.isArray(data.items)) {
+        throw new Error('استجابة غير مكتملة من الخادم.');
+      }
+      const rawItems = data.items;
+      const items = filter === 'most_viewed_titles'
+        ? rawItems.filter(isSeriesOrMovieTitle)
+        : (filter === 'exclusive_series'
+          ? rawItems.filter(isSeriesTitle)
+          : (filter === 'exclusive_movies' ? rawItems.filter(isMovieTitle) : rawItems));
 
-      const resolvedTitle = data.title || data.section?.name || data.folder?.title || title || 'تصفح';
+      const resolvedTitle = data.title || data.section?.title || data.section?.name || data.folder?.title || title || 'تصفح';
       const nextItems = append ? state.browseCtx.items.concat(items) : items;
-      const nextSig = buildBrowseSignature(nextItems);
-      const isIdentical = !append && nextSig && nextSig === state.browseCtx.signature && $('prBrowseGrid')?.children.length === nextItems.length;
+      const totalCount = Number(data.counts?.total ?? data.pagination?.totalItems ?? data.total ?? nextItems.length);
+      const hasMore = Boolean(data.pagination?.hasMore ?? data.hasMore ?? (totalCount > nextItems.length));
+      const resolvedSectionId = sectionId || data.section?.id || data.folder?.sectionId || null;
+      const showLw = (Boolean(itemId) && nextItems.some((it) => it && it.kind !== 'section' && it.type !== 'folder'))
+        || (Boolean(resolvedSectionId) && nextItems.filter((it) => it && it.kind !== 'section' && it.type !== 'folder').length >= 2);
+      const lwEntry = showLw ? getLastWatchedForSeries(itemId, resolvedSectionId) : null;
+      const nextSig = `${buildBrowseSignature(nextItems)}::${lwEntry ? `${lwEntry.episodeId}:${lwEntry.positionSeconds || 0}` : ''}`;
+      const isIdentical = !append && !forceRefresh && nextSig && nextSig === state.browseCtx.signature && $('prBrowseGrid')?.children.length === nextItems.length;
 
       state.browseCtx = {
-        sectionId,
+        sectionId: resolvedSectionId,
         itemId,
         filter,
         title: resolvedTitle,
         page,
-        hasMore: Boolean(data.hasMore || (Number(data.total || 0) > page * 24)),
+        hasMore,
         items: nextItems,
         breadcrumbs: Array.isArray(data.breadcrumbs) ? data.breadcrumbs : [],
         parentTarget: data.parentTarget || null,
@@ -1016,20 +1254,28 @@
       };
 
       $('prBrowseTitle').textContent = resolvedTitle;
-      $('prBrowseCount').textContent = `${Number(data.total || nextItems.length)} عنصر`;
+      $('prBrowseCount').textContent = `${totalCount} عنصر`;
       renderBreadcrumbs(state.browseCtx.breadcrumbs);
+      renderLastWatchedBanner();
+
+      const cardOpts = {
+        lastWatchedEntry: lwEntry,
+        showLastWatchedToggle: showLw,
+        seriesParentId: itemId,
+        seriesSectionId: resolvedSectionId
+      };
 
       const grid = $('prBrowseGrid');
       if (!nextItems.length) {
-        grid.innerHTML = `<div class="pr-empty-note">${filter === 'favorites' ? 'قائمتك المفضلة فارغة حالياً — اضغط «+ قائمتي» على أي عرض لإضافته.' : 'لا توجد عناصر متاحة في هذا القسم حالياً.'}</div>`;
+        grid.innerHTML = `<div class="pr-empty-note">${filter === 'favorites' ? 'قائمة المفضلة فارغة حالياً — اضغط «المفضلة ❤️» على أي عرض لإضافته.' : 'لا توجد عناصر متاحة في هذا القسم حالياً.'}</div>`;
       } else if (append) {
         const tmp = document.createElement('div');
-        tmp.innerHTML = items.map((it) => buildMediaCardHtml(it)).join('');
+        tmp.innerHTML = items.map((it) => buildMediaCardHtml(it, cardOpts)).join('');
         const frag = document.createDocumentFragment();
         while (tmp.firstChild) frag.appendChild(tmp.firstChild);
         grid.appendChild(frag);
       } else if (!isIdentical) {
-        grid.innerHTML = nextItems.map((it) => buildMediaCardHtml(it)).join('');
+        grid.innerHTML = nextItems.map((it) => buildMediaCardHtml(it, cardOpts)).join('');
       }
       bindFallbackImages(grid);
 
@@ -1040,7 +1286,16 @@
       }
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      $('prBrowseGrid').innerHTML = '<div class="pr-empty-note">تعذر تحميل المحتوى حالياً — حاول مرة أخرى.</div>';
+      const reason = String(err?.serverMessage || err?.message || '').trim();
+      const detail = reason && !/^HTTP \d+$/i.test(reason)
+        ? reason
+        : 'تعذر الاتصال بالخادم أو لم يتم العثور على مسار القسم.';
+      $('prBrowseGrid').innerHTML = `
+        <div class="pr-error-box">
+          <div class="pr-error-msg">تعذر تحميل المحتوى: ${esc(detail)}</div>
+          <button type="button" class="pr-btn-watch" data-retry-browse="1">إعادة المحاولة</button>
+        </div>
+      `;
     }
   }
 
@@ -1054,13 +1309,19 @@
     }
     nav.classList.remove('pr-hidden');
     nav.innerHTML = crumbs.map((c) => {
-      if (c.sectionId) {
-        return `<button type="button" class="pr-crumb-btn" data-open-section="${esc(c.sectionId)}" data-section-title="${esc(c.label || c.title || 'قسم')}">${esc(c.label || c.title || 'قسم')}</button>`;
+      const label = c.label || c.title || '';
+      if (c.kind === 'root') {
+        return `<button type="button" class="pr-crumb-btn" data-crumb-home="1">${esc(label || 'الرئيسية')}</button>`;
       }
-      if (c.itemId) {
-        return `<button type="button" class="pr-crumb-btn" data-open-item="${esc(c.itemId)}" data-item-type="folder" data-item-title="${esc(c.label || c.title || 'مجلد')}">${esc(c.label || c.title || 'مجلد')}</button>`;
+      const secId = c.sectionId || (c.kind === 'section' ? c.id : null);
+      if (secId) {
+        return `<button type="button" class="pr-crumb-btn" data-open-section="${esc(secId)}" data-section-title="${esc(label || 'قسم')}">${esc(label || 'قسم')}</button>`;
       }
-      return `<span class="pr-crumb-btn">${esc(c.label || c.title || '')}</span>`;
+      const itId = c.itemId || (c.kind === 'item' ? c.id : null);
+      if (itId) {
+        return `<button type="button" class="pr-crumb-btn" data-open-item="${esc(itId)}" data-item-type="folder" data-item-title="${esc(label || 'مجلد')}">${esc(label || 'مجلد')}</button>`;
+      }
+      return `<span class="pr-crumb-btn">${esc(label)}</span>`;
     }).join('');
   }
 
@@ -1119,9 +1380,15 @@
     document.querySelectorAll('.pr-fs-exit-btn').forEach((el) => el.classList.add('pr-hidden'));
   }
 
-  function savePlaybackProgress(itemId, pos, dur) {
+  function savePlaybackProgress(itemId, pos, dur, itemObj = null) {
     if (!itemId || !Number.isFinite(pos) || pos < 3) return;
     state.progressMap.set(String(itemId), { positionSeconds: pos, durationSeconds: Number(dur || 0) });
+    const ref = itemObj || state.currentItem;
+    if (ref && String(ref.id) === String(itemId) && (ref.parentItemId || state.browseCtx.itemId || state.currentPlaylist.length > 1)) {
+      const parentId = ref.parentItemId || state.browseCtx.itemId || null;
+      const secId = ref.sectionId || state.browseCtx.sectionId || null;
+      setLastWatchedEpisode(parentId, secId, ref, pos, dur);
+    }
     apiMutate('/api/playback/progress', 'POST', {
       itemId: Number(itemId),
       positionSeconds: Math.floor(pos),
@@ -1129,8 +1396,50 @@
     }).catch(() => {});
   }
 
+  function renderPlayerEpisodeList() {
+    const epList = $('prEpisodeList');
+    if (!epList) return;
+    if (state.currentPlaylist.length <= 1 || !state.currentItem) {
+      epList.textContent = '';
+      return;
+    }
+    const parentId = state.currentItem.parentItemId || state.browseCtx.itemId || null;
+    const secId = state.currentItem.sectionId || state.browseCtx.sectionId || null;
+    const lw = getLastWatchedForSeries(parentId, secId);
+    epList.innerHTML = state.currentPlaylist.map((ep) => {
+      const isCurrent = String(ep.id) === String(state.currentItem.id);
+      const isLw = Boolean(lw && String(lw.episodeId) === String(ep.id));
+      const lwTime = isLw && Number(lw?.positionSeconds || 0) > 3 ? ` ${formatTimeMMSS(lw.positionSeconds)}` : '';
+      return `
+        <div class="pr-ep-row">
+          <button type="button" class="pr-ep-btn ${isCurrent ? 'is-current' : ''} ${isLw ? 'is-last-watched' : ''}" data-play-ep="${esc(ep.id)}">
+            <span>${esc(ep.title || ep.name || 'حلقة')}</span>
+            <span style="display:inline-flex;align-items:center;gap:6px;">
+              ${isLw ? `<span class="pr-ep-last-badge">آخر مشاهدة ✓${esc(lwTime)}</span>` : ''}
+              <span>▶</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="pr-ep-mark-btn ${isLw ? 'is-marked' : ''}"
+            data-mark-last-watched="${esc(ep.id)}"
+            data-mark-ep-title="${esc(ep.title || ep.name || 'حلقة')}"
+            data-mark-parent-id="${esc(parentId || '')}"
+            data-mark-section-id="${esc(secId || '')}"
+            title="${isLw ? 'إزالة علامة آخر مشاهدة' : 'تعيين كآخر حلقة تمت مشاهدتها'}"
+            aria-label="${isLw ? 'إزالة علامة آخر مشاهدة' : 'تعيين كآخر حلقة تمت مشاهدتها'}"
+          >${isLw ? '✓' : '📌'}</button>
+        </div>
+      `;
+    }).join('');
+  }
+
   async function openItemOrPlayer(itemId, knownType = '', titleHint = '') {
     if (!itemId) return;
+    if (knownType === 'section') {
+      await openBrowse({ sectionId: itemId, title: titleHint || 'القسم' });
+      return;
+    }
     if (knownType === 'folder') {
       await openBrowse({ itemId, title: titleHint || 'المسلسل' });
       return;
@@ -1140,7 +1449,11 @@
       const item = res.item;
       if (!item) return;
 
-      if (item.type === 'folder' || item.kind === 'section') {
+      if (item.kind === 'section') {
+        await openBrowse({ sectionId: item.sectionId || item.id, title: item.title || titleHint || 'القسم' });
+        return;
+      }
+      if (item.type === 'folder') {
         await openBrowse({ itemId: item.id, title: item.title || titleHint || 'المسلسل' });
         return;
       }
@@ -1155,6 +1468,15 @@
       const playableList = list.some((p) => String(p.id) === String(item.id)) ? list : [item];
       state.currentPlaylist = playableList;
       state.currentIndex = playableList.findIndex((p) => String(p.id) === String(item.id));
+
+      // Automatically record as Last Watched Episode for this series/season
+      const epParentId = item.parentItemId || state.browseCtx.itemId || null;
+      const epSectionId = item.sectionId || state.browseCtx.sectionId || null;
+      if (epParentId || playableList.length > 1) {
+        const savedPos = state.progressMap.get(String(item.id))?.positionSeconds || item.resumeProgress?.positionSeconds || null;
+        const savedDur = state.progressMap.get(String(item.id))?.durationSeconds || item.resumeProgress?.durationSeconds || null;
+        setLastWatchedEpisode(epParentId, epSectionId, item, savedPos, savedDur);
+      }
 
       $('prPlayerTitle').textContent = item.title || 'المشغّل المدمج';
       const meta = [];
@@ -1210,11 +1532,11 @@
           const now = Date.now();
           if (now - lastSavedAt >= 8000 && vid.currentTime > 4) {
             lastSavedAt = now;
-            savePlaybackProgress(item.id, vid.currentTime, vid.duration);
+            savePlaybackProgress(item.id, vid.currentTime, vid.duration, item);
           }
         };
         const onPause = () => {
-          if (vid.currentTime > 4) savePlaybackProgress(item.id, vid.currentTime, vid.duration);
+          if (vid.currentTime > 4) savePlaybackProgress(item.id, vid.currentTime, vid.duration, item);
         };
         const onEnded = () => {
           state.progressMap.delete(String(item.id));
@@ -1227,7 +1549,7 @@
         vid.addEventListener('ended', onEnded);
 
         state.playerCleanup = () => {
-          if (vid.currentTime > 4 && !vid.ended) savePlaybackProgress(item.id, vid.currentTime, vid.duration);
+          if (vid.currentTime > 4 && !vid.ended) savePlaybackProgress(item.id, vid.currentTime, vid.duration, item);
           vid.removeEventListener('loadedmetadata', onLoadedMeta);
           vid.removeEventListener('timeupdate', onTimeUpdate);
           vid.removeEventListener('pause', onPause);
@@ -1250,17 +1572,13 @@
 
       const isFav = state.favorites.has(String(item.id)) || Boolean(item.isFavorite);
       if (isFav) state.favorites.add(String(item.id));
-      $('prFavBtn').textContent = isFav ? '✓ في قائمتي' : '+ قائمتي';
+      const favBtnEl = $('prFavBtn');
+      if (favBtnEl) {
+        favBtnEl.classList.toggle('is-saved', isFav);
+        favBtnEl.textContent = formatFavoriteLabel(isFav);
+      }
 
-      const epList = $('prEpisodeList');
-      epList.innerHTML = state.currentPlaylist.length > 1
-        ? state.currentPlaylist.map((ep) => (
-            `<button type="button" class="pr-ep-btn ${String(ep.id) === String(item.id) ? 'is-current' : ''}" data-play-ep="${esc(ep.id)}">
-              <span>${esc(ep.title || ep.name || 'حلقة')}</span>
-              <span>▶</span>
-            </button>`
-          )).join('')
-        : '';
+      renderPlayerEpisodeList();
 
       $('prPlayerModal')?.classList.remove('pr-hidden');
       pushOverlay('player', () => closePlayerModal(true));
@@ -1285,7 +1603,10 @@
     const modal = $('prPlayerModal');
     const wasOpen = modal && !modal.classList.contains('pr-hidden');
     if (modal) modal.classList.add('pr-hidden');
-    if (wasOpen) popOverlay('player', fromPopstate);
+    if (wasOpen) {
+      popOverlay('player', fromPopstate);
+      refreshCurrentBrowseMarkers();
+    }
   }
 
   // =========================================================================
@@ -1511,18 +1832,20 @@
       if (isFav) state.favorites.add(String(itemId));
       else state.favorites.delete(String(itemId));
 
+      const label = formatFavoriteLabel(isFav);
       if (buttonEl) {
         buttonEl.classList.toggle('is-saved', isFav);
-        buttonEl.textContent = isFav ? '✓ في قائمتي' : '+ قائمتي';
+        buttonEl.textContent = label;
       }
       document.querySelectorAll(`[data-hero-fav="${CSS.escape(String(itemId))}"]`).forEach((btn) => {
         btn.classList.toggle('is-saved', isFav);
-        btn.textContent = isFav ? '✓ في قائمتي' : '+ قائمتي';
+        btn.textContent = label;
       });
       if (state.currentItem && String(state.currentItem.id) === String(itemId) && $('prFavBtn')) {
-        $('prFavBtn').textContent = isFav ? '✓ في قائمتي' : '+ قائمتي';
+        $('prFavBtn').classList.toggle('is-saved', isFav);
+        $('prFavBtn').textContent = label;
       }
-      showToast(isFav ? 'تمت الإضافة إلى قائمتي المفضلة' : 'تمت الإزالة من قائمتي المفضلة');
+      showToast(isFav ? 'تمت الإضافة إلى المفضلة ❤️' : 'تمت الإزالة من المفضلة');
     } catch (_e) {
       showToast('تعذر تحديث المفضلة حالياً.');
     }
@@ -1666,10 +1989,12 @@
       runSearch(q);
     });
 
+    $('prStoriesAllBtn')?.addEventListener('click', () => openSectionsDirectory());
     $('prSectionsAllBtn')?.addEventListener('click', () => openSectionsDirectory());
     $('prSectionsBackBtn')?.addEventListener('click', () => goHome());
     $('prSearchBackBtn')?.addEventListener('click', () => goHome());
-    $('prMostViewedAllBtn')?.addEventListener('click', () => openBrowse({ filter: 'most_viewed_titles', title: '🔥 الأكثر مشاهدة' }));
+    $('prMostViewedAllBtn')?.addEventListener('click', () => openBrowse({ filter: 'exclusive_series', title: '🔥 حصري المسلسلات' }));
+    $('prExclusiveMoviesAllBtn')?.addEventListener('click', () => openBrowse({ filter: 'exclusive_movies', title: '🎬 حصري الأفلام' }));
     $('prQuickLiveAllBtn')?.addEventListener('click', () => openLiveModal());
 
     $('prBackBtn')?.addEventListener('click', () => {
@@ -1677,8 +2002,10 @@
         try { history.back(); return; } catch (_e) {}
       }
       const pt = state.browseCtx.parentTarget;
-      if (pt && pt.itemId) openBrowse({ itemId: pt.itemId, title: pt.title || 'رجوع' });
-      else if (pt && pt.sectionId) openBrowse({ sectionId: pt.sectionId, title: pt.title || 'القسم' });
+      const ptItemId = pt && (pt.itemId || (pt.kind === 'item' ? pt.id : null));
+      const ptSecId = pt && (pt.sectionId || (pt.kind === 'section' ? pt.id : null));
+      if (ptItemId) openBrowse({ itemId: ptItemId, title: pt.title || 'رجوع' });
+      else if (ptSecId) openBrowse({ sectionId: ptSecId, title: pt.title || 'القسم' });
       else goHome();
     });
 
@@ -1774,6 +2101,56 @@
 
     // Global Delegation
     document.addEventListener('click', (ev) => {
+      const retryBrowse = ev.target.closest('[data-retry-browse]');
+      if (retryBrowse) {
+        openBrowse({
+          sectionId: state.currentRoute.sectionId,
+          itemId: state.currentRoute.itemId,
+          filter: state.currentRoute.filter,
+          title: state.currentRoute.title,
+          fromHistory: true,
+          forceRefresh: true
+        });
+        return;
+      }
+
+      if (ev.target.closest('[data-crumb-home]')) {
+        goHome();
+        return;
+      }
+
+      const clearLwBtn = ev.target.closest('[data-clear-last-watched]');
+      if (clearLwBtn) {
+        ev.stopPropagation();
+        clearLastWatchedEpisode(clearLwBtn.dataset.markParentId || null, clearLwBtn.dataset.markSectionId || null);
+        refreshCurrentBrowseMarkers();
+        renderPlayerEpisodeList();
+        showToast('تمت إزالة علامة آخر مشاهدة');
+        return;
+      }
+
+      const markLwBtn = ev.target.closest('[data-mark-last-watched]');
+      if (markLwBtn) {
+        ev.stopPropagation();
+        const epId = markLwBtn.dataset.markLastWatched;
+        const epTitle = markLwBtn.dataset.markEpTitle || 'حلقة';
+        const pId = markLwBtn.dataset.markParentId || null;
+        const sId = markLwBtn.dataset.markSectionId || null;
+        const existing = getLastWatchedForSeries(pId, sId);
+        if (existing && String(existing.episodeId) === String(epId)) {
+          clearLastWatchedEpisode(pId, sId);
+          showToast('تمت إزالة علامة آخر مشاهدة');
+        } else {
+          const savedPos = state.progressMap.get(String(epId))?.positionSeconds || 0;
+          const savedDur = state.progressMap.get(String(epId))?.durationSeconds || 0;
+          setLastWatchedEpisode(pId, sId, { id: epId, title: epTitle }, savedPos, savedDur);
+          showToast(`تم تعيين «${epTitle}» كآخر مشاهدة ✓`);
+        }
+        refreshCurrentBrowseMarkers();
+        renderPlayerEpisodeList();
+        return;
+      }
+
       const promoSlide = ev.target.closest('[data-promo-url]');
       if (promoSlide) {
         if (promoSlide.dataset.promoUrl) navigateSafeTarget(promoSlide.dataset.promoUrl);
@@ -1841,6 +2218,8 @@
         const act = drawerAct.dataset.drawerAction;
         setDrawerOpen(false);
         if (act === 'home') goHome();
+        else if (act === 'exclusive-series') openBrowse({ filter: 'exclusive_series', title: '🔥 حصري المسلسلات' });
+        else if (act === 'exclusive-movies') openBrowse({ filter: 'exclusive_movies', title: '🎬 حصري الأفلام' });
         else if (act === 'most-viewed') openBrowse({ filter: 'most_viewed_titles', title: '🔥 الأكثر مشاهدة' });
         else if (act === 'favorites') openBrowse({ filter: 'favorites', title: 'قائمتي المفضلة' });
         else if (act === 'live') openLiveModal();
@@ -1903,10 +2282,11 @@
       }
     } catch (_e) {}
 
-    const [cfg, secRes, mvRes, featRes, liveRes, favRes, progRes, notifRes] = await Promise.all([
+    const [cfg, secRes, exSeriesRes, exMoviesRes, featRes, liveRes, favRes, progRes, notifRes] = await Promise.all([
       apiGet('/api/public/config').catch(() => ({})),
       apiGet('/api/library/sections', { useCache: true }).catch(() => ({ sections: [] })),
-      apiGet('/api/library/browse?filter=most_viewed_titles&page=1&limit=16', { useCache: true }).catch(() => ({ items: [] })),
+      apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=16', { useCache: true }).catch(() => ({ items: [] })),
+      apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=16', { useCache: true }).catch(() => ({ items: [] })),
       apiGet('/api/library/browse?filter=featured&page=1&limit=8', { useCache: true }).catch(() => ({ items: [] })),
       apiGet('/api/live', { useCache: true }).catch(() => ({ channels: [] })),
       apiGet('/api/favorites').catch(() => ({ items: [] })),
@@ -1931,7 +2311,9 @@
     }
 
     state.sections = Array.isArray(secRes?.sections) ? secRes.sections : [];
-    state.mostViewed = Array.isArray(mvRes?.items) ? mvRes.items.filter(isSeriesOrMovieTitle) : [];
+    state.exclusiveSeries = Array.isArray(exSeriesRes?.items) ? exSeriesRes.items.filter(isSeriesTitle) : [];
+    state.exclusiveMovies = Array.isArray(exMoviesRes?.items) ? exMoviesRes.items.filter(isMovieTitle) : [];
+    state.mostViewed = [...state.exclusiveSeries, ...state.exclusiveMovies];
     state.liveChannels = Array.isArray(liveRes?.channels) ? liveRes.channels : [];
 
     const favItems = Array.isArray(favRes?.items) ? favRes.items : [];
@@ -1948,7 +2330,7 @@
     const featuredItems = (Array.isArray(featRes?.items) ? featRes.items : []).filter(isSeriesOrMovieTitle);
     const seenHero = new Set();
     state.heroSlides = [];
-    for (const it of [...featuredItems, ...state.mostViewed]) {
+    for (const it of [...featuredItems, ...state.exclusiveSeries, ...state.exclusiveMovies]) {
       const key = String(it.id);
       if (seenHero.has(key)) continue;
       seenHero.add(key);
@@ -1960,7 +2342,8 @@
     renderHeroCarousel();
     renderPromoBanners();
     renderMainSections();
-    renderMostViewed();
+    renderExclusiveSeries();
+    renderExclusiveMovies();
     renderQuickLiveStrip();
     loadHomeShelves();
 

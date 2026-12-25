@@ -76,7 +76,7 @@
   <text x="533" y="214" text-anchor="middle" font-family="Tahoma, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#0F172A">▶ شاهد الآن</text>
 
   <rect x="336" y="194" width="120" height="32" rx="12" fill="#1E2430" stroke="#FFFFFF" stroke-opacity="0.24" />
-  <text x="396" y="214" text-anchor="middle" font-family="Tahoma, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF">+ قائمتي</text>
+  <text x="396" y="214" text-anchor="middle" font-family="Tahoma, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF">المفضلة ❤️</text>
 
   <!-- Preview Cards Row -->
   <rect x="20" y="256" width="140" height="84" rx="14" fill="#FFFFFF" fill-opacity="0.74" stroke="#0F172A" stroke-opacity="0.1" />

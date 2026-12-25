@@ -1534,6 +1534,42 @@ html.sg-has-pseudo-fs .sg-modal-card {
   color: var(--sg-green-bright);
 }
 
+.sg-ep-btn.is-last-watched {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+
+.sg-ep-last-tag {
+  display: inline-block;
+  margin-inline-start: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #081210;
+  font-size: 10px;
+  font-weight: 900;
+}
+
+.sg-card.is-last-watched {
+  outline: 2px solid #f59e0b;
+  outline-offset: -2px;
+}
+
+.sg-badge-last-watched {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 3;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  color: #081210;
+  font-size: 10px;
+  font-weight: 900;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+
 .sg-live-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));

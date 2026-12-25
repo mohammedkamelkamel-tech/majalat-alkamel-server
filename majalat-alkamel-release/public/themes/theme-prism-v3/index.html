@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#FDBA74" />
   <title>استراحة الكامل — واجهة الطيف</title>
   <link rel="icon" type="image/png" href="/assets/straha-logo.png" />
-  <link rel="stylesheet" href="style.css?v=20261224-4" />
+  <link rel="stylesheet" href="style.css?v=20261224-6" />
 </head>
 <body class="pr-body">
   <!-- Single-Row Balanced RTL Top Header -->
@@ -69,31 +69,35 @@
   <main class="pr-main" id="prMain" dir="rtl">
     <!-- Home View -->
     <section id="prHomeView" class="pr-view" aria-label="الصفحة الرئيسية — استراحة الكامل">
-      <!-- 1. Stories Strip ("قصص البث والعروض") -->
-      <section class="pr-block pr-stories-section" id="prStoriesSection" aria-label="قصص البث والعروض">
+      <!-- 1. Main Sections Circular Strip ("الأقسام الرئيسية" — Real Sections From Server/Admin) -->
+      <section class="pr-block pr-stories-section" id="prStoriesSection" aria-label="الأقسام الرئيسية">
         <div class="pr-block-head">
-          <h2 class="pr-block-title">✨ قصص البث والعروض</h2>
+          <div class="pr-block-title-group">
+            <h2 class="pr-block-title">الأقسام الرئيسية</h2>
+            <span id="prStoriesCount" class="pr-count-pill">0</span>
+          </div>
+          <button type="button" class="pr-more-link" id="prStoriesAllBtn">كل الأقسام ‹</button>
         </div>
         <div class="pr-stories-track" id="prStoriesTrack" role="list"></div>
       </section>
 
-      <!-- 2. Hero Carousel (Peek Edges, Rating, Popular Badge, Specs, Watch & My List, Gold Dots) -->
+      <!-- 2. Hero Carousel (Compact Vertical Height, Peek Edges, Rating, Popular Badge, Watch & My List, Gold Dots) -->
       <section class="pr-block pr-hero-section" id="prHeroSection" aria-label="العروض المميزة">
         <div class="pr-hero-carousel" id="prHeroTrack" role="region" aria-roledescription="carousel" aria-label="سلايدر العروض المميزة"></div>
         <div class="pr-hero-dots" id="prHeroDots" role="tablist" aria-label="تنقل شرائح السلايدر"></div>
       </section>
 
-      <!-- Admin Promo Banner Slider (Shown automatically when admin uploads promo banners) -->
+      <!-- Admin Promo Banner Slider (Larger Vertical Stage Than Hero, Shown Automatically When Admin Uploads Promo Banners) -->
       <section class="pr-block pr-promo-banner-wrap pr-hidden" id="prPromoBannerWrap" aria-label="الإعلانات المصوّرة">
         <div class="pr-promo-stage" id="prPromoStage"></div>
         <div class="pr-hero-dots pr-hidden" id="prPromoDots" role="tablist" aria-label="شرائح البنر الإعلاني"></div>
       </section>
 
-      <!-- 3. Main Sections Capsule Strip ("الأقسام الرئيسية") -->
-      <section class="pr-block pr-sections-section" id="prMainSectionsWrap" aria-label="الأقسام الرئيسية">
+      <!-- 3. Quick Sections Capsule Strip -->
+      <section class="pr-block pr-sections-section" id="prMainSectionsWrap" aria-label="تصفح الأقسام">
         <div class="pr-block-head">
           <div class="pr-block-title-group">
-            <h2 class="pr-block-title">الأقسام الرئيسية</h2>
+            <h2 class="pr-block-title">تصفح الأقسام</h2>
             <span id="prMainSectionsCount" class="pr-count-pill">0</span>
           </div>
           <button type="button" class="pr-more-link" id="prSectionsAllBtn">كل الأقسام ‹</button>
@@ -103,13 +107,22 @@
         </div>
       </section>
 
-      <!-- 4. Most Viewed ("🔥 الأكثر مشاهدة" — Horizontal Series & Movies Only) -->
-      <section class="pr-block pr-most-viewed-section" id="prMostViewedWrap" aria-label="الأكثر مشاهدة">
+      <!-- 4. Exclusive Series ("🔥 حصري المسلسلات" — Series Only: Most Viewed + Recently Updated Episodes) -->
+      <section class="pr-block pr-most-viewed-section" id="prMostViewedWrap" aria-label="حصري المسلسلات">
         <div class="pr-block-head">
-          <h2 class="pr-block-title">🔥 الأكثر مشاهدة</h2>
+          <h2 class="pr-block-title">🔥 حصري المسلسلات</h2>
           <button type="button" class="pr-more-link" id="prMostViewedAllBtn">عرض الكل ‹</button>
         </div>
         <div class="pr-row-scroll" id="prMostViewedGrid"></div>
+      </section>
+
+      <!-- 5. Exclusive Movies ("🎬 حصري الأفلام" — Movies Only: Latest Added + Most Viewed) -->
+      <section class="pr-block pr-exclusive-movies-section" id="prExclusiveMoviesWrap" aria-label="حصري الأفلام">
+        <div class="pr-block-head">
+          <h2 class="pr-block-title">🎬 حصري الأفلام</h2>
+          <button type="button" class="pr-more-link" id="prExclusiveMoviesAllBtn">عرض الكل ‹</button>
+        </div>
+        <div class="pr-row-scroll" id="prExclusiveMoviesGrid"></div>
       </section>
 
       <!-- 5. Quick Live TV Strip ("البث المباشر السريع") -->
@@ -153,6 +166,7 @@
         </div>
       </div>
       <nav id="prBreadcrumbs" class="pr-breadcrumbs pr-hidden" aria-label="مسار التنقل"></nav>
+      <div id="prLastWatchedBanner" class="pr-last-watched-banner pr-hidden" aria-live="polite"></div>
       <div id="prBrowseGrid" class="pr-cards-grid"></div>
       <div id="prBrowseMoreWrap" class="pr-more-wrap pr-hidden">
         <button type="button" class="pr-btn-watch" id="prBrowseMoreBtn">عرض المزيد</button>
@@ -214,7 +228,7 @@
         <button type="button" class="pr-ctrl-btn" id="prPrevEpBtn">السابق</button>
         <button type="button" class="pr-ctrl-btn" id="prNextEpBtn">التالي</button>
         <button type="button" class="pr-ctrl-btn pr-ctrl-gold" id="prFsBtn">⛶ تكبير</button>
-        <button type="button" class="pr-ctrl-btn pr-ctrl-dark" id="prFavBtn">+ قائمتي</button>
+        <button type="button" class="pr-ctrl-btn pr-ctrl-dark" id="prFavBtn" aria-label="إضافة أو إزالة من المفضلة">المفضلة ❤️</button>
         <a class="pr-ctrl-btn pr-ctrl-gold" id="prDownloadBtn" href="#" download>⬇ تحميل مباشر</a>
         <button type="button" class="pr-ctrl-btn pr-ctrl-red" id="prReportBtn">⚠ إبلاغ</button>
       </div>
@@ -332,6 +346,6 @@
   <!-- Toast Status Feedback -->
   <div id="prToast" class="pr-toast pr-hidden" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261224-4" defer></script>
+  <script src="app.js?v=20261224-6" defer></script>
 </body>
 </html>

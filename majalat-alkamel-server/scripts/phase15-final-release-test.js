@@ -184,8 +184,51 @@ async function run() {
     !/(?:^|[\s(=,+?:{\[])\$"/.test(managerCs),
     'AlkamelManager.cs must stay strictly C# 5 compatible (no $"" string interpolation)'
   );
+  assert.ok(
+    !/\?\./.test(managerCs.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')),
+    'AlkamelManager.cs must stay strictly C# 5 compatible (no ?. null-conditional operator)'
+  );
+  assert.ok(
+    !/\bout\s+var\b/.test(managerCs),
+    'AlkamelManager.cs must stay strictly C# 5 compatible (no out var declarations)'
+  );
+  assert.ok(
+    managerCs.includes('StableEngineFolderName = "engine"') && !managerCs.includes('"eng-" +'),
+    'AlkamelManager.cs must extract engine to fixed stable runtime\\engine\\alkamel-engine.exe path (no dynamic eng- hash folders)'
+  );
+  assert.ok(
+    managerCs.includes('NetworkInterfaceHelper') &&
+      managerCs.includes('IsVirtualOrVpnInterface') &&
+      managerCs.includes('IsValidLanIpv4') &&
+      managerCs.includes('ResolveStartupSelection'),
+    'AlkamelManager.cs must auto-detect active physical Ethernet/Wi-Fi IPv4 and exclude 0.0.0.0/127.0.0.1/169.254.x.x/VPN adapters'
+  );
+  assert.ok(
+    managerCs.includes('WindowsFirewallHelper') &&
+      managerCs.includes('Alkamel Straha Manager') &&
+      managerCs.includes('Alkamel Straha Engine') &&
+      managerCs.includes('Alkamel Straha Port') &&
+      managerCs.includes('--setup-firewall') &&
+      managerCs.includes('ErrorCancelledUac = 1223'),
+    'AlkamelManager.cs must include safe Windows Firewall rules for Manager, Engine, and Port with graceful UAC cancellation handling'
+  );
+  for (const fwBat of ['configure-firewall.bat', 'firewall-setup.bat']) {
+    const batTxt = fs.readFileSync(path.join(RELEASE_DIR, fwBat), 'utf8');
+    assert.ok(
+      batTxt.includes('AlkamelStraha\\runtime\\engine\\alkamel-engine.exe'),
+      `${fwBat} must add permanent rule for fixed alkamel-engine.exe path`
+    );
+    assert.ok(
+      batTxt.includes('Alkamel Straha Engine') && batTxt.includes('Alkamel Straha Manager'),
+      `${fwBat} must configure both Engine and Manager firewall rules`
+    );
+    assert.ok(
+      batTxt.includes('1223'),
+      `${fwBat} must gracefully handle UAC cancellation`
+    );
+  }
 
-  console.log('✓ 1. Release layout, Windows 10 scripts, unified logo/ICO, offline maintenance page & lean prod node_modules verified');
+  console.log('✓ 1. Release layout, Windows 10 scripts, unified logo/ICO, offline maintenance page, NIC auto-detect, firewall rules & lean prod node_modules verified');
 
   // 2. Check config defaults (10.10.10.10, editable port 3000, H:\افلام)
   const releaseCfg = JSON.parse(fs.readFileSync(path.join(RELEASE_DIR, 'config', 'server.config.json'), 'utf8'));

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -9,6 +10,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -21,6 +23,12 @@ namespace AlkamelStrahaSingleExe
         public string Ip { get; set; }
         public string BindAddress { get; set; }
         public string Label { get; set; }
+        public string InterfaceName { get; set; }
+        public bool IsPhysical { get; set; }
+        public bool IsEthernet { get; set; }
+        public bool IsWifi { get; set; }
+        public bool IsAllInterfaces { get; set; }
+        public int PriorityScore { get; set; }
         public override string ToString() { return Label; }
     }
 
@@ -78,6 +86,9 @@ namespace AlkamelStrahaSingleExe
         private const string PortableZipResourceName = "alkamel-portable-bundle.zip";
         private const string HashResourceName = "alkamel-engine.sha256";
         private const string StampFileName = ".ready.sha256";
+        private const string StableEngineFolderName = "engine";
+        private const string StablePortableFolderName = "portable";
+        private const string EngineExecutableName = "alkamel-engine.exe";
 
         public static string GetCacheRootDirectory()
         {
@@ -105,6 +116,19 @@ namespace AlkamelStrahaSingleExe
             string fallback = Path.Combine(Path.GetTempPath(), "AlkamelStrahaRuntime");
             if (!Directory.Exists(fallback)) Directory.CreateDirectory(fallback);
             return fallback;
+        }
+
+        public static string GetStableEngineExecutablePath()
+        {
+            string cacheRoot = GetCacheRootDirectory();
+            Assembly asm = Assembly.GetExecutingAssembly();
+            bool hasPkg = asm.GetManifestResourceInfo(PkgResourceName) != null;
+            bool hasPortable = asm.GetManifestResourceInfo(PortableZipResourceName) != null;
+            if (!hasPkg && hasPortable)
+            {
+                return Path.Combine(Path.Combine(Path.Combine(cacheRoot, StablePortableFolderName), "runtime"), "node.exe");
+            }
+            return Path.Combine(Path.Combine(cacheRoot, StableEngineFolderName), EngineExecutableName);
         }
 
         public static string GetAppDataDirectory()
@@ -170,6 +194,38 @@ namespace AlkamelStrahaSingleExe
                    asm.GetManifestResourceInfo(PortableZipResourceName) != null;
         }
 
+        private static void TryStopStaleEngineAtPath(string targetExePath)
+        {
+            if (string.IsNullOrEmpty(targetExePath)) return;
+            try
+            {
+                string normalizedTarget = Path.GetFullPath(targetExePath);
+                string procName = Path.GetFileNameWithoutExtension(targetExePath);
+                Process[] procs = Process.GetProcessesByName(procName);
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    Process p = procs[i];
+                    try
+                    {
+                        string pPath = null;
+                        try { pPath = p.MainModule != null ? p.MainModule.FileName : null; } catch { }
+                        if (!string.IsNullOrEmpty(pPath) &&
+                            Path.GetFullPath(pPath).Equals(normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                        {
+                            p.Kill();
+                            p.WaitForExit(2500);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
         private static void CleanupOldCacheFolders(string cacheRoot, string activeFolderName)
         {
             try
@@ -179,6 +235,8 @@ namespace AlkamelStrahaSingleExe
                 {
                     string name = Path.GetFileName(dir) ?? "";
                     if (name.Equals(activeFolderName, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (name.Equals(StableEngineFolderName, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (name.Equals(StablePortableFolderName, StringComparison.OrdinalIgnoreCase)) continue;
                     try { Directory.Delete(dir, true); } catch { }
                 }
             }
@@ -199,16 +257,16 @@ namespace AlkamelStrahaSingleExe
             }
 
             string fullHash = ReadEmbeddedHash(asm);
-            string shortId = fullHash.Length > 16 ? fullHash.Substring(0, 16) : fullHash;
             string cacheRoot = GetCacheRootDirectory();
-            string runtimeDir = Path.Combine(cacheRoot, "eng-" + shortId);
+            // Fixed stable extraction folder so Windows Defender Firewall rules stay valid across restarts and updates
+            string runtimeDir = Path.Combine(cacheRoot, hasPkg ? StableEngineFolderName : StablePortableFolderName);
             string stampPath = Path.Combine(runtimeDir, StampFileName);
 
             Mutex mutex = null;
             bool lockTaken = false;
             try
             {
-                mutex = new Mutex(false, "Local\\AlkamelStrahaRuntime_" + shortId);
+                mutex = new Mutex(false, "Local\\AlkamelStrahaRuntime_Engine");
                 try
                 {
                     lockTaken = mutex.WaitOne(TimeSpan.FromSeconds(45));
@@ -220,7 +278,7 @@ namespace AlkamelStrahaSingleExe
 
                 if (hasPkg)
                 {
-                    string engineExe = Path.Combine(runtimeDir, "alkamel-engine.exe");
+                    string engineExe = Path.Combine(runtimeDir, EngineExecutableName);
                     if (File.Exists(engineExe) && File.Exists(stampPath))
                     {
                         try
@@ -229,6 +287,7 @@ namespace AlkamelStrahaSingleExe
                             if (existingStamp.Equals(fullHash, StringComparison.OrdinalIgnoreCase) &&
                                 new FileInfo(engineExe).Length > 1024 * 1024)
                             {
+                                CleanupOldCacheFolders(cacheRoot, StableEngineFolderName);
                                 return new EmbeddedEngineLaunchInfo
                                 {
                                     ExecutablePath = engineExe,
@@ -254,19 +313,32 @@ namespace AlkamelStrahaSingleExe
 
                         if (File.Exists(engineExe))
                         {
-                            try { File.Delete(engineExe); } catch { }
+                            try
+                            {
+                                File.Delete(engineExe);
+                            }
+                            catch
+                            {
+                                TryStopStaleEngineAtPath(engineExe);
+                                for (int attempt = 0; attempt < 3 && File.Exists(engineExe); attempt++)
+                                {
+                                    Thread.Sleep(250);
+                                    try { File.Delete(engineExe); } catch { }
+                                }
+                            }
                         }
+
                         if (!File.Exists(engineExe))
                         {
                             File.Move(tmpExe, engineExe);
+                            File.WriteAllText(stampPath, fullHash, new UTF8Encoding(false));
                         }
                         else
                         {
                             try { File.Delete(tmpExe); } catch { }
                         }
 
-                        File.WriteAllText(stampPath, fullHash, new UTF8Encoding(false));
-                        CleanupOldCacheFolders(cacheRoot, Path.GetFileName(runtimeDir));
+                        CleanupOldCacheFolders(cacheRoot, StableEngineFolderName);
                     }
                     catch (Exception ex)
                     {
@@ -295,6 +367,7 @@ namespace AlkamelStrahaSingleExe
                             string existingStamp = (File.ReadAllText(stampPath, Encoding.UTF8) ?? "").Trim();
                             if (existingStamp.Equals(fullHash, StringComparison.OrdinalIgnoreCase))
                             {
+                                CleanupOldCacheFolders(cacheRoot, StablePortableFolderName);
                                 return new EmbeddedEngineLaunchInfo
                                 {
                                     ExecutablePath = nodeExe,
@@ -326,7 +399,16 @@ namespace AlkamelStrahaSingleExe
 
                         if (Directory.Exists(runtimeDir))
                         {
-                            try { Directory.Delete(runtimeDir, true); } catch { }
+                            try
+                            {
+                                Directory.Delete(runtimeDir, true);
+                            }
+                            catch
+                            {
+                                TryStopStaleEngineAtPath(nodeExe);
+                                Thread.Sleep(300);
+                                try { Directory.Delete(runtimeDir, true); } catch { }
+                            }
                         }
                         if (!Directory.Exists(runtimeDir))
                         {
@@ -334,7 +416,6 @@ namespace AlkamelStrahaSingleExe
                         }
                         else
                         {
-                            // Fallback if old folder is locked: use staging dir directly
                             runtimeDir = stagingDir;
                             stampPath = Path.Combine(runtimeDir, StampFileName);
                             nodeExe = Path.Combine(Path.Combine(runtimeDir, "runtime"), "node.exe");
@@ -378,6 +459,494 @@ namespace AlkamelStrahaSingleExe
                 {
                     try { mutex.Dispose(); } catch { }
                 }
+            }
+        }
+    }
+
+    internal static class NetworkInterfaceHelper
+    {
+        private static readonly string[] VirtualOrVpnKeywords =
+        {
+            "virtual", "vmware", "vbox", "virtualbox", "hyper-v", "vethernet",
+            "wsl", "vpn", "tap-", "tap ", "wintun", "wireguard", "openvpn",
+            "zerotier", "tailscale", "hamachi", "radmin", "bluetooth", "npcap",
+            "loopback", "pseudo", "teredo", "isatap", "6to4", "docker", "podman",
+            "wi-fi direct", "wifi direct", "hotspot", "softether", "nordlynx",
+            "proton", "cloudflare", "warp", "anyconnect", "fortinet", "pulse secure",
+            "check point", "globalprotect", "wan miniport", "ras async", "km-test"
+        };
+
+        public static bool IsValidLanIpv4(string ip)
+        {
+            if (string.IsNullOrEmpty(ip)) return false;
+            string clean = ip.Trim();
+            if (clean == "0.0.0.0" || clean == "127.0.0.1" || clean.StartsWith("169.254.")) return false;
+
+            IPAddress parsed;
+            if (!IPAddress.TryParse(clean, out parsed)) return false;
+            if (parsed.AddressFamily != AddressFamily.InterNetwork) return false;
+
+            byte[] b = parsed.GetAddressBytes();
+            if (b.Length != 4) return false;
+            if (b[0] == 0) return false;
+            if (b[0] == 127) return false;
+            if (b[0] == 169 && b[1] == 254) return false;
+            if (b[0] >= 224) return false;
+            return true;
+        }
+
+        public static bool IsVirtualOrVpnInterface(NetworkInterface ni)
+        {
+            if (ni == null) return true;
+            if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel ||
+                ni.NetworkInterfaceType == NetworkInterfaceType.Ppp)
+            {
+                return true;
+            }
+
+            string combined = ((ni.Name ?? "") + " " + (ni.Description ?? "")).ToLowerInvariant();
+            for (int i = 0; i < VirtualOrVpnKeywords.Length; i++)
+            {
+                if (combined.IndexOf(VirtualOrVpnKeywords[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsEthernetType(NetworkInterfaceType t)
+        {
+            return t == NetworkInterfaceType.Ethernet ||
+                   t == NetworkInterfaceType.GigabitEthernet ||
+                   t == NetworkInterfaceType.FastEthernetT ||
+                   t == NetworkInterfaceType.FastEthernetFx ||
+                   t == NetworkInterfaceType.Ethernet3Megabit;
+        }
+
+        private static bool IsPrivateLanIpv4(string ip)
+        {
+            IPAddress parsed;
+            if (!IPAddress.TryParse(ip, out parsed) || parsed.AddressFamily != AddressFamily.InterNetwork) return false;
+            byte[] b = parsed.GetAddressBytes();
+            if (b[0] == 10) return true;
+            if (b[0] == 192 && b[1] == 168) return true;
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+            return false;
+        }
+
+        private static bool HasValidIpv4Gateway(IPInterfaceProperties props)
+        {
+            if (props == null || props.GatewayAddresses == null) return false;
+            try
+            {
+                foreach (GatewayIPAddressInformation gw in props.GatewayAddresses)
+                {
+                    if (gw != null && gw.Address != null &&
+                        gw.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        IsValidLanIpv4(gw.Address.ToString()))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static string FormatMac(string raw)
+        {
+            if (string.IsNullOrEmpty(raw) || raw.Length < 12) return "";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 12; i += 2)
+            {
+                if (i > 0) sb.Append(':');
+                sb.Append(raw.Substring(i, 2).ToLowerInvariant());
+            }
+            return sb.ToString();
+        }
+
+        public static List<NicOption> DiscoverActiveNicOptions(string preferredSavedIp)
+        {
+            List<NicOption> physicalList = new List<NicOption>();
+            List<NicOption> virtualList = new List<NicOption>();
+            HashSet<string> seenIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                    bool isVirtual = IsVirtualOrVpnInterface(ni);
+                    bool isEthernet = !isVirtual && IsEthernetType(ni.NetworkInterfaceType);
+                    bool isWifi = !isVirtual && ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211;
+                    string macRaw = ni.GetPhysicalAddress() != null ? ni.GetPhysicalAddress().ToString() : "";
+                    string macFormatted = FormatMac(macRaw);
+
+                    IPInterfaceProperties props = null;
+                    try { props = ni.GetIPProperties(); } catch { continue; }
+                    if (props == null) continue;
+                    bool hasGateway = HasValidIpv4Gateway(props);
+
+                    foreach (UnicastIPAddressInformation ua in props.UnicastAddresses)
+                    {
+                        if (ua == null || ua.Address == null) continue;
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string ip = ua.Address.ToString();
+                        if (!IsValidLanIpv4(ip)) continue;
+                        if (!seenIps.Add(ip)) continue;
+
+                        int score = 0;
+                        if (!isVirtual)
+                        {
+                            if (isEthernet) score += 500;
+                            else if (isWifi) score += 420;
+                            else score += 300;
+                        }
+                        else
+                        {
+                            score -= 300;
+                        }
+                        if (hasGateway) score += 100;
+                        if (IsPrivateLanIpv4(ip)) score += 60;
+                        if (ip.StartsWith("10.10.10.")) score += 20;
+
+                        string typeTag = isEthernet ? "Ethernet" : (isWifi ? "Wi-Fi" : (isVirtual ? "Virtual/VPN" : "LAN"));
+                        string label = string.IsNullOrEmpty(macFormatted)
+                            ? ip + "  [" + typeTag + "]  (" + ni.Name + ")"
+                            : ip + "  [" + typeTag + "]  (" + ni.Name + " - " + macFormatted + ")";
+
+                        NicOption opt = new NicOption
+                        {
+                            Ip = ip,
+                            BindAddress = ip,
+                            Label = label,
+                            InterfaceName = ni.Name,
+                            IsPhysical = !isVirtual,
+                            IsEthernet = isEthernet,
+                            IsWifi = isWifi,
+                            IsAllInterfaces = false,
+                            PriorityScore = score
+                        };
+
+                        if (!isVirtual) physicalList.Add(opt);
+                        else virtualList.Add(opt);
+                    }
+                }
+            }
+            catch { }
+
+            Comparison<NicOption> cmp = delegate(NicOption a, NicOption b)
+            {
+                int diff = b.PriorityScore.CompareTo(a.PriorityScore);
+                if (diff != 0) return diff;
+                return string.Compare(a.Ip, b.Ip, StringComparison.OrdinalIgnoreCase);
+            };
+            physicalList.Sort(cmp);
+            virtualList.Sort(cmp);
+
+            List<NicOption> result = new List<NicOption>();
+            if (physicalList.Count > 0)
+            {
+                result.AddRange(physicalList);
+                // If user explicitly saved an active virtual/VPN IP earlier, preserve it as selectable
+                if (IsValidLanIpv4(preferredSavedIp))
+                {
+                    for (int i = 0; i < virtualList.Count; i++)
+                    {
+                        if (virtualList[i].Ip.Equals(preferredSavedIp, StringComparison.OrdinalIgnoreCase))
+                        {
+                            result.Add(virtualList[i]);
+                            break;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                result.AddRange(virtualList);
+            }
+            return result;
+        }
+
+        public static void ResolveStartupSelection(
+            List<NicOption> activeNics,
+            string savedHost,
+            string savedBind,
+            out string resolvedHost,
+            out string resolvedBind,
+            out int selectedIndex)
+        {
+            selectedIndex = 0;
+
+            if (activeNics != null && activeNics.Count > 0)
+            {
+                // 1. Prefer saved IP if it is valid and currently active on an online NIC
+                if (IsValidLanIpv4(savedHost))
+                {
+                    for (int i = 0; i < activeNics.Count; i++)
+                    {
+                        if (activeNics[i].Ip.Equals(savedHost.Trim(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            resolvedHost = activeNics[i].Ip;
+                            resolvedBind = activeNics[i].Ip;
+                            selectedIndex = i;
+                            return;
+                        }
+                    }
+                }
+
+                // 2. Otherwise auto-select the highest-priority active physical Ethernet/Wi-Fi IPv4 (never 0.0.0.0)
+                resolvedHost = activeNics[0].Ip;
+                resolvedBind = activeNics[0].Ip;
+                selectedIndex = 0;
+                return;
+            }
+
+            // Fallback only if NO active IPv4 NIC exists at all on the machine
+            if (IsValidLanIpv4(savedHost))
+            {
+                resolvedHost = savedHost.Trim();
+            }
+            else
+            {
+                resolvedHost = "127.0.0.1";
+            }
+            resolvedBind = "127.0.0.1";
+            selectedIndex = 0;
+        }
+    }
+
+    internal static class WindowsFirewallHelper
+    {
+        public const string RuleManagerName = "Alkamel Straha Manager";
+        public const string RuleEngineName = "Alkamel Straha Engine";
+        public const string RulePortName = "Alkamel Straha Port";
+        private const int ErrorCancelledUac = 1223;
+
+        public static bool IsRunningAsAdministrator()
+        {
+            try
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    if (identity == null) return false;
+                    WindowsPrincipal principal = new WindowsPrincipal(identity);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string SanitizeNetshValue(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            return value.Replace("\"", "").Replace("\r", "").Replace("\n", "").Trim();
+        }
+
+        private static int RunNetsh(string arguments, out string output)
+        {
+            output = "";
+            try
+            {
+                string netshPath = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+                if (!File.Exists(netshPath)) netshPath = "netsh.exe";
+
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = netshPath,
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return -1;
+                    string stdout = p.StandardOutput.ReadToEnd();
+                    string stderr = p.StandardError.ReadToEnd();
+                    p.WaitForExit(8000);
+                    output = (stdout ?? "") + "\n" + (stderr ?? "");
+                    return p.ExitCode;
+                }
+            }
+            catch (Exception ex)
+            {
+                output = ex.Message;
+                return -1;
+            }
+        }
+
+        private static bool RuleExistsWithMatch(string ruleName, string expectedText)
+        {
+            string outText;
+            int code = RunNetsh("advfirewall firewall show rule name=\"" + SanitizeNetshValue(ruleName) + "\" verbose", out outText);
+            if (code != 0) return false;
+            if (string.IsNullOrEmpty(expectedText)) return true;
+            return outText.IndexOf(expectedText, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool AreRulesConfigured(string managerExePath, string engineExePath, int port)
+        {
+            string safeManager = SanitizeNetshValue(managerExePath);
+            string safeEngine = SanitizeNetshValue(engineExePath);
+            if (!string.IsNullOrEmpty(safeManager) && !RuleExistsWithMatch(RuleManagerName, safeManager))
+            {
+                return false;
+            }
+            if (!string.IsNullOrEmpty(safeEngine) && !RuleExistsWithMatch(RuleEngineName, safeEngine))
+            {
+                return false;
+            }
+            if (!RuleExistsWithMatch(RulePortName, port.ToString()))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        public static bool ApplyPermanentRules(string managerExePath, string engineExePath, int port, out string errorMsg)
+        {
+            errorMsg = null;
+            if (!(port == 80 || (port >= 1024 && port <= 65535)))
+            {
+                errorMsg = "رقم المنفذ غير صالح لإعداد جدار الحماية.";
+                return false;
+            }
+
+            string safeManager = SanitizeNetshValue(managerExePath);
+            string safeEngine = SanitizeNetshValue(engineExePath);
+            string outText;
+
+            if (!string.IsNullOrEmpty(safeManager))
+            {
+                RunNetsh("advfirewall firewall delete rule name=\"" + RuleManagerName + "\"", out outText);
+                int c1 = RunNetsh(
+                    "advfirewall firewall add rule name=\"" + RuleManagerName + "\" dir=in action=allow program=\"" + safeManager + "\" enable=yes profile=any description=\"Allow Alkamel Straha Server Manager\"",
+                    out outText
+                );
+                if (c1 != 0)
+                {
+                    errorMsg = "تعذر إضافة قاعدة جدار الحماية للبرنامج الرئيسي Alkamel-Straha.exe.";
+                    return false;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(safeEngine))
+            {
+                RunNetsh("advfirewall firewall delete rule name=\"" + RuleEngineName + "\"", out outText);
+                int c2 = RunNetsh(
+                    "advfirewall firewall add rule name=\"" + RuleEngineName + "\" dir=in action=allow program=\"" + safeEngine + "\" enable=yes profile=any description=\"Allow Alkamel Straha Embedded Server Engine\"",
+                    out outText
+                );
+                if (c2 != 0)
+                {
+                    errorMsg = "تعذر إضافة قاعدة جدار الحماية للمحرك المدمج alkamel-engine.exe.";
+                    return false;
+                }
+            }
+
+            RunNetsh("advfirewall firewall delete rule name=\"" + RulePortName + "\"", out outText);
+            int c3 = RunNetsh(
+                "advfirewall firewall add rule name=\"" + RulePortName + "\" dir=in action=allow protocol=TCP localport=" + port + " enable=yes profile=any description=\"Allow Alkamel Straha Server TCP Port " + port + "\"",
+                out outText
+            );
+            if (c3 != 0)
+            {
+                errorMsg = "تعذر إضافة قاعدة المنفذ TCP " + port + " في جدار الحماية.";
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool EnsureRulesSilentlyIfElevated(string managerExePath, string engineExePath, int port)
+        {
+            try
+            {
+                if (AreRulesConfigured(managerExePath, engineExePath, port)) return true;
+                if (!IsRunningAsAdministrator()) return false;
+                string err;
+                return ApplyPermanentRules(managerExePath, engineExePath, port, out err);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool RequestElevatedSetup(string engineExePath, int port, out bool userCancelled, out string message)
+        {
+            userCancelled = false;
+            message = "";
+
+            if (IsRunningAsAdministrator())
+            {
+                string err;
+                if (ApplyPermanentRules(Application.ExecutablePath, engineExePath, port, out err))
+                {
+                    message = "تم تفعيل قواعد جدار حماية Windows بنجاح لبرنامج Alkamel-Straha.exe والمحرك المدمج والمنفذ " + port + " ولن تتكرر تحذيرات الجدار الناري.";
+                    return true;
+                }
+                message = err ?? "تعذر إضافة قواعد جدار الحماية.";
+                return false;
+            }
+
+            try
+            {
+                string safeEngine = SanitizeNetshValue(engineExePath);
+                string args = "--setup-firewall --port " + port;
+                if (!string.IsNullOrEmpty(safeEngine))
+                {
+                    args = args + " --engine-path \"" + safeEngine + "\"";
+                }
+
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = Application.ExecutablePath,
+                    Arguments = args,
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                using (Process proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                    {
+                        message = "تعذر تشغيل أداة إعداد جدار الحماية.";
+                        return false;
+                    }
+                    proc.WaitForExit(30000);
+                    if (proc.ExitCode == 0)
+                    {
+                        message = "تم تفعيل قواعد جدار حماية Windows بنجاح لبرنامج Alkamel-Straha.exe والمحرك المدمج والمنفذ " + port + " ولن تتكرر تحذيرات الجدار الناري.";
+                        return true;
+                    }
+                    message = "لم تكتمل إضافة قواعد جدار الحماية. يمكنك تشغيل configure-firewall.bat كمسؤول.";
+                    return false;
+                }
+            }
+            catch (Win32Exception wex)
+            {
+                if (wex.NativeErrorCode == ErrorCancelledUac)
+                {
+                    userCancelled = true;
+                    message = "تم إلغاء طلب صلاحية المسؤول (UAC). سيستمر السيرفر بالعمل بشكل طبيعي، ويمكنك تفعيل استثناء جدار الحماية لاحقاً من زر «جدار الحماية» أو عبر configure-firewall.bat.";
+                    return false;
+                }
+                message = "تعذر طلب صلاحية المسؤول لإعداد جدار الحماية: " + wex.Message;
+                return false;
+            }
+            catch (Exception ex)
+            {
+                message = "تعذر إعداد جدار الحماية: " + ex.Message;
+                return false;
             }
         }
     }
@@ -449,6 +1018,9 @@ namespace AlkamelStrahaSingleExe
                     {
                         Match mh = Regex.Match(line, "^\\s*SERVER_HOST\\s*=\\s*(.+)$");
                         if (mh.Success) host = mh.Groups[1].Value.Trim().Trim('"', '\'');
+
+                        Match mb = Regex.Match(line, "^\\s*BIND_HOST\\s*=\\s*(.+)$");
+                        if (mb.Success) bindAddress = mb.Groups[1].Value.Trim().Trim('"', '\'');
 
                         Match mp = Regex.Match(line, "^\\s*PORT\\s*=\\s*(\\d{1,5})\\s*$");
                         int ep;
@@ -524,6 +1096,10 @@ namespace AlkamelStrahaSingleExe
                     if (Regex.IsMatch(raw, "^\\s*SERVER_HOST\\s*=", RegexOptions.Multiline))
                     {
                         raw = Regex.Replace(raw, "^\\s*SERVER_HOST\\s*=.*$", "SERVER_HOST=" + host, RegexOptions.Multiline);
+                    }
+                    if (Regex.IsMatch(raw, "^\\s*BIND_HOST\\s*=", RegexOptions.Multiline))
+                    {
+                        raw = Regex.Replace(raw, "^\\s*BIND_HOST\\s*=.*$", "BIND_HOST=" + bindAddress, RegexOptions.Multiline);
                     }
                     File.WriteAllText(envPath, raw, new UTF8Encoding(false));
                 }
@@ -698,11 +1274,12 @@ namespace AlkamelStrahaSingleExe
         private EmbeddedEngineLaunchInfo _engineInfo;
         private Process _serverProcess;
         private int _activePort = 3000;
-        private string _activeHost = "10.10.10.10";
-        private string _activeBind = "0.0.0.0";
+        private string _activeHost = "";
+        private string _activeBind = "";
         private bool _isRunning;
         private bool _intentionalStop;
         private bool _isPreparingEngine;
+        private bool _suppressNicEvents;
 
         private readonly Label _statusBadge;
         private readonly Label _engineInfoLabel;
@@ -710,6 +1287,8 @@ namespace AlkamelStrahaSingleExe
         private readonly Button _applyPortBtn;
         private readonly Label _portWarnLabel;
         private readonly ComboBox _nicCombo;
+        private readonly Button _firewallBtn;
+        private readonly Label _nicHintLabel;
         private readonly SplitActionButton _btnToggleServer;
         private readonly SplitActionButton _btnOpenMagazine;
         private readonly SplitActionButton _btnOpenAdmin;
@@ -858,8 +1437,8 @@ namespace AlkamelStrahaSingleExe
 
             RoundedPanel portBox = new RoundedPanel
             {
-                Location = new Point(118, 192),
-                Size = new Size(ClientSize.Width - 146, 40),
+                Location = new Point(132, 192),
+                Size = new Size(ClientSize.Width - 160, 40),
                 CornerRadius = 6,
                 FillColor = Color.FromArgb(16, 19, 25),
                 BorderColor = Color.FromArgb(46, 53, 66)
@@ -888,7 +1467,7 @@ namespace AlkamelStrahaSingleExe
                 ForeColor = Color.White,
                 BackColor = Color.FromArgb(99, 102, 241),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(82, 40),
+                Size = new Size(96, 40),
                 Location = new Point(28, 192),
                 Cursor = Cursors.Hand
             };
@@ -921,7 +1500,7 @@ namespace AlkamelStrahaSingleExe
             };
             Controls.Add(_portWarnLabel);
 
-            // 4. Network Interface Card Selector (كرت الشبكة)
+            // 4. Network Interface Card Selector (كرت الشبكة) + Firewall Setup Button
             Label nicLabel = new Label
             {
                 Text = "كرت الشبكة  Network Interface Card",
@@ -934,10 +1513,25 @@ namespace AlkamelStrahaSingleExe
             };
             Controls.Add(nicLabel);
 
+            _firewallBtn = new Button
+            {
+                Text = "جدار الحماية",
+                Font = new Font("Segoe UI", 9.2f, FontStyle.Bold),
+                ForeColor = Color.White,
+                BackColor = Color.FromArgb(51, 65, 85),
+                FlatStyle = FlatStyle.Flat,
+                Size = new Size(96, 40),
+                Location = new Point(28, 312),
+                Cursor = Cursors.Hand
+            };
+            _firewallBtn.FlatAppearance.BorderSize = 0;
+            _firewallBtn.Click += (s, e) => HandleFirewallButtonClick();
+            Controls.Add(_firewallBtn);
+
             RoundedPanel nicBox = new RoundedPanel
             {
-                Location = new Point(28, 312),
-                Size = new Size(ClientSize.Width - 56, 40),
+                Location = new Point(132, 312),
+                Size = new Size(ClientSize.Width - 160, 40),
                 CornerRadius = 6,
                 FillColor = Color.FromArgb(16, 19, 25),
                 BorderColor = Color.FromArgb(46, 53, 66)
@@ -948,27 +1542,35 @@ namespace AlkamelStrahaSingleExe
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(16, 19, 25),
                 ForeColor = Color.White,
-                Font = new Font("Consolas", 10.5f, FontStyle.Regular),
+                Font = new Font("Consolas", 10f, FontStyle.Regular),
                 Location = new Point(10, 8),
                 Width = nicBox.Width - 20
             };
             PopulateNetworkInterfaces();
             _nicCombo.SelectedIndexChanged += (s, e) =>
             {
+                if (_suppressNicEvents) return;
                 NicOption chosen = _nicCombo.SelectedItem as NicOption;
                 if (chosen != null)
                 {
+                    bool changed = !string.Equals(_activeHost, chosen.Ip, StringComparison.OrdinalIgnoreCase) ||
+                                   !string.Equals(_activeBind, chosen.BindAddress, StringComparison.OrdinalIgnoreCase);
                     _activeHost = chosen.Ip;
                     _activeBind = chosen.BindAddress;
+                    ManagerSettingsStore.Save(_baseDir, _activeHost, _activeBind, _activePort);
                     UpdateFooterUrl();
+                    if (changed && _isRunning && !_isPreparingEngine)
+                    {
+                        ApplyNetworkSettingsAndRestart();
+                    }
                 }
             };
             nicBox.Controls.Add(_nicCombo);
             Controls.Add(nicBox);
 
-            Label nicHint = new Label
+            _nicHintLabel = new Label
             {
-                Text = "اختر كرت الشبكة الذي تريد من النظام الاستجابة له",
+                Text = "يتم اختيار كرت الشبكة الفعلي النشط تلقائياً (يمكنك تغييره يدوياً وحفظه)",
                 Font = new Font("Segoe UI", 8.8f, FontStyle.Regular),
                 ForeColor = Color.FromArgb(148, 163, 184),
                 AutoSize = false,
@@ -976,7 +1578,7 @@ namespace AlkamelStrahaSingleExe
                 Location = new Point(28, 356),
                 TextAlign = ContentAlignment.MiddleRight
             };
-            Controls.Add(nicHint);
+            Controls.Add(_nicHintLabel);
 
             // 5. Three Split-Icon Bottom Buttons
             int btnY = 390;
@@ -1032,6 +1634,7 @@ namespace AlkamelStrahaSingleExe
             _toolTip.SetToolTip(_btnOpenAdmin, "فتح لوحة التحكم (تشغّل السيرفر المدمج تلقائياً عند الحاجة)");
             _toolTip.SetToolTip(_btnOpenMagazine, "فتح واجهة استراحة الكامل (أو صفحة الصيانة عند توقف السيرفر)");
             _toolTip.SetToolTip(_btnToggleServer, "تشغيل أو إيقاف خادم استراحة الكامل المدمج");
+            _toolTip.SetToolTip(_firewallBtn, "إضافة قواعد دائمة في جدار حماية Windows لبرنامج Alkamel-Straha.exe والمحرك المدمج والمنفذ لمنع تكرار التحذيرات");
 
             // 6. Active URL Strip at Bottom
             _urlFooterLabel = new Label
@@ -1163,76 +1766,133 @@ namespace AlkamelStrahaSingleExe
 
         private void PopulateNetworkInterfaces()
         {
-            _nicCombo.Items.Clear();
-            List<NicOption> items = new List<NicOption>();
-            HashSet<string> seenIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
+            _suppressNicEvents = true;
             try
             {
-                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                _nicCombo.Items.Clear();
+                List<NicOption> activeNics = NetworkInterfaceHelper.DiscoverActiveNicOptions(_activeHost);
+
+                string resolvedHost;
+                string resolvedBind;
+                int selectedIndex;
+                NetworkInterfaceHelper.ResolveStartupSelection(
+                    activeNics,
+                    _activeHost,
+                    _activeBind,
+                    out resolvedHost,
+                    out resolvedBind,
+                    out selectedIndex
+                );
+
+                _activeHost = resolvedHost;
+                _activeBind = resolvedBind;
+
+                List<NicOption> items = new List<NicOption>();
+                items.AddRange(activeNics);
+
+                if (items.Count == 0)
                 {
-                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-
-                    string macRaw = ni.GetPhysicalAddress() != null ? ni.GetPhysicalAddress().ToString() : "";
-                    string macFormatted = FormatMac(macRaw);
-
-                    IPInterfaceProperties props = ni.GetIPProperties();
-                    foreach (UnicastIPAddressInformation ua in props.UnicastAddresses)
+                    items.Add(new NicOption
                     {
-                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                        string ip = ua.Address.ToString();
-                        if (ip.StartsWith("169.254.") || ip == "127.0.0.1") continue;
-                        if (!seenIps.Add(ip)) continue;
+                        Ip = _activeHost,
+                        BindAddress = _activeBind,
+                        Label = _activeHost + "  (الجهاز المحلي - لا يوجد كرت شبكة نشط)",
+                        IsPhysical = false,
+                        IsAllInterfaces = false
+                    });
+                    selectedIndex = 0;
+                }
 
-                        string label = string.IsNullOrEmpty(macFormatted)
-                            ? ip + "  (" + ni.Name + ")"
-                            : macFormatted + " - " + ip + "  (" + ni.Name + ")";
-                        items.Add(new NicOption { Ip = ip, BindAddress = ip, Label = label });
+                // Keep 0.0.0.0 strictly as an optional manual choice at the bottom (never auto-selected on startup)
+                items.Add(new NicOption
+                {
+                    Ip = NetworkInterfaceHelper.IsValidLanIpv4(_activeHost) ? _activeHost : "127.0.0.1",
+                    BindAddress = "0.0.0.0",
+                    Label = "0.0.0.0 - جميع كروت الشبكة (خيار يدوي)",
+                    IsPhysical = false,
+                    IsAllInterfaces = true
+                });
+
+                for (int i = 0; i < items.Count; i++)
+                {
+                    _nicCombo.Items.Add(items[i]);
+                }
+
+                if (_nicCombo.Items.Count > 0)
+                {
+                    if (selectedIndex < 0 || selectedIndex >= _nicCombo.Items.Count) selectedIndex = 0;
+                    _nicCombo.SelectedIndex = selectedIndex;
+                    NicOption chosen = _nicCombo.SelectedItem as NicOption;
+                    if (chosen != null)
+                    {
+                        _activeHost = chosen.Ip;
+                        _activeBind = chosen.BindAddress;
                     }
                 }
             }
-            catch { }
-
-            if (!string.IsNullOrEmpty(_activeHost) && _activeHost != "0.0.0.0" && !seenIps.Contains(_activeHost))
+            finally
             {
-                items.Insert(0, new NicOption
-                {
-                    Ip = _activeHost,
-                    BindAddress = "0.0.0.0",
-                    Label = _activeHost + "  (العنوان المحفوظ - استماع تلقائي)"
-                });
+                _suppressNicEvents = false;
             }
-
-            items.Add(new NicOption
-            {
-                Ip = string.IsNullOrEmpty(_activeHost) ? "127.0.0.1" : _activeHost,
-                BindAddress = "0.0.0.0",
-                Label = "0.0.0.0 - جميع كروت الشبكة (All Interfaces)"
-            });
-
-            int selectedIndex = 0;
-            for (int i = 0; i < items.Count; i++)
-            {
-                _nicCombo.Items.Add(items[i]);
-                if (items[i].Ip == _activeHost)
-                {
-                    selectedIndex = i;
-                }
-            }
-            if (_nicCombo.Items.Count > 0) _nicCombo.SelectedIndex = selectedIndex;
         }
 
-        private static string FormatMac(string raw)
+        private void EnsureFirewallSilentlyAndRefreshUi()
         {
-            if (string.IsNullOrEmpty(raw) || raw.Length < 12) return "";
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < 12; i += 2)
+            try
             {
-                if (i > 0) sb.Append(':');
-                sb.Append(raw.Substring(i, 2).ToLowerInvariant());
+                string enginePath = (_engineInfo != null && !string.IsNullOrEmpty(_engineInfo.ExecutablePath))
+                    ? _engineInfo.ExecutablePath
+                    : EmbeddedServerRuntime.GetStableEngineExecutablePath();
+
+                bool ok = WindowsFirewallHelper.EnsureRulesSilentlyIfElevated(
+                    Application.ExecutablePath,
+                    enginePath,
+                    _activePort
+                );
+                UpdateFirewallButtonAppearance(ok);
             }
-            return sb.ToString();
+            catch { }
+        }
+
+        private void UpdateFirewallButtonAppearance(bool rulesReady)
+        {
+            if (_firewallBtn == null || _firewallBtn.IsDisposed) return;
+            if (rulesReady)
+            {
+                _firewallBtn.Text = "الجدار \u2713";
+                _firewallBtn.BackColor = Color.FromArgb(21, 128, 61);
+                if (_toolTip != null)
+                {
+                    _toolTip.SetToolTip(_firewallBtn, "قواعد جدار حماية Windows مفعلة للبرنامج والمحرك المدمج على المنفذ " + _activePort + " (اضغط لإعادة التحقق/التحديث)");
+                }
+            }
+            else
+            {
+                _firewallBtn.Text = "جدار الحماية";
+                _firewallBtn.BackColor = Color.FromArgb(51, 65, 85);
+                if (_toolTip != null)
+                {
+                    _toolTip.SetToolTip(_firewallBtn, "اضغط لإضافة قواعد دائمة في جدار حماية Windows لبرنامج Alkamel-Straha.exe والمحرك المدمج والمنفذ لمنع تكرار التحذيرات");
+                }
+            }
+        }
+
+        private void HandleFirewallButtonClick()
+        {
+            int targetPort = GetEffectivePort();
+            string enginePath = (_engineInfo != null && !string.IsNullOrEmpty(_engineInfo.ExecutablePath))
+                ? _engineInfo.ExecutablePath
+                : EmbeddedServerRuntime.GetStableEngineExecutablePath();
+
+            bool cancelled;
+            string msg;
+            bool ok = WindowsFirewallHelper.RequestElevatedSetup(enginePath, targetPort, out cancelled, out msg);
+            UpdateFirewallButtonAppearance(ok || WindowsFirewallHelper.AreRulesConfigured(Application.ExecutablePath, enginePath, targetPort));
+
+            MessageBoxIcon icon = ok
+                ? MessageBoxIcon.Information
+                : (cancelled ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            MessageBox.Show(msg, "جدار حماية Windows — استراحة الكامل", MessageBoxButtons.OK, icon);
         }
 
         private bool TryParseSelectedPort(out int port, out string errorMsg)
@@ -1253,15 +1913,40 @@ namespace AlkamelStrahaSingleExe
             reason = null;
             if (_isRunning && port == _activePort) return true;
 
+            IPAddress bindAddr = IPAddress.Any;
+            IPAddress parsed;
+            if (!string.IsNullOrEmpty(_activeBind) &&
+                _activeBind != "0.0.0.0" &&
+                IPAddress.TryParse(_activeBind, out parsed) &&
+                parsed.AddressFamily == AddressFamily.InterNetwork)
+            {
+                bindAddr = parsed;
+            }
+
             TcpListener listener = null;
             try
             {
-                listener = new TcpListener(IPAddress.Any, port);
+                listener = new TcpListener(bindAddr, port);
                 listener.Start();
                 return true;
             }
             catch (SocketException ex)
             {
+                if (ex.SocketErrorCode == SocketError.AddressNotAvailable && !bindAddr.Equals(IPAddress.Any))
+                {
+                    try { if (listener != null) listener.Stop(); } catch { }
+                    listener = null;
+                    try
+                    {
+                        listener = new TcpListener(IPAddress.Any, port);
+                        listener.Start();
+                        return true;
+                    }
+                    catch (SocketException ex2)
+                    {
+                        ex = ex2;
+                    }
+                }
                 if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
                 {
                     reason = "تنبيه تعارض: المنفذ " + port + " مشغول ببرنامج آخر — اختر منفذاً آخر مثل 3000 أو 8080 أو 8090 أو 9090.";
@@ -1351,6 +2036,7 @@ namespace AlkamelStrahaSingleExe
             ManagerSettingsStore.Save(_baseDir, _activeHost, _activeBind, _activePort);
             StopServerProcess();
             StartServerProcess();
+            EnsureFirewallSilentlyAndRefreshUi();
         }
 
         private void StartServerProcess()
@@ -1391,6 +2077,9 @@ namespace AlkamelStrahaSingleExe
                 }
 
                 _engineInfoLabel.Text = _engineInfo.ModeLabel + " — البيانات في: " + _baseDir;
+
+                // Ensure firewall rules exist before binding socket when running elevated, and refresh firewall button state
+                EnsureFirewallSilentlyAndRefreshUi();
 
                 _intentionalStop = false;
                 ProcessStartInfo psi = new ProcessStartInfo
@@ -1797,6 +2486,32 @@ namespace AlkamelStrahaSingleExe
 
     internal static class Program
     {
+        private static int RunFirewallSetupMode(string baseDir, int? cliPort, string explicitEnginePath)
+        {
+            string host = "";
+            string bind = "";
+            int port = 3000;
+            ManagerSettingsStore.Load(baseDir, ref host, ref bind, ref port);
+            if (cliPort.HasValue && (cliPort.Value == 80 || (cliPort.Value >= 1024 && cliPort.Value <= 65535)))
+            {
+                port = cliPort.Value;
+            }
+
+            string enginePath = explicitEnginePath;
+            if (string.IsNullOrEmpty(enginePath))
+            {
+                enginePath = EmbeddedServerRuntime.GetStableEngineExecutablePath();
+            }
+
+            string fwErr;
+            bool ok = WindowsFirewallHelper.ApplyPermanentRules(Application.ExecutablePath, enginePath, port, out fwErr);
+            if (!ok && !string.IsNullOrEmpty(fwErr))
+            {
+                try { Console.Error.WriteLine(fwErr); } catch { }
+            }
+            return ok ? 0 : 1;
+        }
+
         private static int RunHeadless(string baseDir, string[] args, int? cliPort)
         {
             string err;
@@ -1807,14 +2522,31 @@ namespace AlkamelStrahaSingleExe
                 return 1;
             }
 
-            string host = "10.10.10.10";
-            string bind = "0.0.0.0";
+            string host = "";
+            string bind = "";
             int port = 3000;
             ManagerSettingsStore.Load(baseDir, ref host, ref bind, ref port);
             if (cliPort.HasValue && (cliPort.Value == 80 || (cliPort.Value >= 1024 && cliPort.Value <= 65535)))
             {
                 port = cliPort.Value;
             }
+
+            List<NicOption> activeNics = NetworkInterfaceHelper.DiscoverActiveNicOptions(host);
+            string resolvedHost;
+            string resolvedBind;
+            int chosenIdx;
+            NetworkInterfaceHelper.ResolveStartupSelection(
+                activeNics,
+                host,
+                bind,
+                out resolvedHost,
+                out resolvedBind,
+                out chosenIdx
+            );
+            host = resolvedHost;
+            bind = resolvedBind;
+
+            WindowsFirewallHelper.EnsureRulesSilentlyIfElevated(Application.ExecutablePath, engine.ExecutablePath, port);
 
             ProcessStartInfo psi = new ProcessStartInfo
             {
@@ -1853,6 +2585,8 @@ namespace AlkamelStrahaSingleExe
         {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             bool headless = false;
+            bool setupFirewall = false;
+            string explicitEnginePath = null;
             int? cliPort = null;
 
             for (int i = 0; i < args.Length; i++)
@@ -1864,6 +2598,14 @@ namespace AlkamelStrahaSingleExe
                 {
                     headless = true;
                 }
+                else if (a.Equals("--setup-firewall", StringComparison.OrdinalIgnoreCase))
+                {
+                    setupFirewall = true;
+                }
+                else if (a.Equals("--engine-path", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    explicitEnginePath = (args[++i] ?? "").Trim().Trim('"');
+                }
                 else if ((a == "--port" || a == "-p") && i + 1 < args.Length)
                 {
                     int p;
@@ -1874,6 +2616,11 @@ namespace AlkamelStrahaSingleExe
                     int p;
                     if (int.TryParse(a.Substring(7), out p)) cliPort = p;
                 }
+            }
+
+            if (setupFirewall)
+            {
+                return RunFirewallSetupMode(baseDir, cliPort, explicitEnginePath);
             }
 
             if (headless)
