@@ -1248,32 +1248,37 @@ const SUBTITLE_EXTS_SET = new Set(['.srt', '.vtt', '.ass', '.ssa', '.sub']);
 function discoverSiblingSubtitlesForVideo(item) {
   if (!item || item.item_type !== 'video' || !item.full_path) return [];
   const norm = normalizeDiskPath(item.full_path);
-  if (!norm || !isDiskPathAuthorized(norm) || !fs.existsSync(norm)) return [];
+  if (!norm || !isDiskPathAuthorized(norm) || !cachedFileExists(norm)) return [];
   try {
     const dir = path.dirname(norm);
     if (!isDiskPathAuthorized(dir)) return [];
+    const dirSubs = getCachedQuery(`dir_subtitles:${dir}`, () => {
+      try {
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        const list = [];
+        for (const ent of entries) {
+          if (!ent.isFile()) continue;
+          const ext = path.extname(ent.name).toLowerCase();
+          if (!SUBTITLE_EXTS_SET.has(ext)) continue;
+          const full = path.join(dir, ent.name);
+          if (!isDiskPathAuthorized(full)) continue;
+          list.push({
+            name: ent.name,
+            displayName: cleanDisplayTitle(ent.name),
+            path: full,
+            ext,
+            base: path.basename(ent.name, ext).toLowerCase()
+          });
+        }
+        return list.sort((a, b) => naturalCompare(a.name, b.name));
+      } catch (_e) {
+        return [];
+      }
+    }, 15000);
+    if (!dirSubs.length) return [];
     const videoBase = path.basename(norm, path.extname(norm)).toLowerCase();
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    const allSubs = [];
-    for (const ent of entries) {
-      if (!ent.isFile()) continue;
-      const ext = path.extname(ent.name).toLowerCase();
-      if (!SUBTITLE_EXTS_SET.has(ext)) continue;
-      const full = path.join(dir, ent.name);
-      if (!isDiskPathAuthorized(full)) continue;
-      const base = path.basename(ent.name, ext).toLowerCase();
-      const matchesBase = base === videoBase || base.startsWith(`${videoBase}.`) || base.startsWith(`${videoBase}_`);
-      allSubs.push({
-        name: ent.name,
-        displayName: cleanDisplayTitle(ent.name),
-        path: full,
-        ext,
-        matchesBase
-      });
-    }
-    const matched = allSubs.filter((s) => s.matchesBase);
-    const chosen = matched.length > 0 ? matched : allSubs;
-    return chosen.sort((a, b) => naturalCompare(a.name, b.name));
+    const matched = dirSubs.filter((s) => s.base === videoBase || s.base.startsWith(`${videoBase}.`) || s.base.startsWith(`${videoBase}_`));
+    return matched.length > 0 ? matched : dirSubs;
   } catch (_e) {
     return [];
   }
@@ -1400,6 +1405,7 @@ function serializeMovieAssets(item, allowDownloads) {
 }
 
 function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {}) {
+  const isLight = Boolean(extra && extra.light);
   const poster = getItemPosterInfo(item, parentItem, sectionRow);
   const displayTitle = String(item.custom_title || '').trim() || item.title;
   const globalAllowDl = getCachedSetting('global_allow_downloads', '1') !== '0';
@@ -1407,7 +1413,33 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
   const allowDownloads = globalAllowDl && secAllowDl;
   const hasDiskFile = Boolean(item.full_path && item.item_type !== 'folder');
   const hasExternalUrl = Boolean(item.external_url);
-  const movieAssets = serializeMovieAssets(item, allowDownloads);
+  let movieAssets = null;
+  let lightVideoCount = 0;
+  let lightSubtitleCount = 0;
+  let effectiveFilePath = item.full_path || '';
+  let effectiveFileSize = Number(item.file_size || 0);
+
+  if (!isLight) {
+    movieAssets = serializeMovieAssets(item, allowDownloads);
+    if (item.item_type === 'movie' && movieAssets && movieAssets.videos.length > 0) {
+      const activeVid = movieAssets.videos[movieAssets.selectedVideoIndex] || movieAssets.videos[0];
+      if (activeVid) {
+        if (!effectiveFileSize && activeVid.size) effectiveFileSize = Number(activeVid.size || 0);
+        if (!effectiveFilePath && item.selected_video_path) effectiveFilePath = item.selected_video_path;
+      }
+    }
+  } else if (item.item_type === 'movie' && item.media_assets_json) {
+    const parsed = parseMovieAssetsJson(item.media_assets_json);
+    lightVideoCount = parsed.videos.length;
+    lightSubtitleCount = parsed.subtitles.length;
+    if (!effectiveFileSize && parsed.videos.length > 0) {
+      effectiveFileSize = Number(parsed.videos[0].size || 0);
+    }
+    if (!effectiveFilePath && item.selected_video_path) {
+      effectiveFilePath = item.selected_video_path;
+    }
+  }
+
   const isPlayable = item.item_type === 'movie' || item.item_type === 'video' || item.item_type === 'audio';
   const releaseYear = item.release_year !== undefined && item.release_year !== null && Number.isFinite(Number(item.release_year))
     ? Number(item.release_year)
@@ -1426,15 +1458,6 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
     : (extra?.favoriteIds instanceof Set ? extra.favoriteIds.has(Number(item.id)) : false);
 
   const allowedExtSetting = getAllowedDownloadExtensionsSetting();
-  let effectiveFilePath = item.full_path || '';
-  let effectiveFileSize = Number(item.file_size || 0);
-  if (item.item_type === 'movie' && movieAssets && movieAssets.videos.length > 0) {
-    const activeVid = movieAssets.videos[movieAssets.selectedVideoIndex] || movieAssets.videos[0];
-    if (activeVid) {
-      if (!effectiveFileSize && activeVid.size) effectiveFileSize = Number(activeVid.size || 0);
-      if (!effectiveFilePath && item.selected_video_path) effectiveFilePath = item.selected_video_path;
-    }
-  }
   const extCheckTarget = effectiveFilePath || (item.extension ? `file${item.extension}` : '');
   const dlPerm = hasDiskFile && extCheckTarget
     ? evaluateDownloadPermission(extCheckTarget, allowedExtSetting)
@@ -1448,6 +1471,8 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
 
   return {
     kind: 'item',
+    subtitleCount: lightSubtitleCount,
+    videoCount: lightVideoCount,
     id: item.id,
     itemId: item.id,
     sectionId: item.section_id,
@@ -2390,88 +2415,76 @@ function getHomeMostViewedShowcase(authUser, ownerKey = '', { limit = 4 } = {}) 
   const { allowedIds, sectionMap } = scope;
   if (allowedIds.length === 0) return { items: [] };
 
-  const agg = getAggregatedViewsCache();
-  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
-  const candidates = [];
+  const scopeKey = `mv_home:${allowedIds.join(',')}:${safeLimit}`;
+  const baseItems = getCachedQuery(scopeKey, () => {
+    const agg = getAggregatedViewsCache();
+    const candidates = [];
 
-  // 1) Visible allowed sections with positive total aggregated views
-  for (const sid of allowedIds) {
-    const secRow = sectionMap.get(sid);
-    if (!secRow) continue;
-    const totalViews = Number(agg.sectionTotalViews.get(sid) || 0);
-    if (totalViews <= 0) continue;
-    const latestMs = Math.max(
-      Number(agg.sectionRollupLatestMs.get(sid) || 0),
-      parseIsoMs(secRow.created_at)
-    );
-    candidates.push({
-      kind: 'section',
-      id: sid,
-      totalViews,
-      latestMs,
-      row: secRow
-    });
-  }
+    for (const sid of allowedIds) {
+      const secRow = sectionMap.get(sid);
+      if (!secRow) continue;
+      const totalViews = Number(agg.sectionTotalViews.get(sid) || 0);
+      if (totalViews <= 0) continue;
+      const latestMs = Math.max(
+        Number(agg.sectionRollupLatestMs.get(sid) || 0),
+        parseIsoMs(secRow.created_at)
+      );
+      candidates.push({ kind: 'section', id: sid, totalViews, latestMs, row: secRow });
+    }
 
-  // 2) Visible top-level series/collection folders inside allowed sections (excludes individual movies/episodes)
-  const ph = allowedIds.map(() => '?').join(', ');
-  const folderRows = db.prepare(`
-    SELECT i.* FROM library_items i
-    WHERE i.is_hidden = 0
-      AND i.item_type = 'folder'
-      AND i.parent_item_id IS NULL
-      AND i.section_id IN (${ph})
-  `).all(...allowedIds);
+    const ph = allowedIds.map(() => '?').join(', ');
+    const folderRows = db.prepare(`
+      SELECT i.* FROM library_items i
+      WHERE i.is_hidden = 0
+        AND i.item_type = 'folder'
+        AND i.parent_item_id IS NULL
+        AND i.section_id IN (${ph})
+    `).all(...allowedIds);
 
-  for (const fRow of folderRows) {
-    const fid = Number(fRow.id);
-    const sRow = sectionMap.get(Number(fRow.section_id));
-    if (!sRow) continue;
-    const totalViews = Number(agg.folderTotalViews.get(fid) || 0);
-    if (totalViews <= 0) continue;
-    const latestMs = Math.max(
-      Number(agg.folderLatestMs.get(fid) || 0),
-      Number(fRow.latest_activity_ms || 0)
-    );
-    candidates.push({
-      kind: 'folder',
-      id: fid,
-      totalViews,
-      latestMs,
-      row: fRow,
-      sectionRow: sRow
-    });
-  }
+    for (const fRow of folderRows) {
+      const fid = Number(fRow.id);
+      const sRow = sectionMap.get(Number(fRow.section_id));
+      if (!sRow) continue;
+      const totalViews = Number(agg.folderTotalViews.get(fid) || 0);
+      if (totalViews <= 0) continue;
+      const latestMs = Math.max(
+        Number(agg.folderLatestMs.get(fid) || 0),
+        Number(fRow.latest_activity_ms || 0)
+      );
+      candidates.push({ kind: 'folder', id: fid, totalViews, latestMs, row: fRow, sectionRow: sRow });
+    }
 
-  candidates.sort((a, b) => (
-    (b.totalViews - a.totalViews)
-    || (b.latestMs - a.latestMs)
-    || (b.id - a.id)
-  ));
+    candidates.sort((a, b) => (b.totalViews - a.totalViews) || (b.latestMs - a.latestMs) || (b.id - a.id));
 
-  const top = candidates.slice(0, safeLimit);
-  const items = top.map((entry) => {
-    if (entry.kind === 'section') {
-      const card = serializeSectionCard(entry.row, false);
+    return candidates.slice(0, safeLimit).map((entry) => {
+      if (entry.kind === 'section') {
+        const card = serializeSectionCard(entry.row, false);
+        return {
+          ...card,
+          views: entry.totalViews,
+          totalViews: entry.totalViews,
+          ownViews: Number(entry.row.views || 0),
+          mostViewedEntity: 'section'
+        };
+      }
+      const card = serializeItemCard(entry.row, entry.sectionRow, null, { light: true });
       return {
         ...card,
+        badgeLabel: entry.sectionRow && entry.sectionRow.section_type === 'series' ? 'مسلسل' : 'مجلد',
         views: entry.totalViews,
         totalViews: entry.totalViews,
         ownViews: Number(entry.row.views || 0),
-        mostViewedEntity: 'section'
+        mostViewedEntity: 'series_folder'
       };
-    }
-    const card = serializeItemCard(entry.row, entry.sectionRow, null, { favoriteIds: favSet });
-    return {
-      ...card,
-      badgeLabel: entry.sectionRow && entry.sectionRow.section_type === 'series' ? 'مسلسل' : 'مجلد',
-      views: entry.totalViews,
-      totalViews: entry.totalViews,
-      ownViews: Number(entry.row.views || 0),
-      mostViewedEntity: 'series_folder'
-    };
-  });
+    });
+  }, 15000);
 
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const items = baseItems.map((card) => (
+    card.kind === 'item'
+      ? { ...card, isFavorite: favSet.has(Number(card.id)) }
+      : card
+  ));
   return { items };
 }
 
@@ -2487,164 +2500,135 @@ function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, ca
   const { allowedIds, sectionMap } = scope;
   if (allowedIds.length === 0) return { items: [] };
 
-  const agg = getAggregatedViewsCache();
-  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
-  const ph = allowedIds.map(() => '?').join(', ');
-
-  const rows = db.prepare(`
-    SELECT i.* FROM library_items i
-    WHERE i.is_hidden = 0
-      AND i.item_type IN ('folder', 'movie', 'video')
-      AND i.section_id IN (${ph})
-  `).all(...allowedIds);
-
-  const byId = new Map();
-  const childVideoCountByFolder = new Map();
-  const childFoldersByParent = new Map();
-  for (const r of rows) {
-    const rid = Number(r.id);
-    byId.set(rid, r);
-    if (r.parent_item_id) {
-      const pid = Number(r.parent_item_id);
-      if (r.item_type === 'folder') {
-        if (!childFoldersByParent.has(pid)) childFoldersByParent.set(pid, []);
-        childFoldersByParent.get(pid).push(rid);
-      } else {
-        childVideoCountByFolder.set(pid, (childVideoCountByFolder.get(pid) || 0) + 1);
-      }
-    }
-  }
-
-  const seriesKeywordRe = /مسلسل|موسم|رمضان|انمي|أنمي|كرتون|حلق|series|season|anime/i;
-  const nonMediaSectionTypes = new Set(['apps', 'articles', 'gallery', 'audio', 'downloads']);
-
-  const isSeriesFolderRow = (folderRow, secRow) => {
-    const secType = String((secRow && secRow.section_type) || '').toLowerCase();
-    const secName = String((secRow && secRow.name) || '');
-    const title = String(folderRow.custom_title || folderRow.title || '');
-    if (secType === 'series') return true;
-    if (nonMediaSectionTypes.has(secType)) return false;
-    if (secType === 'movies') {
-      // Inside a Movies section, generic year/category folders (e.g. "2025 عربي") are NOT series;
-      // only include folders explicitly named as a series/season.
-      return seriesKeywordRe.test(title);
-    }
-    return seriesKeywordRe.test(title) || seriesKeywordRe.test(secName);
-  };
-
-  // Mark eligible series/season folders; avoid double-listing season sub-folders when parent series folder is already included
-  const rawSeriesFolderIds = new Set();
-  for (const r of rows) {
-    if (r.item_type !== 'folder') continue;
-    const secRow = sectionMap.get(Number(r.section_id));
-    if (!secRow) continue;
-    if (isSeriesFolderRow(r, secRow)) {
-      rawSeriesFolderIds.add(Number(r.id));
-    }
-  }
-
-  const includedSeriesFolderIds = new Set();
-  for (const fid of rawSeriesFolderIds) {
-    const fRow = byId.get(fid);
-    if (!fRow) continue;
-    // Skip nested season folder if an ancestor folder is already an eligible series folder
-    let ancestorIsSeries = false;
-    let cursor = fRow.parent_item_id ? Number(fRow.parent_item_id) : null;
-    const seen = new Set([fid]);
-    while (cursor && !seen.has(cursor)) {
-      seen.add(cursor);
-      if (rawSeriesFolderIds.has(cursor)) {
-        ancestorIsSeries = true;
-        break;
-      }
-      const pRow = byId.get(cursor);
-      cursor = pRow && pRow.parent_item_id ? Number(pRow.parent_item_id) : null;
-    }
-    if (!ancestorIsSeries) {
-      includedSeriesFolderIds.add(fid);
-    }
-  }
-
-  // Collect all folder IDs covered by included series folders (including nested seasons) so their child episodes are excluded
-  const coveredSeriesFolderIds = new Set();
-  const markCovered = (fid) => {
-    if (coveredSeriesFolderIds.has(fid)) return;
-    coveredSeriesFolderIds.add(fid);
-    const kids = childFoldersByParent.get(fid) || [];
-    for (const kid of kids) markCovered(kid);
-  };
-  for (const fid of includedSeriesFolderIds) markCovered(fid);
-
   const parsedYear = year !== null && year !== undefined && String(year).trim() !== ''
     ? Number.parseInt(year, 10)
     : null;
   const normCat = normalizeArabicSearchText(category || '');
-  const candidates = [];
+  const cacheKey = `mv_titles:${allowedIds.join(',')}:${normCat}:${parsedYear || ''}:${safeLimit}`;
 
-  for (const r of rows) {
-    const rid = Number(r.id);
-    const secRow = sectionMap.get(Number(r.section_id));
-    if (!secRow) continue;
+  const baseItems = getCachedQuery(cacheKey, () => {
+    const agg = getAggregatedViewsCache();
+    const ph = allowedIds.map(() => '?').join(', ');
 
-    if (normCat) {
-      const cNorm = normalizeArabicSearchText(r.category || secRow.name || '');
-      if (cNorm !== normCat && !cNorm.includes(normCat)) continue;
+    const rows = db.prepare(`
+      SELECT i.* FROM library_items i
+      WHERE i.is_hidden = 0
+        AND i.item_type IN ('folder', 'movie', 'video')
+        AND i.section_id IN (${ph})
+    `).all(...allowedIds);
+
+    const byId = new Map();
+    const childFoldersByParent = new Map();
+    for (const r of rows) {
+      const rid = Number(r.id);
+      byId.set(rid, r);
+      if (r.parent_item_id && r.item_type === 'folder') {
+        const pid = Number(r.parent_item_id);
+        if (!childFoldersByParent.has(pid)) childFoldersByParent.set(pid, []);
+        childFoldersByParent.get(pid).push(rid);
+      }
     }
-    if (Number.isInteger(parsedYear) && parsedYear >= 1920 && parsedYear <= 2040) {
-      if (Number(r.release_year || 0) !== parsedYear) continue;
-    }
 
-    if (r.item_type === 'folder') {
-      if (!includedSeriesFolderIds.has(rid)) continue;
-      const totalViews = Number(agg.folderTotalViews.get(rid) || r.views || 0);
-      const latestMs = Math.max(
-        Number(agg.folderLatestMs.get(rid) || 0),
-        Number(r.latest_activity_ms || 0)
-      );
-      candidates.push({
-        entity: 'series_folder',
-        id: rid,
-        totalViews,
-        latestMs,
-        row: r,
-        sectionRow: secRow
-      });
-    } else {
-      // Movie / Video item: exclude episodes living inside an included series folder
-      if (r.parent_item_id && coveredSeriesFolderIds.has(Number(r.parent_item_id))) continue;
-      const secType = String(secRow.section_type || '').toLowerCase();
-      if (nonMediaSectionTypes.has(secType)) continue;
-      const totalViews = Number(r.views || 0);
-      const latestMs = Number(r.latest_activity_ms || 0);
-      candidates.push({
-        entity: 'movie',
-        id: rid,
-        totalViews,
-        latestMs,
-        row: r,
-        sectionRow: secRow
-      });
-    }
-  }
+    const seriesKeywordRe = /مسلسل|موسم|رمضان|انمي|أنمي|كرتون|حلق|series|season|anime/i;
+    const nonMediaSectionTypes = new Set(['apps', 'articles', 'gallery', 'audio', 'downloads']);
 
-  candidates.sort((a, b) => (
-    (b.totalViews - a.totalViews)
-    || (b.latestMs - a.latestMs)
-    || (b.id - a.id)
-  ));
-
-  const items = candidates.slice(0, safeLimit).map((entry) => {
-    const card = serializeItemCard(entry.row, entry.sectionRow, null, { favoriteIds: favSet });
-    return {
-      ...card,
-      badgeLabel: entry.entity === 'series_folder' ? 'مسلسل' : 'فيلم',
-      views: entry.totalViews,
-      totalViews: entry.totalViews,
-      ownViews: Number(entry.row.views || 0),
-      mostViewedEntity: entry.entity
+    const isSeriesFolderRow = (folderRow, secRow) => {
+      const secType = String((secRow && secRow.section_type) || '').toLowerCase();
+      const secName = String((secRow && secRow.name) || '');
+      const title = String(folderRow.custom_title || folderRow.title || '');
+      if (secType === 'series') return true;
+      if (nonMediaSectionTypes.has(secType)) return false;
+      if (secType === 'movies') return seriesKeywordRe.test(title);
+      return seriesKeywordRe.test(title) || seriesKeywordRe.test(secName);
     };
-  });
 
+    const rawSeriesFolderIds = new Set();
+    for (const r of rows) {
+      if (r.item_type !== 'folder') continue;
+      const secRow = sectionMap.get(Number(r.section_id));
+      if (!secRow) continue;
+      if (isSeriesFolderRow(r, secRow)) rawSeriesFolderIds.add(Number(r.id));
+    }
+
+    const includedSeriesFolderIds = new Set();
+    for (const fid of rawSeriesFolderIds) {
+      const fRow = byId.get(fid);
+      if (!fRow) continue;
+      let ancestorIsSeries = false;
+      let cursor = fRow.parent_item_id ? Number(fRow.parent_item_id) : null;
+      const seen = new Set([fid]);
+      while (cursor && !seen.has(cursor)) {
+        seen.add(cursor);
+        if (rawSeriesFolderIds.has(cursor)) {
+          ancestorIsSeries = true;
+          break;
+        }
+        const pRow = byId.get(cursor);
+        cursor = pRow && pRow.parent_item_id ? Number(pRow.parent_item_id) : null;
+      }
+      if (!ancestorIsSeries) includedSeriesFolderIds.add(fid);
+    }
+
+    const coveredSeriesFolderIds = new Set();
+    const markCovered = (fid) => {
+      if (coveredSeriesFolderIds.has(fid)) return;
+      coveredSeriesFolderIds.add(fid);
+      const kids = childFoldersByParent.get(fid) || [];
+      for (const kid of kids) markCovered(kid);
+    };
+    for (const fid of includedSeriesFolderIds) markCovered(fid);
+
+    const candidates = [];
+    for (const r of rows) {
+      const rid = Number(r.id);
+      const secRow = sectionMap.get(Number(r.section_id));
+      if (!secRow) continue;
+
+      if (normCat) {
+        const cNorm = normalizeArabicSearchText(r.category || secRow.name || '');
+        if (cNorm !== normCat && !cNorm.includes(normCat)) continue;
+      }
+      if (Number.isInteger(parsedYear) && parsedYear >= 1920 && parsedYear <= 2040) {
+        if (Number(r.release_year || 0) !== parsedYear) continue;
+      }
+
+      if (r.item_type === 'folder') {
+        if (!includedSeriesFolderIds.has(rid)) continue;
+        const totalViews = Number(agg.folderTotalViews.get(rid) || r.views || 0);
+        const latestMs = Math.max(Number(agg.folderLatestMs.get(rid) || 0), Number(r.latest_activity_ms || 0));
+        candidates.push({ entity: 'series_folder', id: rid, totalViews, latestMs, row: r, sectionRow: secRow });
+      } else {
+        if (r.parent_item_id && coveredSeriesFolderIds.has(Number(r.parent_item_id))) continue;
+        const secType = String(secRow.section_type || '').toLowerCase();
+        if (nonMediaSectionTypes.has(secType)) continue;
+        candidates.push({
+          entity: 'movie',
+          id: rid,
+          totalViews: Number(r.views || 0),
+          latestMs: Number(r.latest_activity_ms || 0),
+          row: r,
+          sectionRow: secRow
+        });
+      }
+    }
+
+    candidates.sort((a, b) => (b.totalViews - a.totalViews) || (b.latestMs - a.latestMs) || (b.id - a.id));
+
+    return candidates.slice(0, safeLimit).map((entry) => {
+      const card = serializeItemCard(entry.row, entry.sectionRow, null, { light: true });
+      return {
+        ...card,
+        badgeLabel: entry.entity === 'series_folder' ? 'مسلسل' : 'فيلم',
+        views: entry.totalViews,
+        totalViews: entry.totalViews,
+        ownViews: Number(entry.row.views || 0),
+        mostViewedEntity: entry.entity
+      };
+    });
+  }, 15000);
+
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const items = baseItems.map((card) => ({ ...card, isFavorite: favSet.has(Number(card.id)) }));
   return { items };
 }
 
@@ -3051,7 +3035,7 @@ const serveActivePortalRoot = (req, res) => {
 app.get('/', serveActivePortalRoot);
 app.get('/index.html', serveActivePortalRoot);
 
-const ADMIN_UI_REV = '20261223-7';
+const ADMIN_UI_REV = '20261224-1';
 function serveAdminSpaPage(_req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
@@ -3189,51 +3173,56 @@ app.get('/status', (_req, res) => {
 
 app.get('/api/public/config', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  const serverHost = getConfiguredHost();
-  const primaryLanUrl = getPrimaryServerUrl();
-  const news = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 5').all();
-  const liveChannelsCount = getCachedQuery('active_live_count', () => {
-    const row = db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get();
-    return Number(row?.cnt || 0);
-  }, 15000);
-  const notifCfg = notificationsService.getNotificationSettings();
-  const activePromoBanners = notificationsService.listPromoBanners({ activeOnly: true });
+  const baseConfig = getCachedQuery('public_config_base', () => {
+    const serverHost = getConfiguredHost();
+    const primaryLanUrl = getPrimaryServerUrl();
+    const news = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 5').all();
+    const liveChannelsCount = getCachedQuery('active_live_count', () => {
+      const row = db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get();
+      return Number(row?.cnt || 0);
+    }, 15000);
+    const notifCfg = notificationsService.getNotificationSettings();
+    const activePromoBanners = notificationsService.listPromoBanners({ activeOnly: true });
+    return {
+      siteName: getSetting(db, 'site_name', 'استراحة الكامل'),
+      siteSubtitle: getSetting(db, 'site_subtitle', 'المكتبة'),
+      language: APP_CONFIG.app.language,
+      direction: APP_CONFIG.app.direction,
+      serverHost,
+      serverPort: serverRuntime.port,
+      configuredUrl: formatServerUrl(serverHost, serverRuntime.port),
+      defaultTheme: getSetting(db, 'default_theme', 'dark'),
+      activeThemeId: getActiveThemeId(db),
+      accentColor: getSetting(db, 'accent_color', '#00d2ff'),
+      showLiveButton: getSetting(db, 'show_live_button', '1') !== '0',
+      liveChannelsCount,
+      appPromo: {
+        showPromoCard: notifCfg.showAppPromoCard,
+        showHeroCta: notifCfg.showAppHeroCta,
+        showWideBanner: notifCfg.showAppWideBanner,
+        url: notifCfg.appPromoUrl
+      },
+      promoBanners: {
+        enabled: notifCfg.showPromoBannerSlider,
+        intervalSec: notifCfg.promoBannerIntervalSec,
+        lines: notifCfg.promoBannerLines,
+        slides: activePromoBanners
+      },
+      showNewBadge: getSetting(db, 'show_new_badge', '1') !== '0',
+      showViewsCounter: getSetting(db, 'show_views_counter', '1') !== '0',
+      globalAllowDownloads: getSetting(db, 'global_allow_downloads', '1') !== '0',
+      allowedDownloadExtensions: Array.from(parseAllowedExtensions(getAllowedDownloadExtensionsSetting())),
+      chatEnabled: getSetting(db, 'chat_enabled', '1') !== '0',
+      primaryLanUrl,
+      termsText: getSetting(db, 'terms_text', ''),
+      teamText: getSetting(db, 'team_text', ''),
+      version: getSetting(db, 'system_version', '2.0.0'),
+      news
+    };
+  }, 10000);
   res.json({
-    siteName: getSetting(db, 'site_name', 'استراحة الكامل'),
-    siteSubtitle: getSetting(db, 'site_subtitle', 'المكتبة'),
-    language: APP_CONFIG.app.language,
-    direction: APP_CONFIG.app.direction,
-    serverHost,
-    serverPort: serverRuntime.port,
-    configuredUrl: formatServerUrl(serverHost, serverRuntime.port),
-    defaultTheme: getSetting(db, 'default_theme', 'dark'),
-    activeThemeId: getActiveThemeId(db),
-    accentColor: getSetting(db, 'accent_color', '#00d2ff'),
-    showLiveButton: getSetting(db, 'show_live_button', '1') !== '0',
-    liveChannelsCount,
-    appPromo: {
-      showPromoCard: notifCfg.showAppPromoCard,
-      showHeroCta: notifCfg.showAppHeroCta,
-      showWideBanner: notifCfg.showAppWideBanner,
-      url: notifCfg.appPromoUrl
-    },
-    promoBanners: {
-      enabled: notifCfg.showPromoBannerSlider,
-      intervalSec: notifCfg.promoBannerIntervalSec,
-      lines: notifCfg.promoBannerLines,
-      slides: activePromoBanners
-    },
-    showNewBadge: getSetting(db, 'show_new_badge', '1') !== '0',
-    showViewsCounter: getSetting(db, 'show_views_counter', '1') !== '0',
-    globalAllowDownloads: getSetting(db, 'global_allow_downloads', '1') !== '0',
-    allowedDownloadExtensions: Array.from(parseAllowedExtensions(getAllowedDownloadExtensionsSetting())),
-    chatEnabled: getSetting(db, 'chat_enabled', '1') !== '0',
-    chatOnlineCount: chatEngine.getStats().onlineUsers,
-    primaryLanUrl,
-    termsText: getSetting(db, 'terms_text', ''),
-    teamText: getSetting(db, 'team_text', ''),
-    version: getSetting(db, 'system_version', '2.0.0'),
-    news
+    ...baseConfig,
+    chatOnlineCount: chatEngine.getStats().onlineUsers
   });
 });
 
@@ -3309,100 +3298,153 @@ function getSectionCollagePostersMap(visibleRows) {
 app.get('/api/library/sections', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const authUser = getOptionalAuthUser(req);
-  const allVisible = db.prepare(`
-    SELECT * FROM sections
-    WHERE is_hidden = 0
-    ORDER BY sort_order ASC, id ASC
-  `).all().filter((row) => !isSectionEffectivelyHidden(row) && isSectionAllowedForUser(authUser, row));
+  const scopeKey = authUser
+    ? `u:${authUser.id}:${Array.isArray(authUser.allowedSectionIds) ? authUser.allowedSectionIds.join(',') : 'all'}`
+    : 'guest';
+  const payload = getCachedQuery(`library_sections_tree:${scopeKey}`, () => {
+    const allVisible = db.prepare(`
+      SELECT * FROM sections
+      WHERE is_hidden = 0
+      ORDER BY sort_order ASC, id ASC
+    `).all().filter((row) => !isSectionEffectivelyHidden(row) && isSectionAllowedForUser(authUser, row));
 
-  const collageMap = getSectionCollagePostersMap(allVisible);
-  const visibleIdSet = new Set(allVisible.map((r) => Number(r.id)));
-  const byParent = new Map();
-  for (const row of allVisible) {
-    // If parent section isn't in user's allowed set, promote allowed subsection to root of user's tree
-    const rawPid = row.parent_id ? Number(row.parent_id) : 0;
-    const pid = rawPid && visibleIdSet.has(rawPid) ? rawPid : 0;
-    if (!byParent.has(pid)) byParent.set(pid, []);
-    byParent.get(pid).push(row);
+    const collageMap = getSectionCollagePostersMap(allVisible);
+    const visibleIdSet = new Set(allVisible.map((r) => Number(r.id)));
+    const byParent = new Map();
+    for (const row of allVisible) {
+      const rawPid = row.parent_id ? Number(row.parent_id) : 0;
+      const pid = rawPid && visibleIdSet.has(rawPid) ? rawPid : 0;
+      if (!byParent.has(pid)) byParent.set(pid, []);
+      byParent.get(pid).push(row);
+    }
+
+    const flatSections = [];
+    const buildTree = (parentId = 0, depth = 0) => {
+      if (depth > 8) return [];
+      const list = byParent.get(parentId) || [];
+      return list.map((row) => {
+        const serialized = serializeSectionCard(row, false);
+        const collagePosters = collageMap.get(Number(row.id)) || [];
+        if (collagePosters.length) serialized.collagePosters = collagePosters;
+        const card = compactCardForBrowse(serialized);
+        flatSections.push({ ...card, depth });
+        return {
+          ...card,
+          depth,
+          children: buildTree(Number(row.id), depth + 1)
+        };
+      });
+    };
+
+    const sectionsTree = buildTree(0, 0);
+    return { sections: sectionsTree, flatSections };
+  }, 15000);
+  res.json(payload);
+});
+
+// Batched home shelves endpoint (loads up to 12 section shelves in 1 single gzipped HTTP request)
+app.get('/api/library/shelves', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const authUser = getOptionalAuthUser(req);
+  const ownerKey = resolveClientDeviceId(req, res, true);
+  const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
+  const rawIds = String(req.query.ids || '').split(',').map((s) => Number.parseInt(s.trim(), 10))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  const uniqueIds = Array.from(new Set(rawIds)).slice(0, 12);
+  const perLimit = Math.max(1, Math.min(20, Number.parseInt(req.query.limit || '10', 10) || 10));
+  if (!uniqueIds.length) return res.json({ shelves: {} });
+
+  const scopeKey = authUser
+    ? `u:${authUser.id}:${Array.isArray(authUser.allowedSectionIds) ? authUser.allowedSectionIds.join(',') : 'all'}`
+    : 'guest';
+  const baseShelves = getCachedQuery(`home_shelves:${scopeKey}:${uniqueIds.join(',')}:${perLimit}`, () => {
+    const out = {};
+    for (const secId of uniqueIds) {
+      const sectionRow = db.prepare('SELECT * FROM sections WHERE id = ?').get(secId);
+      if (!sectionRow || isSectionEffectivelyHidden(sectionRow) || !isSectionAllowedForUser(authUser, sectionRow)) {
+        out[String(secId)] = [];
+        continue;
+      }
+      const subSections = db.prepare(
+        'SELECT * FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC'
+      ).all(secId).filter((s) => isSectionAllowedForUser(authUser, s));
+      const topItems = db.prepare(`
+        SELECT * FROM library_items
+        WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0
+        ORDER BY latest_activity_ms DESC, id DESC
+        LIMIT ?
+      `).all(secId, perLimit + 4);
+      const cards = [
+        ...subSections.map((s) => serializeSectionCard(s, false)),
+        ...topItems.map((it) => serializeItemCard(it, sectionRow, null, { light: true }))
+      ];
+      out[String(secId)] = compactBrowseList(sortCards(cards, 'newest').slice(0, perLimit));
+    }
+    return out;
+  }, 15000);
+
+  const shelves = {};
+  for (const [k, list] of Object.entries(baseShelves)) {
+    shelves[k] = list.map((c) => (c.kind === 'item' ? { ...c, isFavorite: favSet.has(Number(c.id)) } : c));
   }
-
-  const flatSections = [];
-  const buildTree = (parentId = 0, depth = 0) => {
-    if (depth > 8) return [];
-    const list = byParent.get(parentId) || [];
-    return list.map((row) => {
-      const serialized = serializeSectionCard(row, false);
-      const collagePosters = collageMap.get(Number(row.id)) || [];
-      if (collagePosters.length) serialized.collagePosters = collagePosters;
-      const card = compactCardForBrowse(serialized);
-      flatSections.push({ ...card, depth });
-      return {
-        ...card,
-        depth,
-        children: buildTree(Number(row.id), depth + 1)
-      };
-    });
-  };
-
-  const sectionsTree = buildTree(0, 0);
-  res.json({
-    sections: sectionsTree,
-    flatSections
-  });
+  res.json({ shelves });
 });
 
 // Mobile/Android Client Compatibility API (/api/items & /api/items/:id/view)
 app.get('/api/items', (req, res) => {
   const authUser = getOptionalAuthUser(req);
-  const rows = db.prepare(`
-    SELECT i.*, s.name AS section_name, s.section_type AS section_type
-    FROM library_items i
-    INNER JOIN sections s ON s.id = i.section_id
-    WHERE s.is_hidden = 0 AND i.is_hidden = 0 AND i.item_type != 'folder'
-    ORDER BY i.is_featured DESC, i.id DESC
-    LIMIT 400
-  `).all().filter((it) => isSectionAllowedForUser(authUser, it.section_id));
+  const scopeKey = authUser
+    ? `u:${authUser.id}:${Array.isArray(authUser.allowedSectionIds) ? authUser.allowedSectionIds.join(',') : 'all'}`
+    : 'guest';
+  const items = getCachedQuery(`compat_api_items:${scopeKey}`, () => {
+    const rows = db.prepare(`
+      SELECT i.*, s.name AS section_name, s.section_type AS section_type
+      FROM library_items i
+      INNER JOIN sections s ON s.id = i.section_id
+      WHERE s.is_hidden = 0 AND i.is_hidden = 0 AND i.item_type != 'folder'
+      ORDER BY i.is_featured DESC, i.id DESC
+      LIMIT 400
+    `).all().filter((it) => isSectionAllowedForUser(authUser, it.section_id));
 
-  const categoryFromSectionType = (st, name) => {
-    const t = String(st || '').toLowerCase();
-    if (t === 'movies') return 'أفلام';
-    if (t === 'series') return 'مسلسلات';
-    if (t === 'apps') return 'برامج وألعاب';
-    if (t === 'audio') return 'صوتيات وإسلاميات';
-    if (t === 'articles') return 'مقالات وتقارير';
-    if (String(name || '').includes('رياض')) return 'رياضة ومباريات';
-    return 'أفلام';
-  };
-
-  const mapMediaType = (it) => {
-    if (it.item_type === 'audio') return 'audio';
-    if (it.item_type === 'article') return 'article';
-    if (it.item_type === 'download') return /\.(zip|rar|7z|iso)$/i.test(it.file_name || '') ? 'archive' : 'software';
-    return 'video';
-  };
-
-  const items = rows.map((it) => {
-    const posterUrl = it.poster_path
-      ? `/uploads/posters/${encodeURIComponent(it.poster_path)}`
-      : (it.disk_poster_path ? `/api/poster/item/${it.id}` : null);
-    const streamUrl = it.external_url
-      ? it.external_url
-      : (it.full_path ? `/api/stream/${it.id}` : null);
-    const yearMatch = String(it.custom_title || it.title || '').match(/(20\d{2}|19\d{2})/);
-    return {
-      id: it.id,
-      title: it.custom_title || it.title,
-      category: categoryFromSectionType(it.section_type, it.section_name),
-      description: it.description || it.subtitle || it.section_name || '',
-      posterUrl,
-      mediaType: mapMediaType(it),
-      duration: it.file_size ? formatFileSize(it.file_size) : '',
-      releaseYear: yearMatch ? Number.parseInt(yearMatch[1], 10) : new Date().getFullYear(),
-      views: Number(it.views || 0),
-      featured: Boolean(it.is_featured),
-      streamUrl
+    const categoryFromSectionType = (st, name) => {
+      const t = String(st || '').toLowerCase();
+      if (t === 'movies') return 'أفلام';
+      if (t === 'series') return 'مسلسلات';
+      if (t === 'apps') return 'برامج وألعاب';
+      if (t === 'audio') return 'صوتيات وإسلاميات';
+      if (t === 'articles') return 'مقالات وتقارير';
+      if (String(name || '').includes('رياض')) return 'رياضة ومباريات';
+      return 'أفلام';
     };
-  });
+
+    const mapMediaType = (it) => {
+      if (it.item_type === 'audio') return 'audio';
+      if (it.item_type === 'article') return 'article';
+      if (it.item_type === 'download') return /\.(zip|rar|7z|iso)$/i.test(it.file_name || '') ? 'archive' : 'software';
+      return 'video';
+    };
+
+    return rows.map((it) => {
+      const poster = getItemPosterInfo(it, null, null);
+      const streamUrl = it.external_url
+        ? it.external_url
+        : (it.full_path ? `/stream/item/${it.id}` : null);
+      const yearMatch = String(it.custom_title || it.title || '').match(/(20\d{2}|19\d{2})/);
+      return {
+        id: it.id,
+        title: it.custom_title || it.title,
+        category: categoryFromSectionType(it.section_type, it.section_name),
+        description: it.description || it.subtitle || it.section_name || '',
+        posterUrl: poster.hasPoster ? poster.posterUrl : null,
+        mediaType: mapMediaType(it),
+        duration: it.file_size ? formatFileSize(it.file_size) : '',
+        releaseYear: yearMatch ? Number.parseInt(yearMatch[1], 10) : new Date().getFullYear(),
+        views: Number(it.views || 0),
+        featured: Boolean(it.is_featured),
+        streamUrl
+      };
+    });
+  }, 15000);
 
   res.json({ items });
 });
@@ -3917,7 +3959,11 @@ app.get('/api/library/browse', (req, res) => {
     });
   }
 
-  // Case A: Browsing inside a nested folder item
+  const browseScopeKey = authUser
+    ? `u:${authUser.id}:${Array.isArray(authUser.allowedSectionIds) ? authUser.allowedSectionIds.join(',') : 'all'}`
+    : 'guest';
+
+  // Case A: Browsing inside a nested folder item (short-TTL cached + live favorite hydration)
   if (itemIdRaw) {
     const itemId = Number.parseInt(itemIdRaw, 10);
     const folderItem = db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId);
@@ -3930,31 +3976,38 @@ app.get('/api/library/browse', (req, res) => {
       return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
     }
 
-    const children = db.prepare(
-      'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
-    ).all(folderItem.id);
-    const cards = sortCards(
-      children.map((c) => serializeItemCard(c, sectionRow, folderItem, { favoriteIds: favSet })),
-      sortMode
-    );
-    const paged = applyListPagination(cards, req.query);
-    const breadcrumbs = buildItemBreadcrumbs(folderItem);
-    const parentTarget = folderItem.parent_item_id
-      ? { kind: 'item', id: folderItem.parent_item_id }
-      : { kind: 'section', id: folderItem.section_id };
+    const cachedFolder = getCachedQuery(`browse_item:${browseScopeKey}:${folderItem.id}:${sortMode}`, () => {
+      const children = db.prepare(
+        'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
+      ).all(folderItem.id);
+      const cards = sortCards(
+        children.map((c) => compactCardForBrowse(serializeItemCard(c, sectionRow, folderItem, { light: true }))),
+        sortMode
+      );
+      return {
+        section: compactCardForBrowse(serializeSectionCard(sectionRow, false)),
+        parentTarget: folderItem.parent_item_id
+          ? { kind: 'item', id: folderItem.parent_item_id }
+          : { kind: 'section', id: folderItem.section_id },
+        breadcrumbs: buildItemBreadcrumbs(folderItem),
+        foldersCount: cards.filter((c) => c.type === 'folder').length,
+        cards
+      };
+    }, 12000);
 
+    const paged = applyListPagination(cachedFolder.cards, req.query);
     return res.json({
       mode: 'item',
-      section: compactCardForBrowse(serializeSectionCard(sectionRow, false)),
-      parentTarget,
-      breadcrumbs,
-      counts: { total: cards.length, folders: cards.filter((c) => c.type === 'folder').length },
+      section: cachedFolder.section,
+      parentTarget: cachedFolder.parentTarget,
+      breadcrumbs: cachedFolder.breadcrumbs,
+      counts: { total: cachedFolder.cards.length, folders: cachedFolder.foldersCount },
       pagination: paged.pagination,
-      items: compactBrowseList(paged.items)
+      items: paged.items.map((c) => (c.kind === 'item' ? { ...c, isFavorite: favSet.has(Number(c.id)) } : c))
     });
   }
 
-  // Case B: Browsing inside a section
+  // Case B: Browsing inside a section (short-TTL cached + live favorite hydration)
   if (sectionIdRaw) {
     const secId = Number.parseInt(sectionIdRaw, 10);
     const sectionRow = db.prepare('SELECT * FROM sections WHERE id = ?').get(secId);
@@ -3965,40 +4018,42 @@ app.get('/api/library/browse', (req, res) => {
       return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
     }
 
-    const subSections = db.prepare(
-      'SELECT * FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC'
-    ).all(secId).filter((s) => isSectionAllowedForUser(authUser, s));
-    const topItems = db.prepare(
-      'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
-    ).all(secId);
+    const cachedSec = getCachedQuery(`browse_sec:${browseScopeKey}:${secId}:${sortMode}`, () => {
+      const subSections = db.prepare(
+        'SELECT * FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC'
+      ).all(secId).filter((s) => isSectionAllowedForUser(authUser, s));
+      const topItems = db.prepare(
+        'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
+      ).all(secId);
 
-    const cards = [
-      ...subSections.map((s) => serializeSectionCard(s, false)),
-      ...topItems.map((it) => serializeItemCard(it, sectionRow, null, { favoriteIds: favSet }))
-    ];
-    const sorted = sortCards(cards, sortMode);
-    const paged = applyListPagination(sorted, req.query);
-    const breadcrumbs = buildSectionBreadcrumbs(secId);
-    const parentAllowed = sectionRow.parent_id && isSectionAllowedForUser(authUser, sectionRow.parent_id);
-    const parentTarget = parentAllowed
-      ? { kind: 'section', id: sectionRow.parent_id }
-      : { kind: 'root', id: null };
+      const cards = sortCards([
+        ...subSections.map((s) => compactCardForBrowse(serializeSectionCard(s, false))),
+        ...topItems.map((it) => compactCardForBrowse(serializeItemCard(it, sectionRow, null, { light: true })))
+      ], sortMode);
+      const parentAllowed = sectionRow.parent_id && isSectionAllowedForUser(authUser, sectionRow.parent_id);
+      return {
+        section: compactCardForBrowse(serializeSectionCard(sectionRow, false)),
+        parentTarget: parentAllowed ? { kind: 'section', id: sectionRow.parent_id } : { kind: 'root', id: null },
+        breadcrumbs: buildSectionBreadcrumbs(secId),
+        foldersCount: cards.filter((c) => c.type === 'folder').length,
+        cards
+      };
+    }, 12000);
 
+    const paged = applyListPagination(cachedSec.cards, req.query);
     return res.json({
       mode: 'section',
-      section: compactCardForBrowse(serializeSectionCard(sectionRow, false)),
-      parentTarget,
-      breadcrumbs,
-      counts: { total: sorted.length, folders: sorted.filter((c) => c.type === 'folder').length },
+      section: cachedSec.section,
+      parentTarget: cachedSec.parentTarget,
+      breadcrumbs: cachedSec.breadcrumbs,
+      counts: { total: cachedSec.cards.length, folders: cachedSec.foldersCount },
       pagination: paged.pagination,
-      items: compactBrowseList(paged.items)
+      items: paged.items.map((c) => (c.kind === 'item' ? { ...c, isFavorite: favSet.has(Number(c.id)) } : c))
     });
   }
 
   // Case C: Root ("المكتبة") — Short-TTL cached sections + pinned featured, plus recently watched & max-4 most viewed
-  const rootScopeKey = authUser
-    ? `u:${authUser.id}:${Array.isArray(authUser.allowedSectionIds) ? authUser.allowedSectionIds.join(',') : 'all'}`
-    : 'guest';
+  const rootScopeKey = browseScopeKey;
   const cards = getCachedQuery(`home_root_secs:${rootScopeKey}:${sortMode}`, () => {
     const allVisibleSecs = db.prepare(
       'SELECT * FROM sections WHERE is_hidden = 0 ORDER BY sort_order ASC, id ASC'
@@ -4032,7 +4087,7 @@ app.get('/api/library/browse', (req, res) => {
     return filtered;
   }, 15000);
   const pinnedFeatured = cachedPinnedRows.map(({ item, section }) =>
-    serializeItemCard(item, section, null, { favoriteIds: favSet })
+    serializeItemCard(item, section, null, { favoriteIds: favSet, light: true })
   );
 
   const recentlyWatched = ownerKey ? getRecentlyWatchedList(authUser, ownerKey, 6) : [];
@@ -4986,11 +5041,11 @@ app.get('/api/movie/:id/image/:index', (req, res) => {
   return streamCachedImageFile(req, res, { filePath: img.path, isRestricted, variant: req.query.variant || 'full' });
 });
 
-// Live TV Public
+// Live TV Public (short-TTL cached, auto-invalidated on admin/view mutations)
 app.get('/api/live', (_req, res) => {
-  const rows = db.prepare('SELECT * FROM live_channels WHERE is_active = 1 ORDER BY id DESC').all();
-  res.json({
-    channels: rows.map((ch) => ({
+  const channels = getCachedQuery('public_live_channels', () => {
+    const rows = db.prepare('SELECT * FROM live_channels WHERE is_active = 1 ORDER BY id DESC').all();
+    return rows.map((ch) => ({
       id: ch.id,
       name: ch.name,
       category: ch.category,
@@ -4998,8 +5053,9 @@ app.get('/api/live', (_req, res) => {
       posterUrl: ch.poster_path ? `/uploads/posters/${encodeURIComponent(path.basename(ch.poster_path))}` : '',
       description: ch.description,
       views: Number(ch.views || 0)
-    }))
-  });
+    }));
+  }, 15000);
+  res.json({ channels });
 });
 
 app.post('/api/live/:id/view', (req, res) => {

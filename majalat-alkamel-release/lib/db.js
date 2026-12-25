@@ -1062,6 +1062,14 @@ function ensureSchemaTablesInternal(db) {
     CREATE INDEX IF NOT EXISTS idx_promo_banner_slides_order ON promo_banner_slides(is_active, sort_order ASC, id ASC);
     CREATE INDEX IF NOT EXISTS idx_portal_themes_created ON portal_themes(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_auth_logs_created_type ON auth_logs(created_at DESC, event_type);
+    CREATE INDEX IF NOT EXISTS idx_notification_reads_viewer_notif ON notification_reads(viewer_key, notification_id);
+    CREATE INDEX IF NOT EXISTS idx_ann_impressions_viewer ON announcement_impressions(viewer_key, announcement_id);
+    CREATE INDEX IF NOT EXISTS idx_playback_device_desc ON playback_progress(device_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_news_items_active_id ON news_items(is_active, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_items_collage_lookup ON library_items(section_id, is_hidden, is_featured DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_sub_requests_status ON subscriber_requests(status, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_sub_reports_status ON subscriber_reports(status, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_sub_messages_read ON subscriber_messages(is_read, id DESC);
   `);
 }
 

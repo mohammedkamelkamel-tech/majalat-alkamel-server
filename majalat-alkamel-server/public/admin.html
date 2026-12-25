@@ -2013,7 +2013,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="/assets/css/admin-notifications.css?v=20261223-3" />
+  <link rel="stylesheet" href="/assets/css/admin-notifications.css?v=20261224-1" />
 </head>
 <body>
 
@@ -4989,7 +4989,7 @@
 
     const renderThemeCardHtml = (t) => {
       const previewMarkup = t.previewUrl
-        ? `<img src="${esc(t.previewUrl)}" alt="${esc(t.name)}" loading="lazy" />`
+        ? `<img src="${esc(t.previewUrl)}" alt="${esc(t.name)}" loading="lazy" decoding="async" />`
         : `
           <div class="theme-mockup" aria-hidden="true">
             <div class="theme-mockup-bar">
@@ -6178,7 +6178,7 @@
           <button class="btn btn-green" onclick="vacuumDatabase()">⚡ ضغط وصيانة (VACUUM)</button>
         </div>
         <p style="font-size:12px; color:var(--muted); margin-top:10px;">
-          حزمة ZIP تصدّر تلقائياً بنمط <code class="ltr">Alkamel-Straha-Backup-YYYY-MM-DD-&lt;id&gt;.zip</code> وتضم <code class="ltr">db/estra7ah.json</code> و <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code>.
+          حزمة ZIP تصدّر تلقائياً بنمط <code class="ltr">Alkamel-Straha-Backup-YYYY-MM-DD-&lt;timestamp&gt;.zip</code> وتضم <code class="ltr">db/estra7ah.json</code> و <code class="ltr">db/announcements.json</code> و <code class="ltr">db/notifications.json</code> مع صور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> و <code class="ltr">announcements/</code> و <code class="ltr">banners/</code>.
         </p>
       </div>
 
@@ -7271,6 +7271,7 @@
             img.alt = slide.title || `بنر ${idx + 1}`;
             img.className = 'promo-banner-thumb';
             img.loading = 'lazy';
+            img.decoding = 'async';
             thumbWrap.appendChild(img);
           }
           const orderBadge = document.createElement('span');
@@ -7635,6 +7636,8 @@
           const img = document.createElement('img');
           img.src = ann.imageUrl;
           img.alt = ann.title;
+          img.loading = 'lazy';
+          img.decoding = 'async';
           img.style.cssText = 'width:76px;height:56px;object-fit:cover;border-radius:8px;flex-shrink:0;border:1px solid var(--border);';
           left.appendChild(img);
         }

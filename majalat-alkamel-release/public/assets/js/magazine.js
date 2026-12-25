@@ -1828,6 +1828,8 @@
     } catch (_e) {}
   }
 
+  let suppressPopResetTimer = null;
+
   function popOverlayHistory(overlayId, fromPopstate = false) {
     const idx = navHistory.overlayStack.findIndex((o) => o.id === overlayId);
     if (idx !== -1) navHistory.overlayStack.splice(idx, 1);
@@ -1835,6 +1837,8 @@
       const cur = history.state;
       if (cur && cur.alkamel && cur.kind === 'overlay' && cur.overlayId === overlayId) {
         navHistory.suppressNextPop = true;
+        clearTimeout(suppressPopResetTimer);
+        suppressPopResetTimer = setTimeout(() => { navHistory.suppressNextPop = false; }, 180);
         try { history.back(); } catch (_e) { navHistory.suppressNextPop = false; }
       }
     }
@@ -2029,13 +2033,24 @@
     return params;
   }
 
-  const ROUTE_CACHE_TTL_MS = 25000;
-  const ROUTE_CACHE_STALE_MS = 8000;
-  const ROUTE_CACHE_MAX = 20;
+  const ROUTE_CACHE_TTL_MS = 30000;
+  const ROUTE_CACHE_STALE_MS = 10000;
+  const ROUTE_CACHE_MAX = 24;
   const routeCache = new Map();
+  let lastRenderedGridSig = '';
+
+  function buildBrowseSignature(data) {
+    const mode = String(data?.mode || state.route.mode || '');
+    const list = Array.isArray(data?.items) ? data.items : [];
+    const total = Number(data?.pagination?.total ?? data?.counts?.total ?? list.length);
+    const itemsSig = list.map((c) => `${c.kind || 'i'}:${c.id}:${c.views || 0}:${c.isFavorite ? 1 : 0}:${c.posterUrl || ''}`).join(',');
+    const mvSig = (Array.isArray(data?.mostViewed) ? data.mostViewed : []).map((c) => `${c.kind || 'i'}:${c.id}:${c.views || 0}`).join(',');
+    return `${mode}|${total}|${itemsSig}|${mvSig}`;
+  }
 
   function invalidateRouteCache() {
     routeCache.clear();
+    lastRenderedGridSig = '';
   }
 
   function readRouteCache(key) {
@@ -2057,7 +2072,11 @@
     routeCache.set(key, { ts: Date.now(), data });
   }
 
-  function applyBrowseData(data) {
+  function applyBrowseData(data, { skipIfIdentical = false } = {}) {
+    const nextSig = buildBrowseSignature(data);
+    if (skipIfIdentical && nextSig === lastRenderedGridSig && el.cardsGrid && el.cardsGrid.childElementCount > 0) {
+      return;
+    }
     const pageSize = getBrowsePageSize();
     state.items = Array.isArray(data.items) ? data.items : [];
     state.pinnedFeatured = Array.isArray(data.pinnedFeatured) ? data.pinnedFeatured : [];
@@ -2093,6 +2112,7 @@
     state.activeSectionId = sectionCrumbs.length ? Number(sectionCrumbs[0].id) : null;
     state.activeLeafSectionId = sectionCrumbs.length ? Number(sectionCrumbs[sectionCrumbs.length - 1].id) : null;
 
+    lastRenderedGridSig = nextSig;
     renderDynamicSections();
     renderCardsGrid();
   }
@@ -2110,17 +2130,17 @@
     const cached = opts.forceRefresh ? null : readRouteCache(cacheKey);
 
     if (cached) {
-      applyBrowseData(cached.data);
+      applyBrowseData(cached.data, { skipIfIdentical: !opts.forceRefresh });
       if (opts.restoreScrollY !== undefined) restoreScrollPosition(opts.restoreScrollY);
       else if (pushHash) restoreScrollPosition(0);
       if (!cached.isStale) return;
-      // Background stale-while-revalidate refresh without flashing skeletons
+      // Background stale-while-revalidate refresh without flashing skeletons or redrawing unchanged DOM
       apiFetch(`/api/library/browse?${params.toString()}`)
         .then((fresh) => {
           writeRouteCache(cacheKey, fresh);
           if (token === state.activeRequestToken) {
             const keepY = window.scrollY;
-            applyBrowseData(fresh);
+            applyBrowseData(fresh, { skipIfIdentical: true });
             if (keepY > 0) restoreScrollPosition(keepY);
           }
         })

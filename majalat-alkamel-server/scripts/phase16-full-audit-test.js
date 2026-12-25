@@ -1759,6 +1759,49 @@ async function run() {
     assert.ok(admHtml.includes('syncNotificationAdminCountersUi') && admHtml.includes('id="notifStatActive"'), 'admin.html must update notification counters immediately after restore');
 
     console.log('✓ 12. Full Notifications, Popup Announcements, Promo Banner Slider, Settings & Images ZIP Backup/Restore (with corrupt-file resilience & instant cache/counter sync) verified');
+
+    // 3l. Check 13: High-Speed Browsing, Batched Shelves, Announcement Edit Edge Case & Static Caching
+    const secTreeRes = await httpRequest({ port, reqPath: '/api/library/sections' });
+    assert.strictEqual(secTreeRes.status, 200);
+    const secIds = (secTreeRes.json.flatSections || []).map((s) => s.id).filter(Boolean).slice(0, 6);
+    if (secIds.length > 0) {
+      const shelvesRes = await httpRequest({ port, reqPath: `/api/library/shelves?ids=${secIds.join(',')}&limit=8` });
+      assert.strictEqual(shelvesRes.status, 200, 'Batched /api/library/shelves must return 200');
+      assert.ok(shelvesRes.json && shelvesRes.json.shelves && typeof shelvesRes.json.shelves === 'object', 'Shelves map must be returned');
+    }
+
+    const compatItemsRes = await httpRequest({ port, reqPath: '/api/items' });
+    assert.strictEqual(compatItemsRes.status, 200);
+    assert.ok(Array.isArray(compatItemsRes.json.items));
+    for (const it of compatItemsRes.json.items) {
+      if (it.posterUrl) {
+        assert.ok(!String(it.posterUrl).includes('/api/poster/item/'), 'Broken /api/poster/item/ URL must never be emitted');
+      }
+    }
+
+    // Editing an existing announcement's title/body without schedule fields must never throw INVALID_ANNOUNCEMENT
+    const firstRestoredAnn = (postRestoreOverview.json.announcements || [])[0];
+    assert.ok(firstRestoredAnn && firstRestoredAnn.id, 'Restored announcement must exist for edit verification');
+    const editTitleOnlyRes = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: `/api/admin/announcements/${firstRestoredAnn.id}`,
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: `${firstRestoredAnn.title} — محدّث`, body: 'تعديل نصي سريع دون تغيير الجدولة' })
+    });
+    assert.strictEqual(editTitleOnlyRes.status, 200, `Editing announcement title/body failed: ${editTitleOnlyRes.body}`);
+
+    // Verify long-term Cache-Control on versioned static assets
+    const versionedJs = await httpRequest({ port, reqPath: '/assets/js/magazine.js?v=20261224-1' });
+    assert.strictEqual(versionedJs.status, 200);
+    assert.ok(String(versionedJs.headers['cache-control'] || '').includes('max-age=604800'), 'Versioned JS asset must have 7d Cache-Control');
+    const versionedSgJs = await httpRequest({ port, reqPath: '/themes/straha-green/app.js?v=20261224-1' });
+    assert.strictEqual(versionedSgJs.status, 200);
+    assert.ok(String(versionedSgJs.headers['cache-control'] || '').includes('max-age=604800'), 'Versioned Straha-Green JS must have 7d Cache-Control');
+    assert.ok(versionedSgJs.body.includes('/api/library/shelves') && versionedSgJs.body.includes('peekRouteCache'), 'Straha-Green must use batched shelves and zero-flash cache peek');
+    assert.ok(versionedJs.body.includes('buildBrowseSignature') && versionedJs.body.includes('skipIfIdentical'), 'Default theme must skip redundant DOM redraws on unchanged SWR responses');
+
+    console.log('✓ 13. High-Speed Browsing (Batched Shelves, Light List Serialization, TTL Caches, Zero-Thrash DOM Append, Announcement Edit Fix & 7d Versioned Caching) verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

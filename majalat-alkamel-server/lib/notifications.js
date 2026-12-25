@@ -789,29 +789,35 @@ function createNotificationsService({ getDb, announcementsDir, getAnnouncementsD
     const internalLink = payload.internalLink !== undefined ? validateInternalLink(payload.internalLink) : existing.internal_link;
     const priority = payload.priority !== undefined && VALID_PRIORITIES.has(payload.priority) ? payload.priority : existing.priority;
 
-    const startsAtMs = payload.startsAtMs !== undefined || payload.startsAt !== undefined
+    const hasStartsInput = payload.startsAtMs !== undefined || payload.startsAt !== undefined;
+    const hasEndsInput = payload.endsAtMs !== undefined || payload.endsAt !== undefined;
+    const hasDurationInput = payload.durationMinutes !== undefined;
+    const startsAtMs = hasStartsInput
       ? parseTimestampMs(
         (payload.startsAt !== undefined && payload.startsAt !== '' && payload.startsAt !== null) ? payload.startsAt : payload.startsAtMs,
         'startsAt',
         'وقت ظهور الإعلان'
       )
       : Number(existing.starts_at_ms || 0);
-    const durationMinutes = payload.durationMinutes !== undefined
+    const durationMinutes = hasDurationInput
       ? Math.max(0, Math.min(525600, parseIntField(payload.durationMinutes, 0)))
       : Number(existing.duration_minutes || 0);
-    let endsAtMs = payload.endsAtMs !== undefined || payload.endsAt !== undefined
+    let endsAtMs = hasEndsInput
       ? parseTimestampMs(
         (payload.endsAt !== undefined && payload.endsAt !== '' && payload.endsAt !== null) ? payload.endsAt : payload.endsAtMs,
         'endsAt',
         'وقت انتهاء الإعلان'
       )
       : Number(existing.ends_at_ms || 0);
-    if (payload.durationMinutes !== undefined && payload.endsAtMs === undefined && payload.endsAt === undefined) {
+    if ((hasDurationInput || hasStartsInput) && !hasEndsInput) {
       const baseStart = startsAtMs > 0 ? startsAtMs : Date.now();
       endsAtMs = durationMinutes > 0 ? baseStart + durationMinutes * 60 * 1000 : 0;
     }
-    const effectiveStart = startsAtMs > 0 ? startsAtMs : Date.now();
-    if (endsAtMs > 0 && endsAtMs <= effectiveStart) {
+    const scheduleModified = hasStartsInput || hasEndsInput || hasDurationInput;
+    const effectiveStart = startsAtMs > 0
+      ? startsAtMs
+      : (scheduleModified ? Date.now() : Number(existing.created_at_ms || 0));
+    if (scheduleModified && endsAtMs > 0 && endsAtMs <= effectiveStart) {
       throw new AnnouncementValidationError('endsAt', 'وقت انتهاء الإعلان يجب أن يكون بعد وقت ظهوره.');
     }
 

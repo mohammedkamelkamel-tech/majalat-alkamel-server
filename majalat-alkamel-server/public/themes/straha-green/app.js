@@ -256,6 +256,8 @@
     } catch (_e) {}
   }
 
+  let sgSuppressPopTimer = null;
+
   function popSgOverlay(overlayId, fromPopstate = false) {
     const idx = state.overlayStack.findIndex((o) => o.id === overlayId);
     if (idx !== -1) state.overlayStack.splice(idx, 1);
@@ -263,6 +265,8 @@
       const cur = history.state;
       if (cur && cur.sgNav && cur.kind === 'overlay' && cur.overlayId === overlayId) {
         state.suppressNextPop = true;
+        clearTimeout(sgSuppressPopTimer);
+        sgSuppressPopTimer = setTimeout(() => { state.suppressNextPop = false; }, 180);
         try { history.back(); } catch (_e) { state.suppressNextPop = false; }
       }
     }
@@ -349,11 +353,21 @@
     if (!root) return;
     const imgs = root.querySelectorAll('img.sg-card-img, img.sg-wasaiti-tile');
     for (let i = 0; i < imgs.length; i += 1) {
+      if (imgs[i].dataset.sgBound) continue;
+      imgs[i].dataset.sgBound = '1';
       imgs[i].onerror = function onImgErr() {
         this.onerror = null;
         this.src = FALLBACK_POSTER_SVG;
       };
     }
+  }
+
+  function peekRouteCache(url) {
+    const hit = routeCache.get(url);
+    if (hit && Date.now() - hit.ts < ROUTE_CACHE_TTL_MS) {
+      return hit.data;
+    }
+    return null;
   }
 
   async function apiGet(url, { signal, useCache = false } = {}) {
@@ -868,20 +882,39 @@
       return;
     }
 
-    const resolved = await Promise.all(orderedSections.map(async ({ section, icon }) => {
-      try {
-        const res = await apiGet(`/api/library/browse?sectionId=${encodeURIComponent(section.id)}&sort=newest&page=1&limit=10`, { useCache: true });
-        const items = Array.isArray(res.items) ? res.items : [];
-        return {
+    const idsParam = orderedSections.map((o) => o.section.id).join(',');
+    let resolved = [];
+    try {
+      const batchRes = await apiGet(`/api/library/shelves?ids=${encodeURIComponent(idsParam)}&limit=10`, { useCache: true });
+      const shelvesMap = (batchRes && batchRes.shelves && typeof batchRes.shelves === 'object') ? batchRes.shelves : null;
+      if (shelvesMap) {
+        resolved = orderedSections.map(({ section, icon }) => ({
           title: `الأحدث — ${getSectionTitle(section)}`,
           section,
           icon,
-          cards: items
-        };
-      } catch (_e) {
-        return { title: `الأحدث — ${getSectionTitle(section)}`, section, icon, cards: [] };
+          cards: Array.isArray(shelvesMap[String(section.id)]) ? shelvesMap[String(section.id)] : []
+        }));
       }
-    }));
+    } catch (_e) {
+      resolved = [];
+    }
+
+    if (!resolved.length) {
+      resolved = await Promise.all(orderedSections.map(async ({ section, icon }) => {
+        try {
+          const res = await apiGet(`/api/library/browse?sectionId=${encodeURIComponent(section.id)}&sort=newest&page=1&limit=10`, { useCache: true });
+          const items = Array.isArray(res.items) ? res.items : [];
+          return {
+            title: `الأحدث — ${getSectionTitle(section)}`,
+            section,
+            icon,
+            cards: items
+          };
+        } catch (_e) {
+          return { title: `الأحدث — ${getSectionTitle(section)}`, section, icon, cards: [] };
+        }
+      }));
+    }
 
     // Strictly hide any shelf with zero real items (never show fake preview cards)
     const nonEmpty = resolved.filter((s) => s.cards.length > 0);
@@ -1000,6 +1033,13 @@
     const grid = document.getElementById('sgBrowseGrid');
     const routeObj = { view: 'browse', sectionId: sectionId || null, itemId: itemId || null, filter: filter || '', title: title || '', q: '' };
 
+    let qs = `page=${page}&limit=24`;
+    if (filter) qs += `&filter=${encodeURIComponent(filter)}`;
+    else if (itemId) qs += `&itemId=${encodeURIComponent(itemId)}`;
+    else if (sectionId) qs += `&sectionId=${encodeURIComponent(sectionId)}`;
+    const reqUrl = `/api/library/browse?${qs}`;
+    const hasSyncCache = !append && page === 1 && Boolean(peekRouteCache(reqUrl));
+
     if (!append) {
       if (push) commitSgRoute(routeObj, { push: true });
       else state.currentRoute = routeObj;
@@ -1007,9 +1047,11 @@
       state.browseCtx = { sectionId, itemId, filter, title, page: 1, hasMore: false, items: [], breadcrumbs: [], parentTarget: null };
       document.getElementById('sgBrowseTitle').textContent = title || 'تصفح القسم';
       document.getElementById('sgBrowseCount').textContent = '';
-      renderSgBreadcrumbs([]);
-      clearContainerMedia(grid);
-      grid.innerHTML = '<div class="sg-empty-state">جاري التحميل...</div>';
+      if (!hasSyncCache) {
+        renderSgBreadcrumbs([]);
+        clearContainerMedia(grid);
+        grid.innerHTML = '<div class="sg-empty-state">جاري التحميل...</div>';
+      }
       showView('sgBrowseView', { restoreScrollY: restoreScrollY !== null ? restoreScrollY : 0 });
       if (sectionId && !itemId && !filter) {
         apiMutate(`/api/library/section/${encodeURIComponent(sectionId)}/view`, 'POST', {}).catch(() => {});
@@ -1017,12 +1059,7 @@
     }
 
     try {
-      let qs = `page=${page}&limit=24`;
-      if (filter) qs += `&filter=${encodeURIComponent(filter)}`;
-      else if (itemId) qs += `&itemId=${encodeURIComponent(itemId)}`;
-      else if (sectionId) qs += `&sectionId=${encodeURIComponent(sectionId)}`;
-
-      const res = await apiGet(`/api/library/browse?${qs}`, {
+      const res = await apiGet(reqUrl, {
         signal: state.browseAbort.signal,
         useCache: page === 1
       });
@@ -1043,12 +1080,22 @@
       const total = Number(res.pagination?.total ?? state.browseCtx.items.length);
       document.getElementById('sgBrowseCount').textContent = `(${total})`;
 
-      clearContainerMedia(grid);
-      if (state.browseCtx.items.length === 0) {
-        grid.innerHTML = '<div class="sg-empty-state">لا توجد عناصر في هذا القسم حالياً</div>';
-      } else {
-        grid.innerHTML = state.browseCtx.items.map((it) => renderPosterCard(it, it.type === 'folder' || it.kind === 'section' ? '📁' : '🎬')).join('');
-        bindFallbackImages(grid);
+      if (append && list.length > 0) {
+        // Incremental DOM append (avoids destroying & redrawing already-loaded cards/images)
+        const tmp = document.createElement('div');
+        tmp.innerHTML = list.map((it) => renderPosterCard(it, it.type === 'folder' || it.kind === 'section' ? '📁' : '🎬')).join('');
+        bindFallbackImages(tmp);
+        const frag = document.createDocumentFragment();
+        while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+        grid.appendChild(frag);
+      } else if (!append) {
+        clearContainerMedia(grid);
+        if (state.browseCtx.items.length === 0) {
+          grid.innerHTML = '<div class="sg-empty-state">لا توجد عناصر في هذا القسم حالياً</div>';
+        } else {
+          grid.innerHTML = state.browseCtx.items.map((it) => renderPosterCard(it, it.type === 'folder' || it.kind === 'section' ? '📁' : '🎬')).join('');
+          bindFallbackImages(grid);
+        }
       }
       document.getElementById('sgBrowseMoreWrap').classList.toggle('sg-hidden', !state.browseCtx.hasMore);
       if (!append && restoreScrollY !== null && restoreScrollY !== undefined) {
@@ -1056,8 +1103,10 @@
       }
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      clearContainerMedia(grid);
-      grid.innerHTML = '<div class="sg-empty-state">تعذر تحميل محتوى هذا القسم حالياً.</div>';
+      if (!append) {
+        clearContainerMedia(grid);
+        grid.innerHTML = '<div class="sg-empty-state">تعذر تحميل محتوى هذا القسم حالياً.</div>';
+      }
     }
   }
 
