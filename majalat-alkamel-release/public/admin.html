@@ -2128,6 +2128,19 @@
       </div>
     </header>
 
+    <div id="globalSyncProgressBar" style="display:none; margin:12px 18px 0; padding:10px 14px; border-radius:12px; background:rgba(14,165,233,0.12); border:1px solid rgba(56,189,248,0.35);">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px; font-size:12.5px;">
+        <span id="globalSyncProgressLabel" style="font-weight:700; color:#7dd3fc;">جاري فحص المكتبة في الخلفية...</span>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <strong id="globalSyncProgressPct" style="color:#e2e8f0;">0%</strong>
+          <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="hideGlobalSyncProgress()">✕</button>
+        </div>
+      </div>
+      <div style="width:100%; height:7px; border-radius:999px; background:rgba(15,23,42,0.75); overflow:hidden;">
+        <div id="globalSyncProgressFill" style="width:0%; height:100%; background:linear-gradient(90deg, #38bdf8, #10b981); transition:width 0.2s ease;"></div>
+      </div>
+    </div>
+
     <main id="viewContainer" class="content-wrap"></main>
   </div>
 </div>
@@ -2828,8 +2841,13 @@
     return `<span class="pill ${cls}">${esc(label)}</span>`;
   }
 
+  const DEFAULT_API_TIMEOUT_MS = 22000;
+
   async function api(url, options = {}) {
     const reqOpts = { ...options };
+    const timeoutMs = Number(reqOpts.timeoutMs || DEFAULT_API_TIMEOUT_MS);
+    delete reqOpts.timeoutMs;
+
     const headers = {
       'X-Requested-With': 'XMLHttpRequest',
       ...(reqOpts.headers || {})
@@ -2844,7 +2862,47 @@
         headers['Content-Type'] = 'application/json; charset=utf-8';
       }
     }
-    const res = await fetch(url, { cache: 'no-store', ...reqOpts, headers, credentials: 'same-origin' });
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timedOut = false;
+    let timerId = null;
+    if (controller && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timerId = setTimeout(() => {
+        timedOut = true;
+        try { controller.abort(); } catch (_e) { /* ignore */ }
+      }, timeoutMs);
+    }
+    if (reqOpts.signal && controller) {
+      if (reqOpts.signal.aborted) {
+        try { controller.abort(); } catch (_e) { /* ignore */ }
+      } else {
+        reqOpts.signal.addEventListener('abort', () => {
+          try { controller.abort(); } catch (_e) { /* ignore */ }
+        }, { once: true });
+      }
+    }
+
+    let res;
+    try {
+      res = await fetch(url, {
+        cache: 'no-store',
+        ...reqOpts,
+        headers,
+        credentials: 'same-origin',
+        signal: controller ? controller.signal : reqOpts.signal
+      });
+    } catch (fetchErr) {
+      if (timedOut) {
+        throw new Error(`انتهت مهلة استجابة السيرفر (${Math.round(timeoutMs / 1000)} ثانية). يرجى المحاولة مرة أخرى.`);
+      }
+      if (fetchErr && fetchErr.name === 'AbortError') {
+        throw new Error('تم إلغاء الطلب قبل اكتماله.');
+      }
+      throw new Error('تعذر الاتصال بسيرفر استراحة الكامل — تأكد من أن السيرفر يعمل.');
+    } finally {
+      if (timerId) clearTimeout(timerId);
+    }
+
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && !url.includes('/api/admin/auth/')) {
       clearSession();
@@ -2854,7 +2912,31 @@
     if (!res.ok) {
       throw new Error(data.message || data.error || `خطأ (${res.status})`);
     }
+    const reqMethod = String(reqOpts.method || 'GET').toUpperCase();
+    if (reqMethod !== 'GET') {
+      if (url.includes('/api/admin/settings')) {
+        state._settingsCache = null;
+        state._settingsCacheAt = 0;
+      }
+      if (url.includes('/api/admin/sections')) {
+        state._allSectionsCacheAt = 0;
+      }
+    }
     return data;
+  }
+
+  function renderTabError(container, err, retryExpr = 'renderCurrentView()') {
+    if (!container) return;
+    const msg = (err && err.message) ? err.message : 'تعذر تحميل بيانات هذه الصفحة حالياً.';
+    container.innerHTML = `
+      <div class="panel">
+        <div class="alert-err show" style="margin-bottom:12px;">⚠ ${esc(msg)}</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="${retryExpr}">↻ إعادة المحاولة</button>
+          <button class="btn btn-ghost" onclick="navigate('dashboard')">العودة للوحة القيادة</button>
+        </div>
+      </div>
+    `;
   }
 
   function saveSession(token) {
@@ -3163,12 +3245,16 @@
   // ==========================================================================
   // 5. View Router
   // ==========================================================================
+  let activeViewRenderSeq = 0;
+
   async function renderCurrentView() {
-    document.body.classList.toggle('admin-view-announcements', state.view === 'announcements');
+    const mySeq = ++activeViewRenderSeq;
+    const requestedView = state.view;
+    document.body.classList.toggle('admin-view-announcements', requestedView === 'announcements');
     const container = document.getElementById('viewContainer');
     container.innerHTML = `<div class="empty-state">جاري تحميل البيانات...</div>`;
     try {
-      switch (state.view) {
+      switch (requestedView) {
         case 'dashboard': return await renderDashboard(container);
         case 'analytics': return await renderAnalyticsView(container);
         case 'sections': return await renderSectionsView(container);
@@ -3198,7 +3284,8 @@
         default: return await renderDashboard(container);
       }
     } catch (err) {
-      container.innerHTML = `<div class="panel"><div class="alert-err show">${esc(err.message)}</div><button class="btn btn-primary" onclick="renderCurrentView()">إعادة المحاولة</button></div>`;
+      if (mySeq !== activeViewRenderSeq || state.view !== requestedView) return;
+      renderTabError(container, err);
     }
   }
 
@@ -3434,6 +3521,19 @@
     `;
   }
 
+  async function getCachedSettingsPayload(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && state._settingsCache && (now - Number(state._settingsCacheAt || 0) < 20000)) {
+      return state._settingsCache;
+    }
+    const payload = await api('/api/admin/settings').catch(() => null);
+    if (payload) {
+      state._settingsCache = payload;
+      state._settingsCacheAt = now;
+    }
+    return payload;
+  }
+
   async function renderSectionsView(el) {
     const params = new URLSearchParams();
     if (state.sectionParentId) params.set('parentId', String(state.sectionParentId));
@@ -3443,7 +3543,7 @@
     params.set('itemsLimit', String(ADMIN_ITEMS_PAGE_SIZE));
     const [data, settingsPayload] = await Promise.all([
       api(`/api/admin/sections?${params.toString()}`),
-      api('/api/admin/settings').catch(() => null)
+      getCachedSettingsPayload(false)
     ]);
     state.sectionsData = {
       ...data,
@@ -3691,13 +3791,25 @@
     list.splice(fromIdx, 1);
     list.splice(toIdx, 0, sourceId);
 
+    const prevSections = [...(state.sectionsData?.sections || [])];
+    const reorderedSections = list.map((id) => prevSections.find((s) => Number(s.id) === id)).filter(Boolean);
+
     try {
       await api('/api/admin/sections/reorder', {
         method: 'PUT',
         body: { orderedIds: list }
       });
+      if (state.sectionsData && reorderedSections.length === prevSections.length) {
+        state.sectionsData.sections = reorderedSections;
+        const grid = document.getElementById('sectionsDragGrid');
+        if (grid) {
+          grid.innerHTML = reorderedSections.map((sec, idx) => renderAdminSectionCardHtml(sec, idx, reorderedSections.length)).join('');
+        }
+      } else {
+        renderCurrentView();
+      }
+      state._allSectionsCacheAt = 0;
       toast('تم حفظ ترتيب الأقسام الجديد بنجاح');
-      renderCurrentView();
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -3710,7 +3822,16 @@
         body: { isHidden: Boolean(nextHidden) }
       });
       toast(nextHidden ? 'تم إخفاء القسم عن المشتركين' : 'تم إظهار القسم للمشتركين');
-      renderCurrentView();
+      state._allSectionsCacheAt = 0;
+      const list = state.sectionsData?.sections;
+      const target = Array.isArray(list) ? list.find((s) => Number(s.id) === Number(secId)) : null;
+      const grid = document.getElementById('sectionsDragGrid');
+      if (target && grid) {
+        target.isHidden = Boolean(nextHidden);
+        grid.innerHTML = list.map((sec, idx) => renderAdminSectionCardHtml(sec, idx, list.length)).join('');
+      } else {
+        renderCurrentView();
+      }
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -4042,15 +4163,118 @@
     }
   }
 
-  async function triggerGlobalSync() {
+  let activeSyncPollTimer = null;
+
+  function setGlobalSyncProgressUi(visible, percent = 0, label = '', isError = false) {
+    const box = document.getElementById('globalSyncProgressBar');
+    const fill = document.getElementById('globalSyncProgressFill');
+    const txt = document.getElementById('globalSyncProgressLabel');
+    const pct = document.getElementById('globalSyncProgressPct');
+    if (box) {
+      box.style.display = visible ? 'block' : 'none';
+      box.style.background = isError ? 'rgba(239,68,68,0.14)' : 'rgba(14,165,233,0.12)';
+      box.style.borderColor = isError ? 'rgba(248,113,113,0.5)' : 'rgba(56,189,248,0.35)';
+    }
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(percent || 0))));
+    if (fill) {
+      fill.style.width = `${clamped}%`;
+      fill.style.background = isError
+        ? 'linear-gradient(90deg, #ef4444, #f97316)'
+        : 'linear-gradient(90deg, #38bdf8, #10b981)';
+    }
+    if (pct) {
+      pct.textContent = isError ? 'خطأ' : `${clamped}%`;
+      pct.style.color = isError ? '#fca5a5' : '#e2e8f0';
+    }
+    if (txt && label) {
+      txt.textContent = label;
+      txt.style.color = isError ? '#fca5a5' : '#7dd3fc';
+    }
+  }
+
+  function hideGlobalSyncProgress() {
+    if (activeSyncPollTimer) {
+      clearInterval(activeSyncPollTimer);
+      activeSyncPollTimer = null;
+    }
+    setGlobalSyncProgressUi(false, 0, '');
+  }
+
+  async function triggerGlobalSync(forceFullScan = false) {
     try {
-      toast('جاري تحديث المكتبة وإعادة فحص جميع الأقسام...', 'info');
-      const res = await api('/api/admin/server/sync-all', { method: 'POST' });
-      const s = res.summary || {};
-      const errSuffix = Array.isArray(s.errors) && s.errors.length > 0 ? ` • ${s.errors.length} أخطاء فحص` : '';
-      toast(`تمت المزامنة: ${s.sectionsSynced || 0} قسم • ${s.moviesIndexed || 0} فيلم • ${s.foldersIndexed || 0} مجلد • ${s.filesIndexed || 0} ملف (${s.addedCount || 0} جديد)${errSuffix}`);
-      renderCurrentView();
+      if (activeSyncPollTimer) {
+        clearInterval(activeSyncPollTimer);
+        activeSyncPollTimer = null;
+      }
+      setGlobalSyncProgressUi(true, 6, 'جاري تشغيل الفحص التدريجي للمكتبة في الخلفية...', false);
+      const startRes = await api(`/api/admin/server/sync-all?async=1${forceFullScan ? '&force=1' : ''}`, {
+        method: 'POST',
+        body: { async: true, forceFullScan },
+        timeoutMs: 25000
+      });
+
+      if (!startRes.async || !startRes.jobId) {
+        const s = startRes.summary || {};
+        setGlobalSyncProgressUi(true, 100, `اكتمل الفحص — جديد: ${s.addedCount || 0}، محدّث: ${s.updatedCount || 0}، مطابق: ${s.unchangedCount || 0}`, false);
+        toast(`تمت المزامنة: ${s.sectionsSynced || 0} قسم (جديد: ${s.addedCount || 0}، مطابق: ${s.unchangedCount || 0})`);
+        setTimeout(() => setGlobalSyncProgressUi(false, 0, ''), 3500);
+        if (s.changed || s.addedCount > 0 || s.updatedCount > 0 || s.removedCount > 0) {
+          state._allSectionsCacheAt = 0;
+          renderCurrentView();
+        }
+        return;
+      }
+
+      const jobId = startRes.jobId;
+      let inFlight = false;
+      let failures = 0;
+      const startedAt = Date.now();
+      activeSyncPollTimer = setInterval(async () => {
+        if (inFlight) return;
+        if (Date.now() - startedAt > 180000) {
+          clearInterval(activeSyncPollTimer);
+          activeSyncPollTimer = null;
+          setGlobalSyncProgressUi(true, 100, '❌ انتهت مهلة متابعة فحص المكتبة — يرجى المحاولة مجدداً.', true);
+          return;
+        }
+        inFlight = true;
+        try {
+          const p = await api(`/api/admin/server/sync/progress/${encodeURIComponent(jobId)}?_t=${Date.now()}`, { timeoutMs: 12000 });
+          failures = 0;
+          if (p.error || p.stage === 'error') {
+            clearInterval(activeSyncPollTimer);
+            activeSyncPollTimer = null;
+            setGlobalSyncProgressUi(true, 100, `❌ ${p.error || p.message || 'فشل الفحص'}`, true);
+            toast(p.error || 'فشل فحص المكتبة', 'err');
+            return;
+          }
+          setGlobalSyncProgressUi(true, Number(p.percent || 10), p.message || 'جاري الفحص...', false);
+          if (p.done) {
+            clearInterval(activeSyncPollTimer);
+            activeSyncPollTimer = null;
+            const s = p.result?.summary || p;
+            const errSuffix = Array.isArray(s.errors) && s.errors.length > 0 ? ` • ${s.errors.length} أخطاء فحص` : '';
+            toast(`تمت المزامنة: ${s.sectionsSynced || 0} قسم • جديد: ${s.addedCount || 0} • محدّث: ${s.updatedCount || 0} • مطابق: ${s.unchangedCount || 0}${errSuffix}`);
+            setTimeout(() => setGlobalSyncProgressUi(false, 0, ''), 4000);
+            if (s.changed || Number(s.addedCount || 0) > 0 || Number(s.updatedCount || 0) > 0 || Number(s.removedCount || 0) > 0) {
+              state._allSectionsCacheAt = 0;
+              state.dashboardData = null;
+              renderCurrentView();
+            }
+          }
+        } catch (pollErr) {
+          failures += 1;
+          if (failures >= 10) {
+            clearInterval(activeSyncPollTimer);
+            activeSyncPollTimer = null;
+            setGlobalSyncProgressUi(true, 100, `❌ تعذر متابعة حالة الفحص: ${pollErr.message}`, true);
+          }
+        } finally {
+          inFlight = false;
+        }
+      }, 320);
     } catch (err) {
+      setGlobalSyncProgressUi(true, 100, `❌ ${err.message || 'فشل بدء فحص المكتبة'}`, true);
       toast(err.message, 'err');
     }
   }
@@ -4120,6 +4344,21 @@
         body: { isFeatured: Boolean(nextFeatured) }
       });
       toast(nextFeatured ? 'تم تثبيت العنصر في الصفحة الرئيسية ★' : 'تم إلغاء تثبيت العنصر من الصفحة الرئيسية');
+      const mapped = window._itemsMap[id];
+      if (mapped) mapped.isFeatured = Boolean(nextFeatured);
+      if (state.view === 'items' && Array.isArray(state.adminItemsList)) {
+        const holder = document.getElementById('itemsTableHolder');
+        if (holder) {
+          holder.innerHTML = renderItemsTableHtml(state.adminItemsList);
+          return;
+        }
+      } else if (state.view === 'sections' && Array.isArray(state.sectionsData?.items)) {
+        const holder = document.getElementById('sectionDirectItemsHolder');
+        if (holder) {
+          holder.innerHTML = renderItemsTableHtml(state.sectionsData.items);
+          return;
+        }
+      }
       renderCurrentView();
     } catch (err) {
       toast(err.message, 'err');
@@ -4130,9 +4369,14 @@
     openItemModal(window._itemsMap[id] || null);
   }
 
-  async function loadAllSectionsCache() {
+  async function loadAllSectionsCache(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && Array.isArray(state.allSectionsCache) && state.allSectionsCache.length > 0 && (now - Number(state._allSectionsCacheAt || 0) < 25000)) {
+      return state.allSectionsCache;
+    }
     const res = await api('/api/admin/sections?all=1');
     state.allSectionsCache = res.sections || [];
+    state._allSectionsCacheAt = now;
     return state.allSectionsCache;
   }
 
@@ -6222,6 +6466,32 @@
     showAuthScreen();
   }
 
+  const ADMIN_LAZY_TABLE_STEP = 30;
+
+  function renderAdminLogsRowsHtml(logs, limit) {
+    return logs.slice(0, limit).map((l) => `
+      <tr>
+        <td><strong>${esc(l.action)}</strong></td>
+        <td style="color:var(--muted);">${esc(l.details)}</td>
+        <td><span class="pill pill-slate">${esc(l.actor)}</span></td>
+        <td class="ltr" style="font-size:12px; color:var(--dim);">${esc(l.created_at)}</td>
+      </tr>`).join('');
+  }
+
+  function loadMoreEventsLogs() {
+    const st = state._eventsLazy;
+    if (!st) return;
+    st.logsShown = Math.min(st.logs.length, st.logsShown + ADMIN_LAZY_TABLE_STEP);
+    const tbody = document.getElementById('eventsLogsTbody');
+    if (tbody) tbody.innerHTML = renderAdminLogsRowsHtml(st.logs, st.logsShown);
+    const wrap = document.getElementById('eventsLogsLoadMore');
+    if (wrap) {
+      wrap.style.display = st.logsShown < st.logs.length ? '' : 'none';
+      const meta = wrap.querySelector('.admin-load-more-meta');
+      if (meta) meta.textContent = `عرض ${st.logsShown} من أصل ${st.logs.length}`;
+    }
+  }
+
   async function renderEventsView(el) {
     const [{ logs }, watchRes, scanErrRes] = await Promise.all([
       api('/api/admin/events'),
@@ -6230,6 +6500,9 @@
     ]);
     const watchHistory = watchRes.history || [];
     const scanErrors = scanErrRes.errors || [];
+    const logsList = Array.isArray(logs) ? logs : [];
+    const initialLogsCount = Math.min(logsList.length, ADMIN_LAZY_TABLE_STEP);
+    state._eventsLazy = { logs: logsList, logsShown: initialLogsCount };
 
     const actionLabels = {
       view: 'مشاهدة',
@@ -6256,7 +6529,7 @@
         ${scanErrors.length === 0 ? '<div class="empty-state">لا توجد أخطاء فحص مسجلة حالياً — جميع المسارات المفحوصة مقروءة بسلاسة.</div>' : `
           <div class="table-wrap"><table>
             <thead><tr><th>القسم</th><th>المسار</th><th>الرمز</th><th>الرسالة</th><th>التاريخ</th></tr></thead>
-            <tbody>${scanErrors.slice(0, 80).map((err) => `
+            <tbody>${scanErrors.slice(0, 40).map((err) => `
               <tr>
                 <td><strong>${esc(err.section_name || '—')}</strong></td>
                 <td class="ltr" style="font-size:12px; color:var(--muted);">${esc(err.target_path)}</td>
@@ -6277,7 +6550,7 @@
         ${watchHistory.length === 0 ? '<div class="empty-state">لا توجد مشاهدات مسجلة بعد.</div>' : `
           <div class="table-wrap"><table>
             <thead><tr><th>المادة / القسم</th><th>العملية</th><th>النوع</th><th>جهاز المشترك (IP)</th><th>التاريخ</th></tr></thead>
-            <tbody>${watchHistory.slice(0, 80).map((w) => `
+            <tbody>${watchHistory.slice(0, 40).map((w) => `
               <tr>
                 <td><strong>${esc(w.item_title || '—')}</strong></td>
                 <td><span class="pill pill-blue">${esc(actionLabels[w.action_type] || w.action_type)}</span></td>
@@ -6292,21 +6565,18 @@
 
       <div class="panel">
         <div class="panel-title">
-          <span>سجل عمليات الإدارة والنظام (${logs.length})</span>
+          <span>سجل عمليات الإدارة والنظام (${logsList.length})</span>
           <button class="btn btn-red btn-sm" onclick="clearEventsLog()">مسح سجل العمليات</button>
         </div>
-        ${logs.length === 0 ? '<div class="empty-state">لا توجد أحداث مسجلة.</div>' : `
+        ${logsList.length === 0 ? '<div class="empty-state">لا توجد أحداث مسجلة.</div>' : `
           <div class="table-wrap"><table>
             <thead><tr><th>العملية</th><th>التفاصيل</th><th>المنفّذ</th><th>التاريخ</th></tr></thead>
-            <tbody>${logs.map((l) => `
-              <tr>
-                <td><strong>${esc(l.action)}</strong></td>
-                <td style="color:var(--muted);">${esc(l.details)}</td>
-                <td><span class="pill pill-slate">${esc(l.actor)}</span></td>
-                <td class="ltr" style="font-size:12px; color:var(--dim);">${esc(l.created_at)}</td>
-              </tr>`).join('')}
-            </tbody>
+            <tbody id="eventsLogsTbody">${renderAdminLogsRowsHtml(logsList, initialLogsCount)}</tbody>
           </table></div>
+          <div id="eventsLogsLoadMore" class="admin-load-more" style="${initialLogsCount < logsList.length ? '' : 'display:none;'}">
+            <span class="admin-load-more-meta">عرض ${initialLogsCount} من أصل ${logsList.length}</span>
+            <button type="button" class="btn btn-primary btn-sm" onclick="loadMoreEventsLogs()">عرض المزيد</button>
+          </div>
         `}
       </div>
     `;
@@ -6363,12 +6633,57 @@
     }
   }
 
+  const ADMIN_BACKUPS_PAGE_STEP = 20;
+
+  function renderBackupSnapshotsRowsHtml(snapshots, limit) {
+    return snapshots.slice(0, limit).map((s) => {
+      const lowerName = String(s.name || '').toLowerCase();
+      const isZip = s.format === 'zip' || lowerName.endsWith('.zip');
+      const isPreRestore = Boolean(s.isPreRestore) || /^(alkamel-)?pre-restore-/i.test(lowerName);
+      const badgeClass = isZip ? 'pill-purple' : (isPreRestore ? 'pill-amber' : 'pill-slate');
+      const badgeLabel = isZip
+        ? 'ZIP'
+        : (isPreRestore ? 'نسخة أمان (DB)' : (s.formatLabel || 'SQLite'));
+      return `
+      <tr data-backup-name="${esc(s.name)}">
+        <td class="ltr"><strong>${esc(s.name)}</strong></td>
+        <td><span class="pill ${badgeClass}">${esc(badgeLabel)}</span></td>
+        <td><span class="pill pill-slate">${esc(s.sizeFormatted)}</span></td>
+        <td class="ltr" style="font-size:12px; color:var(--muted);">${esc(s.createdAt)}</td>
+        <td>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn btn-sm btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backups/${encodeURIComponent(s.name)}/download', '${escJsAttr(s.name)}')">تنزيل</button>
+            <button class="btn btn-sm btn-amber" onclick="restoreServerBackup('${escJsAttr(s.name)}')">استعادة</button>
+            <button class="btn btn-sm btn-red" onclick="deleteServerBackup('${escJsAttr(s.name)}')">حذف</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+  }
+
+  function loadMoreBackupSnapshots() {
+    const st = state._backupsLazy;
+    if (!st) return;
+    st.shown = Math.min(st.list.length, st.shown + ADMIN_BACKUPS_PAGE_STEP);
+    const tbody = document.getElementById('backupSnapshotsTbody');
+    if (tbody) tbody.innerHTML = renderBackupSnapshotsRowsHtml(st.list, st.shown);
+    const wrap = document.getElementById('backupSnapshotsLoadMore');
+    if (wrap) {
+      wrap.style.display = st.shown < st.list.length ? '' : 'none';
+      const meta = wrap.querySelector('.admin-load-more-meta');
+      if (meta) meta.textContent = `عرض ${st.shown} من أصل ${st.list.length} نسخة`;
+    }
+  }
+
   async function renderDatabaseView(el) {
     const [d, bData] = await Promise.all([
-      api('/api/admin/dashboard'),
+      state.dashboardData ? Promise.resolve(state.dashboardData) : api('/api/admin/dashboard'),
       api('/api/admin/database/backups')
     ]);
+    if (d && !state.dashboardData) state.dashboardData = d;
     const snapshots = bData.snapshots || [];
+    const initialCount = Math.min(snapshots.length, ADMIN_BACKUPS_PAGE_STEP);
+    state._backupsLazy = { list: snapshots, shown: initialCount };
 
     el.innerHTML = `
       <div class="page-head">
@@ -6396,35 +6711,16 @@
       </div>
 
       <div class="panel">
-        <div class="panel-title"><span>النسخ الاحتياطية المحفوظة على السيرفر (${snapshots.length})</span></div>
+        <div class="panel-title"><span id="backupSnapshotsTitle">النسخ الاحتياطية المحفوظة على السيرفر (${snapshots.length})</span></div>
         ${snapshots.length === 0 ? '<div class="empty-state">لا توجد نسخ احتياطية محفوظة بعد — اضغط «إنشاء نسخة احتياطية» أو «تصدير وحفظ نسخة ZIP» أعلاه.</div>' : `
           <div class="table-wrap"><table>
             <thead><tr><th>اسم الملف</th><th>الصيغة</th><th>الحجم</th><th>تاريخ الإنشاء</th><th>إجراءات</th></tr></thead>
-            <tbody>${snapshots.map((s) => {
-              const lowerName = String(s.name || '').toLowerCase();
-              const isZip = s.format === 'zip' || lowerName.endsWith('.zip');
-              const isPreRestore = Boolean(s.isPreRestore) || /^(alkamel-)?pre-restore-/i.test(lowerName);
-              const badgeClass = isZip ? 'pill-purple' : (isPreRestore ? 'pill-amber' : 'pill-slate');
-              const badgeLabel = isZip
-                ? 'ZIP'
-                : (isPreRestore ? 'نسخة أمان (DB)' : (s.formatLabel || 'SQLite'));
-              return `
-              <tr>
-                <td class="ltr"><strong>${esc(s.name)}</strong></td>
-                <td><span class="pill ${badgeClass}">${esc(badgeLabel)}</span></td>
-                <td><span class="pill pill-slate">${esc(s.sizeFormatted)}</span></td>
-                <td class="ltr" style="font-size:12px; color:var(--muted);">${esc(s.createdAt)}</td>
-                <td>
-                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                    <button class="btn btn-sm btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backups/${encodeURIComponent(s.name)}/download', '${escJsAttr(s.name)}')">تنزيل</button>
-                    <button class="btn btn-sm btn-amber" onclick="restoreServerBackup('${escJsAttr(s.name)}')">استعادة</button>
-                    <button class="btn btn-sm btn-red" onclick="deleteServerBackup('${escJsAttr(s.name)}')">حذف</button>
-                  </div>
-                </td>
-              </tr>`;
-            }).join('')}
-            </tbody>
+            <tbody id="backupSnapshotsTbody">${renderBackupSnapshotsRowsHtml(snapshots, initialCount)}</tbody>
           </table></div>
+          <div id="backupSnapshotsLoadMore" class="admin-load-more" style="${initialCount < snapshots.length ? '' : 'display:none;'}">
+            <span class="admin-load-more-meta">عرض ${initialCount} من أصل ${snapshots.length} نسخة</span>
+            <button type="button" class="btn btn-primary btn-sm" onclick="loadMoreBackupSnapshots()">عرض المزيد</button>
+          </div>
         `}
       </div>
 
@@ -6480,6 +6776,9 @@
     state.sectionParentId = null;
     state.sectionsData = null;
     state.allSectionsCache = [];
+    state._allSectionsCacheAt = 0;
+    state._settingsCache = null;
+    state._settingsCacheAt = 0;
     state.dashboardData = null;
     state.permOptionsCache = null;
     state.notificationsOverview = null;
@@ -6653,23 +6952,98 @@
     };
   }
 
+  function waitForRestoreJobCompletion(jobId, { timeoutMs = 200000 } = {}) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let inFlight = false;
+      let consecutiveFailures = 0;
+      const startedAt = Date.now();
+      const finish = (err, result) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(timer);
+        if (err) reject(err);
+        else resolve(result);
+      };
+      const timer = setInterval(async () => {
+        if (settled || inFlight) return;
+        if (Date.now() - startedAt > timeoutMs) {
+          finish(new Error('انتهت مهلة انتظار اكتمال الاستعادة — يرجى التحقق وإعادة المحاولة.'));
+          return;
+        }
+        inFlight = true;
+        try {
+          const controller = typeof AbortController === 'function' ? new AbortController() : null;
+          const fetchTimer = controller ? setTimeout(() => { try { controller.abort(); } catch (_e) {} }, 12000) : null;
+          let res;
+          try {
+            res = await fetch(`/api/admin/database/restore/progress/${encodeURIComponent(jobId)}?_t=${Date.now()}`, {
+              credentials: 'same-origin',
+              cache: 'no-store',
+              headers: { 'X-Requested-With': 'XMLHttpRequest' },
+              signal: controller ? controller.signal : undefined
+            });
+          } finally {
+            if (fetchTimer) clearTimeout(fetchTimer);
+          }
+          if (!res.ok) {
+            consecutiveFailures += 1;
+            if (consecutiveFailures >= 12) {
+              finish(new Error(`تعذر متابعة حالة الاستعادة (HTTP ${res.status})`));
+            }
+            return;
+          }
+          consecutiveFailures = 0;
+          const p = await res.json().catch(() => null);
+          if (!p) return;
+          const isError = p.stage === 'error' || Boolean(p.error);
+          if (isError) {
+            finish(new Error(p.error || p.message || 'فشلت عملية الاستعادة'));
+            return;
+          }
+          let displayLabel = p.message || 'جاري الاستعادة...';
+          if (
+            p.stage === 'extract_images' &&
+            Number.isFinite(Number(p.total)) &&
+            Number(p.total) > 0 &&
+            !String(displayLabel).includes('/')
+          ) {
+            displayLabel = `${displayLabel} (${Number(p.processed || 0)} / ${Number(p.total)})`;
+          }
+          setRestoreProgressUi(true, Number(p.percent || 10), displayLabel, false);
+          if (p.done) {
+            finish(null, p.result || { ok: true, message: p.message || 'اكتملت الاستعادة بنجاح' });
+          }
+        } catch (_e) {
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= 16) {
+            finish(new Error('انقطع الاتصال بالسيرفر أثناء متابعة الاستعادة'));
+          }
+        } finally {
+          inFlight = false;
+        }
+      }, 240);
+    });
+  }
+
   async function restoreServerBackup(name) {
     if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم التحقق من صحة الملف وحفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
     const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    setRestoreProgressUi(true, 8, `جاري استعادة النسخة «${name}»...`, false);
-    const stopPolling = startRestoreProgressPolling(jobId);
+    setRestoreProgressUi(true, 8, `جاري تجهيز استعادة النسخة «${name}»...`, false);
     try {
-      const res = await api('/api/admin/database/restore', {
+      const startRes = await api('/api/admin/database/restore?async=1', {
         method: 'POST',
-        body: { backupName: name, jobId }
+        body: { backupName: name, jobId, async: true },
+        timeoutMs: 30000
       });
-      stopPolling();
+      const finalRes = (startRes && startRes.async && startRes.jobId)
+        ? await waitForRestoreJobCompletion(startRes.jobId, { timeoutMs: 200000 })
+        : startRes;
       setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false);
-      resetClientDataCachesAfterRestore(res);
-      toast(formatRestoreSuccessMessage(res));
+      resetClientDataCachesAfterRestore(finalRes);
+      toast(formatRestoreSuccessMessage(finalRes));
       renderCurrentView();
     } catch (err) {
-      stopPolling();
       setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true);
       toast(err.message, 'err');
     }
@@ -6680,6 +7054,19 @@
     try {
       await api(`/api/admin/database/backups/${encodeURIComponent(name)}`, { method: 'DELETE' });
       toast('تم حذف النسخة الاحتياطية');
+      if (state._backupsLazy && Array.isArray(state._backupsLazy.list)) {
+        state._backupsLazy.list = state._backupsLazy.list.filter((s) => s.name !== name);
+        state._backupsLazy.shown = Math.min(state._backupsLazy.shown, state._backupsLazy.list.length);
+        const tbody = document.getElementById('backupSnapshotsTbody');
+        const titleEl = document.getElementById('backupSnapshotsTitle');
+        if (titleEl) titleEl.textContent = `النسخ الاحتياطية المحفوظة على السيرفر (${state._backupsLazy.list.length})`;
+        if (tbody && state._backupsLazy.list.length > 0) {
+          tbody.innerHTML = renderBackupSnapshotsRowsHtml(state._backupsLazy.list, state._backupsLazy.shown);
+          const wrap = document.getElementById('backupSnapshotsLoadMore');
+          if (wrap) wrap.style.display = state._backupsLazy.shown < state._backupsLazy.list.length ? '' : 'none';
+          return;
+        }
+      }
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
   }
@@ -6696,18 +7083,18 @@
 
     const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setRestoreProgressUi(true, 5, 'جاري رفع ملف النسخة الاحتياطية...', false);
-    let stopPolling = null;
 
     try {
-      const data = await new Promise((resolve, reject) => {
+      const startData = await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/admin/database/restore', true);
+        xhr.open('POST', '/api/admin/database/restore?async=1', true);
         xhr.withCredentials = true;
         xhr.timeout = 180000;
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
         xhr.setRequestHeader('X-Backup-File-Name', encodeURIComponent(file.name));
         xhr.setRequestHeader('X-Restore-Job-Id', jobId);
+        xhr.setRequestHeader('X-Restore-Async', '1');
 
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable && ev.total > 0) {
@@ -6716,8 +7103,7 @@
           }
         };
         xhr.upload.onload = () => {
-          setRestoreProgressUi(true, 28, 'تم الرفع — جاري تحليل واستيراد البيانات...', false);
-          if (!stopPolling) stopPolling = startRestoreProgressPolling(jobId);
+          setRestoreProgressUi(true, 28, 'تم الرفع — جاري تشغيل الاستعادة غير المتزامنة...', false);
         };
         xhr.onload = () => {
           let parsed = {};
@@ -6728,19 +7114,21 @@
             reject(new Error(parsed.error || `فشلت الاستعادة (HTTP ${xhr.status})`));
           }
         };
-        xhr.ontimeout = () => reject(new Error('انتهت مهلة انتظار السيرفر أثناء الاستعادة — يرجى المحاولة مرة أخرى.'));
+        xhr.ontimeout = () => reject(new Error('انتهت مهلة رفع ملف النسخة الاحتياطية — يرجى المحاولة مرة أخرى.'));
         xhr.onerror = () => reject(new Error('تعذر الاتصال بالسيرفر أثناء رفع ملف النسخة الاحتياطية.'));
         xhr.send(file);
       });
 
-      if (stopPolling) stopPolling();
+      const finalData = (startData && startData.async && startData.jobId)
+        ? await waitForRestoreJobCompletion(startData.jobId, { timeoutMs: 200000 })
+        : startData;
+
       setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false);
-      resetClientDataCachesAfterRestore(data);
+      resetClientDataCachesAfterRestore(finalData);
       if (input) input.value = '';
-      toast(formatRestoreSuccessMessage(data));
+      toast(formatRestoreSuccessMessage(finalData));
       renderCurrentView();
     } catch (err) {
-      if (stopPolling) stopPolling();
       setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true);
       toast(err.message, 'err');
     }

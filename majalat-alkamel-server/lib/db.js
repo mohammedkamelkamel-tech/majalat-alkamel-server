@@ -638,6 +638,7 @@ function ensureSchemaTablesInternal(db) {
 
     CREATE INDEX IF NOT EXISTS idx_sections_parent ON sections(parent_id);
     CREATE INDEX IF NOT EXISTS idx_sections_sort ON sections(sort_order);
+    CREATE INDEX IF NOT EXISTS idx_sections_parent_hidden_sort ON sections(parent_id, is_hidden, sort_order, id);
 
     CREATE TABLE IF NOT EXISTS library_paths (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -709,6 +710,10 @@ function ensureSchemaTablesInternal(db) {
     CREATE INDEX IF NOT EXISTS idx_items_path ON library_items(full_path);
     CREATE INDEX IF NOT EXISTS idx_items_featured ON library_items(is_featured);
     CREATE INDEX IF NOT EXISTS idx_items_exclusive ON library_items(is_exclusive);
+    CREATE INDEX IF NOT EXISTS idx_items_sec_source_path ON library_items(section_id, source_type, full_path);
+    CREATE INDEX IF NOT EXISTS idx_items_sec_parent_hidden_act ON library_items(section_id, parent_item_id, is_hidden, latest_activity_ms DESC);
+    CREATE INDEX IF NOT EXISTS idx_items_hidden_featured ON library_items(is_hidden, is_featured, featured_order);
+    CREATE INDEX IF NOT EXISTS idx_items_hidden_exclusive ON library_items(is_hidden, is_exclusive, latest_activity_ms DESC);
 
     CREATE TABLE IF NOT EXISTS user_favorites (
       owner_key TEXT NOT NULL,
@@ -747,6 +752,7 @@ function ensureSchemaTablesInternal(db) {
 
     CREATE INDEX IF NOT EXISTS idx_watch_history_created ON watch_history(created_at);
     CREATE INDEX IF NOT EXISTS idx_watch_history_item ON watch_history(item_id);
+    CREATE INDEX IF NOT EXISTS idx_watch_history_owner_created ON watch_history(owner_key, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS live_channels (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -808,6 +814,8 @@ function ensureSchemaTablesInternal(db) {
       level TEXT NOT NULL DEFAULT 'info',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE INDEX IF NOT EXISTS idx_activity_logs_created ON activity_logs(created_at DESC);
 
     CREATE TABLE IF NOT EXISTS scan_errors (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

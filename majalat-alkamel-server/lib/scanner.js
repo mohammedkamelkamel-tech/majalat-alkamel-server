@@ -715,6 +715,7 @@ function syncSection(db, sectionRow, options = {}) {
     imagesIndexed: 0,
     addedCount: 0,
     updatedCount: 0,
+    unchangedCount: 0,
     removedCount: 0,
     errors: [],
     errorDetails: []
@@ -838,14 +839,43 @@ function syncSection(db, sectionRow, options = {}) {
   const seenKeys = new Set();
   const accessibleRoots = [];
   const offlineRoots = [];
+  const forceFullScan = options.forceFullScan === true;
+  const priorScanErrCount = Number(
+    db.prepare('SELECT COUNT(*) AS c FROM scan_errors WHERE section_id = ?').get(sectionRow.id)?.c || 0
+  );
+  let dbMutated = false;
+  let contentMutated = false;
+
+  const isExistingUnchanged = (existing, payload) => {
+    if (!existing || forceFullScan) return false;
+    if (!existing.title_norm || !existing.search_text_norm) return false;
+    if (String(existing.item_type || '') !== String(payload.item_type || '')) return false;
+    if (Number(existing.parent_item_id || 0) !== Number(payload.parent_item_id || 0)) return false;
+    if (Number(existing.disk_mtime_ms || 0) !== Number(payload.disk_mtime_ms || 0)) return false;
+    if (Number(existing.file_size || 0) !== Number(payload.file_size || 0)) return false;
+    if (String(existing.disk_poster_path || '') !== String(payload.disk_poster_path || '')) return false;
+    if (String(existing.relative_path || '') !== String(payload.relative_path || '')) return false;
+    if (String(existing.title || '') !== String(payload.title || '')) return false;
+    if (String(existing.subtitle || '') !== String(payload.subtitle || '')) return false;
+    if (String(existing.media_assets_json || '{}') !== String(payload.media_assets_json || '{}')) return false;
+    if (String(existing.selected_video_path || '') !== String(payload.selected_video_path || '')) return false;
+    if (String(existing.selected_subtitle_path || '') !== String(payload.selected_subtitle_path || '')) return false;
+    if (String(existing.selected_poster_path || '') !== String(payload.selected_poster_path || '')) return false;
+    return true;
+  };
 
   const runTx = db.transaction(() => {
-    clearSectionScanErrors(db, sectionRow.id);
+    if (priorScanErrCount > 0) {
+      clearSectionScanErrors(db, sectionRow.id);
+      dbMutated = true;
+    }
 
     const delStmt = db.prepare('DELETE FROM library_items WHERE id = ?');
     for (const dupId of duplicateRowIds) {
       delStmt.run(dupId);
       summary.removedCount += 1;
+      dbMutated = true;
+      contentMutated = true;
     }
 
     function upsertAuto(payload) {
@@ -855,12 +885,30 @@ function syncSection(db, sectionRow, options = {}) {
         return {
           id: already ? already.id : 0,
           activityMs: payload.disk_mtime_ms,
-          duplicateSkipped: true
+          duplicateSkipped: true,
+          unchanged: true,
+          prevChildCount: Number(already?.child_count || 0),
+          prevLatestActivityMs: Number(already?.latest_activity_ms || 0)
         };
       }
       seenKeys.add(key);
 
       const existing = existingByKey.get(key);
+      if (existing && !payload.disk_poster_path && existing.disk_poster_path && fs.existsSync(existing.disk_poster_path)) {
+        payload = { ...payload, disk_poster_path: existing.disk_poster_path };
+      }
+      if (isExistingUnchanged(existing, payload)) {
+        summary.unchangedCount += 1;
+        return {
+          id: existing.id,
+          activityMs: Math.max(payload.disk_mtime_ms, parseIsoMs(existing.first_seen_at)),
+          duplicateSkipped: false,
+          unchanged: true,
+          prevChildCount: Number(existing.child_count || 0),
+          prevLatestActivityMs: Number(existing.latest_activity_ms || 0)
+        };
+      }
+
       const searchFields = buildItemSearchFields({
         ...payload,
         custom_title: existing?.custom_title || '',
@@ -883,10 +931,15 @@ function syncSection(db, sectionRow, options = {}) {
           insSearchTokenStmt.run(tok, existing.id, sectionRow.id, w);
         }
         summary.updatedCount += 1;
+        dbMutated = true;
+        contentMutated = true;
         return {
           id: existing.id,
           activityMs: Math.max(payload.disk_mtime_ms, parseIsoMs(existing.first_seen_at)),
-          duplicateSkipped: false
+          duplicateSkipped: false,
+          unchanged: false,
+          prevChildCount: Number(existing.child_count || 0),
+          prevLatestActivityMs: Number(existing.latest_activity_ms || 0)
         };
       }
       const res = insertAutoItem.run(enrichedPayload);
@@ -900,15 +953,40 @@ function syncSection(db, sectionRow, options = {}) {
         selected_subtitle_path: payload.selected_subtitle_path,
         selected_poster_path: payload.selected_poster_path,
         category: searchFields.category,
-        release_year: searchFields.release_year
+        release_year: searchFields.release_year,
+        child_count: 0,
+        latest_activity_ms: payload.latest_activity_ms
       };
       existingByKey.set(key, inserted);
       summary.addedCount += 1;
+      dbMutated = true;
+      contentMutated = true;
       return {
         id: res.lastInsertRowid,
         activityMs: Math.max(payload.disk_mtime_ms, Date.now()),
-        duplicateSkipped: false
+        duplicateSkipped: false,
+        unchanged: false,
+        prevChildCount: -1,
+        prevLatestActivityMs: -1
       };
+    }
+
+    function maybeUpdateStats(nodeInfo, nextChildCount, nextLatestMs) {
+      if (!nodeInfo || !nodeInfo.id) return;
+      if (
+        nodeInfo.unchanged &&
+        Number(nodeInfo.prevChildCount) === Number(nextChildCount) &&
+        Number(nodeInfo.prevLatestActivityMs) === Number(nextLatestMs)
+      ) {
+        return;
+      }
+      updateStatsStmt.run({
+        id: nodeInfo.id,
+        child_count: nextChildCount,
+        latest_activity_ms: nextLatestMs
+      });
+      dbMutated = true;
+      contentMutated = true;
     }
 
     function buildMoviePayload({ fullPath, relPath, folderName, parentItemId, folderMtimeMs, inspection }) {
@@ -1065,11 +1143,7 @@ function syncSection(db, sectionRow, options = {}) {
             });
             const nodeInfo = upsertAuto(payload);
             if (!nodeInfo.duplicateSkipped) {
-              updateStatsStmt.run({
-                id: nodeInfo.id,
-                child_count: inspection.videos.length,
-                latest_activity_ms: nodeInfo.activityMs
-              });
+              maybeUpdateStats(nodeInfo, inspection.videos.length, nodeInfo.activityMs);
               summary.moviesIndexed += 1;
               summary.filesIndexed += inspection.videos.length;
               summary.subtitlesIndexed += inspection.subtitles.length;
@@ -1113,11 +1187,7 @@ function syncSection(db, sectionRow, options = {}) {
 
         const subStats = scanDir(fullPath, nodeInfo.id, depth + 1, relPath);
         const latestMs = Math.max(nodeInfo.activityMs, subStats.latestActivityMs);
-        updateStatsStmt.run({
-          id: nodeInfo.id,
-          child_count: subStats.childCount,
-          latest_activity_ms: latestMs
-        });
+        maybeUpdateStats(nodeInfo, subStats.childCount, latestMs);
         if (latestMs > maxActivityMs) maxActivityMs = latestMs;
       }
 
@@ -1178,11 +1248,7 @@ function syncSection(db, sectionRow, options = {}) {
         });
 
         if (!nodeInfo.duplicateSkipped) {
-          updateStatsStmt.run({
-            id: nodeInfo.id,
-            child_count: 0,
-            latest_activity_ms: nodeInfo.activityMs
-          });
+          maybeUpdateStats(nodeInfo, 0, nodeInfo.activityMs);
           summary.filesIndexed += 1;
           childCount += 1;
           if (nodeInfo.activityMs > maxActivityMs) maxActivityMs = nodeInfo.activityMs;
@@ -1238,14 +1304,30 @@ function syncSection(db, sectionRow, options = {}) {
         if (belongsToOffline) continue;
         delStmt.run(row.id);
         summary.removedCount += 1;
+        dbMutated = true;
+        contentMutated = true;
       }
     }
 
-    db.prepare("UPDATE sections SET last_sync_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
-      .run(sectionRow.id);
+    if (contentMutated || !sectionRow.last_sync_at || forceFullScan) {
+      db.prepare("UPDATE sections SET last_sync_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+        .run(sectionRow.id);
+      dbMutated = true;
+    }
   });
 
-  runTx();
+  const prevSuppress = Boolean(db._suppressPersist);
+  db._suppressPersist = true;
+  try {
+    runTx();
+  } finally {
+    db._suppressPersist = prevSuppress;
+  }
+  if (!options.deferPersist && dbMutated && typeof db.persist === 'function') {
+    db.persist();
+  }
+
+  summary.changed = contentMutated;
   summary.accessibleRoots = accessibleRoots;
   summary.offlineRoots = offlineRoots;
   summary.durationMs = Date.now() - startedAt;
@@ -1267,7 +1349,9 @@ function syncAllAutoSections(db, options = {}) {
     imagesIndexed: 0,
     addedCount: 0,
     updatedCount: 0,
+    unchangedCount: 0,
     removedCount: 0,
+    changed: false,
     errors: [],
     errorDetails: [],
     finishedAt: new Date().toISOString()
@@ -1276,7 +1360,7 @@ function syncAllAutoSections(db, options = {}) {
   for (const sec of sections) {
     const paths = parseScanPaths(sec.scan_paths_json);
     if (paths.length === 0) continue;
-    const res = syncSection(db, sec, options);
+    const res = syncSection(db, sec, { ...options, deferPersist: true });
     if (!res.skipped) {
       aggregate.sectionsSynced += 1;
       aggregate.moviesIndexed += res.moviesIndexed || 0;
@@ -1286,10 +1370,109 @@ function syncAllAutoSections(db, options = {}) {
       aggregate.imagesIndexed += res.imagesIndexed || 0;
       aggregate.addedCount += res.addedCount || 0;
       aggregate.updatedCount += res.updatedCount || 0;
+      aggregate.unchangedCount += res.unchangedCount || 0;
       aggregate.removedCount += res.removedCount || 0;
+      if (res.changed) aggregate.changed = true;
       if (res.errors.length) aggregate.errors.push(...res.errors);
       if (res.errorDetails && res.errorDetails.length) aggregate.errorDetails.push(...res.errorDetails);
     }
+  }
+
+  if (aggregate.changed && typeof db.persist === 'function') {
+    db.persist();
+  }
+
+  aggregate.durationMs = Date.now() - startedAt;
+  aggregate.finishedAt = new Date().toISOString();
+  return aggregate;
+}
+
+async function syncAllAutoSectionsAsync(db, options = {}) {
+  const startedAt = Date.now();
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
+  const shouldAbort = typeof options.shouldAbort === 'function' ? options.shouldAbort : () => false;
+  const sections = db
+    .prepare("SELECT * FROM sections WHERE auto_scan_enabled = 1 AND content_mode != 'manual' ORDER BY sort_order ASC, id ASC")
+    .all()
+    .filter((sec) => parseScanPaths(sec.scan_paths_json).length > 0);
+
+  const totalSections = sections.length;
+  const aggregate = {
+    sectionsSynced: 0,
+    totalSections,
+    moviesIndexed: 0,
+    foldersIndexed: 0,
+    filesIndexed: 0,
+    subtitlesIndexed: 0,
+    imagesIndexed: 0,
+    addedCount: 0,
+    updatedCount: 0,
+    unchangedCount: 0,
+    removedCount: 0,
+    changed: false,
+    errors: [],
+    errorDetails: [],
+    finishedAt: new Date().toISOString()
+  };
+
+  onProgress({
+    stage: 'scanning',
+    percent: totalSections === 0 ? 90 : 8,
+    processedSections: 0,
+    totalSections,
+    currentSection: '',
+    message: totalSections === 0 ? 'لا توجد أقسام مفعلة للفحص التلقائي.' : `جاري فحص المكتبة (0 / ${totalSections})...`,
+    ...aggregate
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  for (let i = 0; i < totalSections; i++) {
+    if (shouldAbort()) break;
+    const sec = sections[i];
+    const startPct = 8 + Math.round((i / Math.max(1, totalSections)) * 82);
+    onProgress({
+      stage: 'scanning',
+      percent: Math.min(90, startPct),
+      processedSections: i,
+      totalSections,
+      currentSection: sec.name,
+      message: `جاري فحص القسم «${sec.name}» (${i + 1} / ${totalSections})...`,
+      ...aggregate
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const res = syncSection(db, sec, { ...options, deferPersist: true });
+    if (!res.skipped) {
+      aggregate.sectionsSynced += 1;
+      aggregate.moviesIndexed += res.moviesIndexed || 0;
+      aggregate.foldersIndexed += res.foldersIndexed || 0;
+      aggregate.filesIndexed += res.filesIndexed || 0;
+      aggregate.subtitlesIndexed += res.subtitlesIndexed || 0;
+      aggregate.imagesIndexed += res.imagesIndexed || 0;
+      aggregate.addedCount += res.addedCount || 0;
+      aggregate.updatedCount += res.updatedCount || 0;
+      aggregate.unchangedCount += res.unchangedCount || 0;
+      aggregate.removedCount += res.removedCount || 0;
+      if (res.changed) aggregate.changed = true;
+      if (res.errors.length) aggregate.errors.push(...res.errors);
+      if (res.errorDetails && res.errorDetails.length) aggregate.errorDetails.push(...res.errorDetails);
+    }
+
+    const donePct = 8 + Math.round(((i + 1) / Math.max(1, totalSections)) * 82);
+    onProgress({
+      stage: 'scanning',
+      percent: Math.min(92, donePct),
+      processedSections: i + 1,
+      totalSections,
+      currentSection: sec.name,
+      message: `تم فحص «${sec.name}» (${i + 1} / ${totalSections}) — جديد: ${aggregate.addedCount}، محدّث: ${aggregate.updatedCount}، مطابق: ${aggregate.unchangedCount}`,
+      ...aggregate
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  if (aggregate.changed && typeof db.persist === 'function') {
+    db.persist();
   }
 
   aggregate.durationMs = Date.now() - startedAt;
@@ -1325,5 +1508,6 @@ module.exports = {
   convertSubtitleBufferToVtt,
   listAvailableDrives,
   syncSection,
-  syncAllAutoSections
+  syncAllAutoSections,
+  syncAllAutoSectionsAsync
 };

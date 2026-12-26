@@ -2929,6 +2929,130 @@ async function run() {
     assert.ok(!safeUrls.mainUrl.includes('0.0.0.0'), 'buildServerAccessUrls must resolve active LAN IP instead of 0.0.0.0');
 
     console.log('✓ 19. Deep Audit Verified: Dual Download Blocking, Theme 3 Purple-Dominant (>=70%), Mobile Zero-Thrash Performance, Headless & Non-0.0.0.0 LAN Host Guards');
+
+    // 20. Fast Non-Blocking ZIP Restore, Incremental Library Scan & Admin Speed/Timeout Verification
+    const auditAdminHeaders = { Cookie: adminCookie, 'Content-Type': 'application/json' };
+    const auditAdminGetHeaders = { Cookie: adminCookie };
+
+    // 20a. Incremental library scan: second sync with zero disk changes skips unchanged rows (unchangedCount > 0, updatedCount === 0, changed === false)
+    const syncRun1 = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/server/sync-all',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({})
+    });
+    assert.strictEqual(syncRun1.status, 200, 'Synchronous sync-all must return 200');
+    const syncRun2 = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/server/sync-all',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({})
+    });
+    assert.strictEqual(syncRun2.status, 200, 'Second incremental sync-all must return 200');
+    assert.strictEqual(Number(syncRun2.json?.summary?.addedCount || 0), 0, 'Incremental rescan must add 0 items when disk is unchanged');
+    assert.strictEqual(Number(syncRun2.json?.summary?.updatedCount || 0), 0, 'Incremental rescan must update 0 items when disk is unchanged');
+    assert.ok(Number(syncRun2.json?.summary?.unchangedCount || 0) >= 1, `Expected unchangedCount >= 1 on incremental rescan, got ${JSON.stringify(syncRun2.json?.summary)}`);
+    assert.strictEqual(Boolean(syncRun2.json?.summary?.changed), false, 'Incremental rescan with zero disk changes must report changed === false (no DB rewrite)');
+
+    // 20b. Async background library sync job + live progress endpoint
+    const asyncSyncStart = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/server/sync-all?async=1',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({ async: true })
+    });
+    assert.strictEqual(asyncSyncStart.status, 202, 'Async sync-all must immediately return 202 Accepted');
+    assert.ok(asyncSyncStart.json?.async === true && asyncSyncStart.json?.jobId, 'Async sync-all must return jobId');
+    let syncJobDone = null;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      await new Promise((r) => setTimeout(r, 50));
+      const prog = await httpRequest({
+        port,
+        reqPath: `/api/admin/server/sync/progress/${encodeURIComponent(asyncSyncStart.json.jobId)}`,
+        headers: auditAdminGetHeaders
+      });
+      assert.strictEqual(prog.status, 200, 'Sync progress polling must return 200');
+      if (prog.json?.done) {
+        syncJobDone = prog.json;
+        break;
+      }
+    }
+    assert.ok(syncJobDone && syncJobDone.done === true && !syncJobDone.error, `Async sync job must complete cleanly: ${JSON.stringify(syncJobDone)}`);
+    assert.strictEqual(Number(syncJobDone.percent), 100, 'Completed async sync job must reach 100%');
+    assert.ok(syncJobDone.result && syncJobDone.result.summary, 'Completed async sync job must include result.summary');
+
+    // 20c. Async non-blocking ZIP restore + identical-file skip verification
+    const zipSnapRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/database/backups/zip',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({ label: 'async-speed-audit' })
+    });
+    assert.strictEqual(zipSnapRes.status, 201, 'ZIP snapshot creation must succeed');
+    const zipSnapName = zipSnapRes.json?.snapshot?.name;
+    assert.ok(zipSnapName && zipSnapName.endsWith('.zip'), 'Expected valid ZIP snapshot name');
+
+    const runAsyncRestore = async () => {
+      const start = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/admin/database/restore?async=1',
+        headers: auditAdminHeaders,
+        body: JSON.stringify({ backupName: zipSnapName, async: true })
+      });
+      assert.strictEqual(start.status, 202, 'Async restore must return 202 Accepted immediately');
+      assert.ok(start.json?.async === true && start.json?.jobId, 'Async restore must return jobId');
+      for (let i = 0; i < 120; i++) {
+        await new Promise((r) => setTimeout(r, 60));
+        const p = await httpRequest({
+          port,
+          reqPath: `/api/admin/database/restore/progress/${encodeURIComponent(start.json.jobId)}`,
+          headers: auditAdminGetHeaders
+        });
+        assert.strictEqual(p.status, 200, 'Restore progress endpoint must respond 200 while running');
+        if (p.json?.done) return p.json;
+      }
+      throw new Error('Async ZIP restore timed out during Phase 16 audit');
+    };
+
+    const firstAsyncRestore = await runAsyncRestore();
+    assert.ok(firstAsyncRestore.done && !firstAsyncRestore.error && firstAsyncRestore.result?.ok, `First async ZIP restore failed: ${JSON.stringify(firstAsyncRestore)}`);
+    const secondAsyncRestore = await runAsyncRestore();
+    assert.ok(secondAsyncRestore.done && !secondAsyncRestore.error && secondAsyncRestore.result?.ok, `Second async ZIP restore failed: ${JSON.stringify(secondAsyncRestore)}`);
+    if (Number(secondAsyncRestore.result?.imagesRestored || 0) > 0) {
+      assert.ok(
+        Number(secondAsyncRestore.result?.imagesSkippedUnchanged || 0) >= 1,
+        `Second identical ZIP restore should skip unchanged files on disk, got ${JSON.stringify(secondAsyncRestore.result)}`
+      );
+    }
+
+    // 20d. Verify Admin UI timeout guard, error fallback, background sync progress bar, lazy tables & SQLite composite indexes
+    const adminHtmlAudit = fs.readFileSync(path.join(repoRoot, 'public', 'admin.html'), 'utf8');
+    assert.ok(
+      adminHtmlAudit.includes('DEFAULT_API_TIMEOUT_MS') &&
+      adminHtmlAudit.includes('new AbortController()') &&
+      adminHtmlAudit.includes('function renderTabError(') &&
+      adminHtmlAudit.includes('id="globalSyncProgressBar"') &&
+      adminHtmlAudit.includes('waitForRestoreJobCompletion') &&
+      adminHtmlAudit.includes('loadMoreBackupSnapshots') &&
+      adminHtmlAudit.includes('loadMoreEventsLogs'),
+      'admin.html must include API AbortController timeout, explicit tab error retry, background sync progress bar, async restore poller, and lazy tables'
+    );
+    const idxDb = await releaseDbApi.createDatabase(tmpDb, wasmPath);
+    try {
+      const dbIndexes = idxDb.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((r) => r.name);
+      for (const idxName of ['idx_sections_parent_hidden_sort', 'idx_items_sec_source_path', 'idx_items_sec_parent_hidden_act', 'idx_activity_logs_created']) {
+        assert.ok(dbIndexes.includes(idxName), `Expected SQLite composite index ${idxName} to exist`);
+      }
+    } finally {
+      idxDb.close();
+    }
+
+    console.log('✓ 20. Speed & Reliability Verified: Incremental Scan (0-write unchanged), Async Background Sync Progress, Non-Blocking ZIP Restore (skip identical), Admin Timeouts & SQLite Indexes');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { isZipBuffer, createZipBuffer, readZipEntries } = require('../lib/zip-archive');
+const { isZipBuffer, createZipBuffer, readZipEntries, readZipEntriesAsync } = require('../lib/zip-archive');
 
 const SAFE_BACKUP_NAME_RE = /^[a-zA-Z0-9._-]{3,160}\.(db|zip)$/i;
 const PRE_RESTORE_NAME_RE = /^(alkamel-)?pre-restore-/i;
@@ -2554,16 +2554,91 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
   };
 }
 
+const STREAM_WRITE_THRESHOLD_BYTES = 256 * 1024;
+const STREAM_CHUNK_BYTES = 128 * 1024;
+
 function yieldEventLoopTick() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+async function computeFileSha256Async(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('error', reject);
+    rs.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+async function writeBufferStreaming(destPath, dataBuf) {
+  if (!Buffer.isBuffer(dataBuf) || dataBuf.length < STREAM_WRITE_THRESHOLD_BYTES) {
+    await fs.promises.writeFile(destPath, dataBuf);
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const ws = fs.createWriteStream(destPath);
+    let offset = 0;
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      try { ws.destroy(); } catch (_e) { /* ignore */ }
+      reject(err);
+    };
+    ws.on('error', finishErr);
+    ws.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    });
+    const pump = () => {
+      while (offset < dataBuf.length) {
+        const end = Math.min(offset + STREAM_CHUNK_BYTES, dataBuf.length);
+        const ok = ws.write(dataBuf.subarray(offset, end));
+        offset = end;
+        if (!ok) {
+          ws.once('drain', pump);
+          return;
+        }
+      }
+      ws.end();
+    };
+    pump();
+  });
+}
+
+async function writeFileIfChangedStreaming(destPath, dataBuf) {
+  const buf = Buffer.isBuffer(dataBuf) ? dataBuf : Buffer.from(dataBuf || []);
+  try {
+    const st = await fs.promises.stat(destPath);
+    if (st.isFile() && st.size === buf.length) {
+      if (buf.length <= 2 * 1024 * 1024) {
+        const existing = await fs.promises.readFile(destPath);
+        if (existing.equals(buf)) {
+          return { skippedUnchanged: true, written: false };
+        }
+      } else {
+        const existingHash = await computeFileSha256Async(destPath);
+        const incomingHash = crypto.createHash('sha256').update(buf).digest('hex');
+        if (existingHash === incomingHash) {
+          return { skippedUnchanged: true, written: false };
+        }
+      }
+    }
+  } catch (_statErr) {
+    // Destination does not exist yet or unreadable — proceed to write
+  }
+  await writeBufferStreaming(destPath, buf);
+  return { skippedUnchanged: false, written: true };
+}
+
 /**
  * Non-blocking async ZIP backup restore with real-time progress reporting:
- * 1. Parses & validates archive in memory (db/estra7ah.json + optional db/announcements.json & db/notifications.json)
+ * 1. Parses & validates archive asynchronously (non-blocking zlib.inflateRaw)
  * 2. Captures (or reuses) single-write pre-restore safety snapshot
- * 3. Runs batched SQLite DB transaction FIRST (instant atomic commit, decoupled from image I/O)
- * 4. Extracts SecsImag/, ExtsImage/, announcements/, and banners/ asynchronously in small non-blocking chunks via fs.promises
+ * 3. Runs batched SQLite DB transaction / atomic swap FIRST
+ * 4. Extracts SecsImag/, ExtsImage/, announcements/, banners/ & avatars/ via streaming writes, skipping byte-identical files
  */
 async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 'upload.zip', options = {}) {
   const report = typeof options.onProgress === 'function' ? options.onProgress : () => {};
@@ -2571,7 +2646,19 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
   report({ stage: 'parse', percent: 10, message: 'جاري فك ضغط وفحص ملف النسخة الاحتياطية...' });
   await yieldEventLoopTick();
 
-  const entries = readZipEntries(buffer, { tolerant: true });
+  const entries = await readZipEntriesAsync(buffer, {
+    tolerant: true,
+    onProgress: ({ processed, total }) => {
+      const pct = total > 0 ? (10 + Math.round((processed / total) * 11)) : 15;
+      report({
+        stage: 'parse',
+        percent: Math.min(21, pct),
+        processed,
+        total,
+        message: `جاري فك ضغط وفحص الأرشيف (${processed} / ${total})...`
+      });
+    }
+  });
   if (entries.length === 0) {
     throw new Error('أرشيف ZIP فارغ ولا يحتوي على بيانات للاستعادة.');
   }
@@ -2709,6 +2796,8 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
   }
 
   let imagesRestored = 0;
+  let imagesWritten = 0;
+  let imagesSkippedUnchanged = 0;
   let announcementImagesRestored = 0;
   let bannerImagesRestored = 0;
   let failedImageWrites = 0;
@@ -2743,8 +2832,13 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
         skippedFiles++;
       } else {
         try {
-          await fs.promises.writeFile(destPath, img.data);
+          const writeRes = await writeFileIfChangedStreaming(destPath, img.data);
           imagesRestored++;
+          if (writeRes.skippedUnchanged) {
+            imagesSkippedUnchanged++;
+          } else {
+            imagesWritten++;
+          }
           if (img.bucket === 'announcements') announcementImagesRestored++;
           else if (img.bucket === 'banners') bannerImagesRestored++;
         } catch (writeErr) {
@@ -2761,7 +2855,7 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
         processed: processedCount,
         total: totalImages,
         currentFile: img.safeFileName,
-        message: `جاري استخراج الصور والبنرات (${processedCount} / ${totalImages})...`
+        message: `جاري استخراج الصور والبنرات (${processedCount} / ${totalImages})${imagesSkippedUnchanged > 0 ? ` — تم تخطي ${imagesSkippedUnchanged} مطابقة` : ''}...`
       });
       await yieldEventLoopTick();
     }
@@ -2808,6 +2902,8 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
     safetyBackupName: safetySnapshot.name,
     safetyBackupReused: Boolean(safetySnapshot.reused),
     imagesRestored,
+    imagesWritten,
+    imagesSkippedUnchanged,
     announcementImagesRestored,
     bannerImagesRestored,
     skippedFiles,
