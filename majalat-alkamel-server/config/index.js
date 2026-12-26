@@ -129,6 +129,7 @@ function readJsonSafe(filePath) {
 function sanitizeHost(value, fallback = '10.10.10.10') {
   const clean = String(value || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').split(':')[0];
   if (!clean) return fallback;
+  if (clean === '0.0.0.0' || clean === '::' || clean.startsWith('169.254.')) return fallback;
   if (/^[a-zA-Z0-9.-]+$/.test(clean) && clean.length <= 253) return clean;
   return fallback;
 }

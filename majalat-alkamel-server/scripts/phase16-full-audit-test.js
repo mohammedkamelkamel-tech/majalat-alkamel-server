@@ -2851,13 +2851,19 @@ async function run() {
     assert.ok(
       !prismHtmlFinal.includes('id="prStoriesCount">0<') &&
       !prismHtmlFinal.includes('id="prMainSectionsCount">0<') &&
-      prismHtmlFinal.includes('content="#3B1D6E"'),
-      'Theme 3 HTML must set purple theme-color #3B1D6E and avoid hardcoded 0 counters that flash on load'
+      !prismHtmlFinal.includes('id="prNotifBadge" class="pr-notif-badge pr-hidden" aria-label="عدد الإشعارات غير المقروءة">0<') &&
+      prismHtmlFinal.includes('content="#3B1D6E"') &&
+      prismHtmlFinal.includes('width="38" height="38"'),
+      'Theme 3 HTML must set purple theme-color #3B1D6E, explicit logo dimensions, and zero hardcoded 0 counters that flash on load'
     );
     assert.ok(
       prismAppAudit.includes('HOME_SNAPSHOT_KEY') &&
       prismAppAudit.includes('localStorage.getItem(HOME_SNAPSHOT_KEY)') &&
       prismAppAudit.includes('localStorage.setItem(HOME_SNAPSHOT_KEY') &&
+      prismAppAudit.includes('inflightRequests') &&
+      prismAppAudit.includes('scrollCarouselHorizontally') &&
+      !prismAppAudit.includes('slide.scrollIntoView') &&
+      prismAppAudit.includes('Date.now() - lastPopAt < 120') &&
       prismAppAudit.includes('state.renderSigs') &&
       prismAppAudit.includes('syncFavoriteButtonsInDom') &&
       !prismAppAudit.includes('viewport.scrollWidth - viewport.clientWidth') &&
@@ -2868,7 +2874,7 @@ async function run() {
       prismAppAudit.includes('width="160" height="240"') &&
       prismAppAudit.includes('useEager = Boolean(eager || isSectionCard)') &&
       prismAppAudit.includes("res?.shelves && typeof res.shelves === 'object'"),
-      'Theme 3 must use persistent localStorage SWR cache, diff-signature guards, surgical favorite DOM sync, zero rAF scroll reflows, eager section/first-viewport images, and object-map shelves support'
+      'Theme 3 must use persistent localStorage SWR cache, in-flight GET dedup, horizontal-only hero scroll (no scrollIntoView hijack), popstate/hashchange dedup, diff-signature guards, surgical favorite DOM sync, zero rAF scroll reflows, eager section/first-viewport images, and object-map shelves support'
     );
 
     // 19d. Theme 3 Purple-Dominant (>=70%) Background, Purple Top Header, Purple Bottom Nav, Purple Cards & Gold/Red Accents
@@ -2905,9 +2911,24 @@ async function run() {
     );
     const bnavActiveMatch = prismCssFinal.match(/\.pr-bnav-item\.is-active\s*\{([^}]+)\}/s);
     assert.ok(bnavActiveMatch && bnavActiveMatch[1].includes('#FDE047'), 'Theme 3 active bottom nav tab must remain crisp high-contrast gold on purple');
-    assert.ok(prismCssFinal.includes('content-visibility: auto'), 'Theme 3 below-the-fold shelves must use content-visibility: auto for faster painting');
+    assert.ok(
+      prismCssFinal.includes('content-visibility: auto') &&
+      prismCssFinal.includes('touch-action: manipulation') &&
+      prismCssFinal.includes('contain: layout style') &&
+      !prismCssFinal.includes('background: rgba(255, 255, 255, 0.90)'),
+      'Theme 3 CSS must include content-visibility, touch-action, layout containment, and zero translucent white pills'
+    );
 
-    console.log('✓ 19. In-Player & Server-Side Stream Download Blocking, Theme 3 Purple-Dominant Palette (>=70%), Persistent localStorage SWR Cache & Zero-Thrash Performance verified');
+    // 19e. Verify sanitizeHost & formatServerUrl never expose 0.0.0.0 as primary LAN URL
+    const { sanitizeHost } = require('../config');
+    const { formatServerUrl, buildServerAccessUrls } = require('../server/network');
+    assert.notStrictEqual(sanitizeHost('0.0.0.0', '10.10.10.10'), '0.0.0.0', 'sanitizeHost must reject 0.0.0.0');
+    assert.notStrictEqual(sanitizeHost('169.254.12.34', '10.10.10.10'), '169.254.12.34', 'sanitizeHost must reject APIPA 169.254.x.x');
+    assert.ok(!formatServerUrl('0.0.0.0', 3000).includes('0.0.0.0'), 'formatServerUrl must never output 0.0.0.0');
+    const safeUrls = buildServerAccessUrls('0.0.0.0', 3000);
+    assert.ok(!safeUrls.mainUrl.includes('0.0.0.0'), 'buildServerAccessUrls must resolve active LAN IP instead of 0.0.0.0');
+
+    console.log('✓ 19. Deep Audit Verified: Dual Download Blocking, Theme 3 Purple-Dominant (>=70%), Mobile Zero-Thrash Performance, Headless & Non-0.0.0.0 LAN Host Guards');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -1,27 +1,27 @@
-[2026-12-26T01:17:18.957Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:18.963Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:18.978Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":18169,"fellBackFrom":"10.10.10.10","maxConnections":200}
-[2026-12-26T01:17:19.221Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:19.225Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:19.302Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
-[2026-12-26T01:17:19.782Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:19.788Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:19.808Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":36591,"fellBackFrom":"10.10.10.10","maxConnections":200}
-[2026-12-26T01:17:20.227Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:20.230Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:21.497Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:21.499Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:21.657Z] [WARN] فشل رفع واجهة جديدة | {"actor":"auditadmin","error":"حزمة الواجهة غير صالحة: يجب أن تحتوي على ملف index.html صالح في الجذر."}
-[2026-12-26T01:17:21.663Z] [WARN] فشل رفع واجهة جديدة | {"actor":"auditadmin","error":"تعذر قراءة حزمة ZIP: تم رفض الأرشيف: تم اكتشاف محاولة اختراق مسار (Zip Slip) في (../evil.html)."}
-[2026-12-26T01:17:21.665Z] [WARN] فشل رفع واجهة جديدة | {"actor":"auditadmin","error":"تم رفض الحزمة لاحتوائها على ملف تنفيذي أو برمجي غير مسموح به: payload.exe"}
-[2026-12-26T01:17:22.249Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:22.252Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:22.400Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:22.404Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:22.541Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:22.544Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:23.343Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:23.346Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:23.783Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:23.786Z] [WARN] SCAN_ERROR
-[2026-12-26T01:17:29.017Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-26T01:36:03.613Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:03.618Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:03.632Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":18348,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-26T01:36:03.870Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:03.874Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:03.942Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-26T01:36:04.380Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:04.386Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:04.406Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":51724,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-26T01:36:04.803Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:04.806Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:06.137Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:06.144Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:06.304Z] [WARN] فشل رفع واجهة جديدة | {"actor":"auditadmin","error":"حزمة الواجهة غير صالحة: يجب أن تحتوي على ملف index.html صالح في الجذر."}
+[2026-12-26T01:36:06.306Z] [WARN] فشل رفع واجهة جديدة | {"actor":"auditadmin","error":"تعذر قراءة حزمة ZIP: تم رفض الأرشيف: تم اكتشاف محاولة اختراق مسار (Zip Slip) في (../evil.html)."}
+[2026-12-26T01:36:06.309Z] [WARN] فشل رفع واجهة جديدة | {"actor":"auditadmin","error":"تم رفض الحزمة لاحتوائها على ملف تنفيذي أو برمجي غير مسموح به: payload.exe"}
+[2026-12-26T01:36:06.894Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:06.896Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:07.076Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:07.079Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:07.213Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:07.218Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:08.035Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:08.038Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:08.437Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:08.440Z] [WARN] SCAN_ERROR
+[2026-12-26T01:36:08.664Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة

@@ -3,8 +3,16 @@
 const os = require('os');
 const net = require('net');
 
+function isUsableDisplayHost(host) {
+  const h = String(host || '').trim();
+  if (!h) return false;
+  if (h === '0.0.0.0' || h === '::' || h === '[::]' || h.startsWith('169.254.')) return false;
+  return true;
+}
+
 function formatServerUrl(host, port, suffix = '') {
-  const cleanHost = String(host || '10.10.10.10').trim();
+  const rawHost = String(host || '').trim();
+  const cleanHost = isUsableDisplayHost(rawHost) ? rawHost : '10.10.10.10';
   const cleanPort = Number(port) || 3000;
   const portPart = cleanPort === 80 ? '' : `:${cleanPort}`;
   return `http://${cleanHost}${portPart}${suffix}`;
@@ -89,10 +97,24 @@ function resolveBindHost(bindAddress = '0.0.0.0', autoFallbackBind = true) {
   return { bindHost: requested, fellBack: false, requested };
 }
 
+function pickPrimaryLanIp(configuredHost = '10.10.10.10', lanAddresses = null, port = 3000) {
+  const cleanConfigured = String(configuredHost || '').trim();
+  const lanList = Array.isArray(lanAddresses) ? lanAddresses : getLanAddresses(port, cleanConfigured || '10.10.10.10');
+  if (isUsableDisplayHost(cleanConfigured) && cleanConfigured !== '127.0.0.1' && cleanConfigured !== 'localhost') {
+    const exact = lanList.find((item) => item && item.address === cleanConfigured);
+    if (exact) return exact.address;
+  }
+  const firstActiveLan = lanList.find((item) => item && isUsableDisplayHost(item.address) && item.address !== '127.0.0.1');
+  if (firstActiveLan) return firstActiveLan.address;
+  if (isUsableDisplayHost(cleanConfigured)) return cleanConfigured;
+  return '127.0.0.1';
+}
+
 function buildServerAccessUrls(host, port, lanAddresses = null) {
-  const cleanHost = String(host || '10.10.10.10').trim();
   const cleanPort = Number(port) || 3000;
-  const lanList = Array.isArray(lanAddresses) ? lanAddresses : getLanAddresses(cleanPort, cleanHost);
+  const rawHost = String(host || '').trim();
+  const lanList = Array.isArray(lanAddresses) ? lanAddresses : getLanAddresses(cleanPort, isUsableDisplayHost(rawHost) ? rawHost : '10.10.10.10');
+  const cleanHost = isUsableDisplayHost(rawHost) ? rawHost : pickPrimaryLanIp('', lanList, cleanPort);
   return {
     host: cleanHost,
     port: cleanPort,
@@ -204,8 +226,10 @@ function checkPortAvailability(port, bindAddress = '0.0.0.0', activePort = null)
 }
 
 module.exports = {
+  isUsableDisplayHost,
   formatServerUrl,
   getLanAddresses,
+  pickPrimaryLanIp,
   isAddressAssignedLocally,
   resolveBindHost,
   buildServerAccessUrls,

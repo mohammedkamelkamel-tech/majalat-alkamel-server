@@ -610,6 +610,10 @@ function getPrimaryServerUrl() {
   const lanList = getLanAddresses();
   const exactMatch = lanList.find((item) => item.address === configuredHost);
   if (exactMatch) return exactMatch.url;
+  const bestLan = lanList.find((item) => item && item.address && item.address !== '0.0.0.0' && item.address !== '127.0.0.1' && !item.address.startsWith('169.254.'));
+  if ((!configuredHost || configuredHost === '0.0.0.0' || configuredHost === '::') && bestLan) {
+    return bestLan.url;
+  }
   return formatServerUrl(configuredHost, serverRuntime.port);
 }
 

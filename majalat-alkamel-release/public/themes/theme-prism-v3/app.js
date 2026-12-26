@@ -9,6 +9,7 @@
   const ANN_TOUCH_STORAGE_KEY = 'alkamel_pr_ann_touch_v1';
   const LAST_WATCHED_STORAGE_KEY = 'alkamel_last_watched_episodes_v1';
   const routeCache = new Map();
+  const inflightRequests = new Map();
   const preloadedImageUrls = new Set();
 
   const FALLBACK_POSTER_SVG =
@@ -49,6 +50,7 @@
     heroSlides: [],
     heroActiveIdx: 0,
     heroTimer: null,
+    heroCleanup: null,
     promoBanners: { enabled: true, intervalSec: 5, slides: [], activeIdx: 0, timer: null, paused: false },
     liveChannels: [],
     favorites: new Set(),
@@ -430,33 +432,46 @@
     if (useCache) {
       const hit = peekRouteCache(url);
       if (hit) return hit;
-    }
-    const res = await fetch(url, {
-      credentials: 'same-origin',
-      cache: useCache ? 'default' : 'no-store',
-      headers: { 'X-Device-Id': DEVICE_ID },
-      signal
-    });
-    if (!res.ok) {
-      let serverMsg = '';
-      try {
-        const errJson = await res.json();
-        serverMsg = String(errJson?.message || errJson?.error || '').trim();
-      } catch (_e) {}
-      const err = new Error(serverMsg || `HTTP ${res.status}`);
-      err.status = res.status;
-      err.serverMessage = serverMsg;
-      throw err;
-    }
-    const data = await res.json();
-    if (useCache) {
-      routeCache.set(url, { ts: Date.now(), data });
-      if (routeCache.size > ROUTE_CACHE_MAX) {
-        const oldestKey = routeCache.keys().next().value;
-        if (oldestKey) routeCache.delete(oldestKey);
+      if (!signal && inflightRequests.has(url)) {
+        return inflightRequests.get(url);
       }
     }
-    return data;
+    const runFetch = (async () => {
+      const res = await fetch(url, {
+        credentials: 'same-origin',
+        cache: useCache ? 'default' : 'no-store',
+        headers: { 'X-Device-Id': DEVICE_ID },
+        signal
+      });
+      if (!res.ok) {
+        let serverMsg = '';
+        try {
+          const errJson = await res.json();
+          serverMsg = String(errJson?.message || errJson?.error || '').trim();
+        } catch (_e) {}
+        const err = new Error(serverMsg || `HTTP ${res.status}`);
+        err.status = res.status;
+        err.serverMessage = serverMsg;
+        throw err;
+      }
+      const data = await res.json();
+      if (useCache) {
+        routeCache.set(url, { ts: Date.now(), data });
+        if (routeCache.size > ROUTE_CACHE_MAX) {
+          const oldestKey = routeCache.keys().next().value;
+          if (oldestKey) routeCache.delete(oldestKey);
+        }
+      }
+      return data;
+    })();
+
+    if (useCache && !signal) {
+      inflightRequests.set(url, runFetch);
+      runFetch.finally(() => {
+        if (inflightRequests.get(url) === runFetch) inflightRequests.delete(url);
+      }).catch(() => {});
+    }
+    return runFetch;
   }
 
   async function apiMutate(url, method = 'POST', body = {}) {
@@ -849,7 +864,22 @@
     });
   }
 
+  function scrollCarouselHorizontally(track, slide) {
+    if (!track || !slide) return;
+    // Scroll ONLY the horizontal carousel track (never scrollIntoView, which hijacks vertical mobile scroll)
+    const targetLeft = slide.offsetLeft - Math.max(0, (track.clientWidth - slide.clientWidth) / 2);
+    try {
+      track.scrollTo({ left: targetLeft, behavior: 'smooth' });
+    } catch (_e) {
+      track.scrollLeft = targetLeft;
+    }
+  }
+
   function bindHeroCarouselScroll(track, dotsEl, total) {
+    if (state.heroCleanup) {
+      state.heroCleanup();
+      state.heroCleanup = null;
+    }
     if (state.heroTimer) {
       clearInterval(state.heroTimer);
       state.heroTimer = null;
@@ -857,7 +887,10 @@
     if (total <= 1) return;
 
     let scrollDebounce = null;
-    track.onscroll = () => {
+    let resumeTimer = null;
+    let paused = false;
+
+    const onScroll = () => {
       if (scrollDebounce) clearTimeout(scrollDebounce);
       scrollDebounce = setTimeout(() => {
         const slides = track.querySelectorAll('.pr-hero-slide');
@@ -865,17 +898,36 @@
         const center = track.getBoundingClientRect().left + track.clientWidth / 2;
         let closest = 0;
         let minDist = Infinity;
-        slides.forEach((s, idx) => {
-          const rect = s.getBoundingClientRect();
+        for (let idx = 0; idx < slides.length; idx++) {
+          const rect = slides[idx].getBoundingClientRect();
           const dist = Math.abs((rect.left + rect.width / 2) - center);
           if (dist < minDist) {
             minDist = dist;
             closest = idx;
           }
-        });
+        }
         setHeroDotActive(dotsEl, closest);
-      }, 60);
+      }, 90);
     };
+
+    const pauseAuto = () => {
+      paused = true;
+      if (resumeTimer) {
+        clearTimeout(resumeTimer);
+        resumeTimer = null;
+      }
+    };
+
+    const resumeAuto = () => {
+      if (resumeTimer) clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(() => { paused = false; }, 4500);
+    };
+
+    track.addEventListener('scroll', onScroll, { passive: true });
+    track.addEventListener('pointerdown', pauseAuto, { passive: true });
+    track.addEventListener('pointerup', resumeAuto, { passive: true });
+    track.addEventListener('touchstart', pauseAuto, { passive: true });
+    track.addEventListener('touchend', resumeAuto, { passive: true });
 
     dotsEl.onclick = (ev) => {
       const btn = ev.target.closest('[data-hero-dot]');
@@ -883,26 +935,36 @@
       const idx = Number(btn.dataset.heroDot || 0);
       const slide = track.querySelector(`.pr-hero-slide[data-slide-index="${idx}"]`);
       if (slide) {
-        slide.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        scrollCarouselHorizontally(track, slide);
         setHeroDotActive(dotsEl, idx);
       }
     };
 
-    let paused = false;
-    track.onpointerdown = () => { paused = true; };
-    track.onpointerup = () => { setTimeout(() => { paused = false; }, 4500); };
-    track.ontouchstart = () => { paused = true; };
-    track.ontouchend = () => { setTimeout(() => { paused = false; }, 4500); };
-
     state.heroTimer = setInterval(() => {
       if (paused || document.hidden || $('prHomeView')?.classList.contains('pr-hidden')) return;
+      // Only auto-advance while hero is near viewport so off-screen scrolling stays 100% smooth
+      if ((window.scrollY || 0) > 420) return;
       const next = (state.heroActiveIdx + 1) % total;
       const slide = track.querySelector(`.pr-hero-slide[data-slide-index="${next}"]`);
       if (slide) {
-        slide.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        scrollCarouselHorizontally(track, slide);
         setHeroDotActive(dotsEl, next);
       }
     }, 6500);
+
+    state.heroCleanup = () => {
+      if (scrollDebounce) clearTimeout(scrollDebounce);
+      if (resumeTimer) clearTimeout(resumeTimer);
+      if (state.heroTimer) {
+        clearInterval(state.heroTimer);
+        state.heroTimer = null;
+      }
+      track.removeEventListener('scroll', onScroll);
+      track.removeEventListener('pointerdown', pauseAuto);
+      track.removeEventListener('pointerup', resumeAuto);
+      track.removeEventListener('touchstart', pauseAuto);
+      track.removeEventListener('touchend', resumeAuto);
+    };
   }
 
   // =========================================================================
@@ -2525,9 +2587,16 @@
       }
     });
 
+    let lastPopAt = 0;
     const handleHistoryNavigation = (ev) => {
       if (state.suppressNextPop) {
         state.suppressNextPop = false;
+        return;
+      }
+      if (ev && ev.type === 'popstate') {
+        lastPopAt = Date.now();
+      } else if (ev && ev.type === 'hashchange' && Date.now() - lastPopAt < 120) {
+        // Avoid duplicate navigation + duplicate fetch when popstate already handled this hash change
         return;
       }
       if (state.navDepth > 0) state.navDepth -= 1;
@@ -2557,9 +2626,7 @@
   // =========================================================================
   function applySiteConfig(cfg) {
     if (!cfg || typeof cfg !== 'object') return;
-    if (cfg.showLiveButton === false) {
-      $('prTopLiveBtn')?.classList.add('pr-hidden');
-    }
+    $('prTopLiveBtn')?.classList.toggle('pr-hidden', cfg.showLiveButton === false);
     if (cfg.siteName) {
       const parts = String(cfg.siteName).trim().split(/\s+/).filter(Boolean);
       if (parts.length >= 2 && $('prBrandLine1') && $('prBrandLine2')) {
