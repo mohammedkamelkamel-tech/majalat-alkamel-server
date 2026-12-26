@@ -2914,6 +2914,10 @@
           const audio = document.createElement('audio');
           audio.controls = true;
           audio.preload = 'metadata';
+          if (!downloadAllowed) {
+            audio.setAttribute('controlsList', 'nodownload noplaybackrate');
+            audio.addEventListener('contextmenu', (ev) => ev.preventDefault());
+          }
           audio.src = activeVideo.streamUrl;
           el.playerStage.appendChild(audio);
           mediaElement = audio;
@@ -2942,7 +2946,14 @@
         video.setAttribute('playsinline', '');
         video.setAttribute('webkit-playsinline', '');
         video.setAttribute('x5-playsinline', '');
-        video.setAttribute('controlsList', 'nodownload');
+        video.setAttribute('controlsList', downloadAllowed ? 'nodownload' : 'nodownload noplaybackrate');
+        if (!downloadAllowed) {
+          video.setAttribute('disableRemotePlayback', '');
+          video.dataset.downloadBlocked = '1';
+          video.addEventListener('contextmenu', (ev) => ev.preventDefault());
+          video.addEventListener('dragstart', (ev) => ev.preventDefault());
+          shell.addEventListener('contextmenu', (ev) => ev.preventDefault());
+        }
         const poster = getCurrentPosterUrl();
         if (poster) video.poster = toAbsoluteUrl(poster);
         const safeStreamUrl = toAbsoluteUrl(activeVideo.streamUrl);
@@ -4986,6 +4997,10 @@
       audio.className = 'file-audio-preview';
       audio.controls = true;
       audio.preload = 'metadata';
+      if (!downloadAllowed) {
+        audio.setAttribute('controlsList', 'nodownload noplaybackrate');
+        audio.addEventListener('contextmenu', (ev) => ev.preventDefault());
+      }
       audio.src = item.streamUrl || item.mediaUrl;
       box.append(ico, audio);
       el.imageModalStage.appendChild(box);

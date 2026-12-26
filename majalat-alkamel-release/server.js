@@ -3350,7 +3350,7 @@ app.use((req, res, next) => {
 const serveActivePosters = (req, res, next) => {
   const hasVersionToken = Boolean(req.query && req.query.v);
   const opts = {
-    maxAge: hasVersionToken ? '7d' : 0,
+    maxAge: hasVersionToken ? '7d' : '5m',
     etag: true,
     dotfiles: 'deny',
     setHeaders: (staticRes) => {
@@ -3358,7 +3358,7 @@ const serveActivePosters = (req, res, next) => {
         'Cache-Control',
         hasVersionToken
           ? 'public, max-age=604800, stale-while-revalidate=86400'
-          : 'no-cache, must-revalidate'
+          : 'public, max-age=300, stale-while-revalidate=3600'
       );
     }
   };
@@ -3718,10 +3718,23 @@ function getSectionCollagePostersMap(visibleRows) {
         list.push(pInfo.posterUrl);
       }
     }
-    // Bubble child-section posters up into parent sections that have fewer than 6 collage items
+    // Include direct section posters so parent sections inherit visual covers from child sections
     const parentById = new Map();
     for (const sec of visibleRows || []) {
-      if (sec.parent_id) parentById.set(Number(sec.id), Number(sec.parent_id));
+      const sid = Number(sec.id);
+      if (sec.parent_id) parentById.set(sid, Number(sec.parent_id));
+      const secPoster = getSectionPosterInfo(sec);
+      if (secPoster && secPoster.hasPoster && secPoster.posterUrl) {
+        let list = map.get(sid);
+        if (!list) {
+          list = [];
+          map.set(sid, list);
+        }
+        if (!list.includes(secPoster.posterUrl)) {
+          list.unshift(secPoster.posterUrl);
+          if (list.length > 6) list.length = 6;
+        }
+      }
     }
     for (const [sid, urls] of map.entries()) {
       let pid = parentById.get(sid);
@@ -5193,6 +5206,46 @@ function pipeWithOptionalThrottle(readStream, res, req, rateKbps) {
   }
 }
 
+function hasExplicitDownloadQuery(req) {
+  const q = (req && req.query) || {};
+  const flags = [q.download, q.dl, q.attachment, q.save];
+  return flags.some((val) => {
+    const s = String(val ?? '').trim().toLowerCase();
+    return s === '1' || s === 'true' || s === 'yes';
+  });
+}
+
+function isBlockedStreamDownloadAttempt(req) {
+  if (hasExplicitDownloadQuery(req)) return true;
+  const headers = (req && req.headers) || {};
+  const dest = String(headers['sec-fetch-dest'] || '').trim().toLowerCase();
+  const mode = String(headers['sec-fetch-mode'] || '').trim().toLowerCase();
+  const userNav = String(headers['sec-fetch-user'] || '').trim();
+  const dlIntent = String(headers['x-download-intent'] || '').trim().toLowerCase();
+  const accept = String(headers.accept || '').trim().toLowerCase();
+  const hasRange = Boolean(headers.range);
+
+  if (dlIntent === 'attachment' || dlIntent === 'download') return true;
+  if (dest === 'document' || mode === 'navigate' || userNav === '?1') return true;
+  // Block full-file browser fetch/XHR/Save-As grabs while keeping normal <video>/<audio> streaming intact
+  if (dest && dest !== 'video' && dest !== 'audio' && dest !== 'image' && !hasRange) return true;
+  if (accept.includes('application/octet-stream') && !hasRange && dest !== 'video' && dest !== 'audio') return true;
+  return false;
+}
+
+function sendDownloadBlockedResponse(res, dlPolicy) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Download-Policy', 'blocked');
+  res.setHeader('X-Download-Allowed', '0');
+  return res.status(dlPolicy.httpStatus).json({
+    error: dlPolicy.code || 'DOWNLOADS_DISABLED',
+    message: dlPolicy.reason,
+    downloadBlockedCode: dlPolicy.code,
+    badgeText: dlPolicy.badgeText,
+    pausedUntil: dlPolicy.pausedUntil
+  });
+}
+
 function handleItemStream(req, res, videoIndex = null) {
   const id = Number.parseInt(req.params.id, 10);
   if (!Number.isFinite(id)) return res.status(400).send('Invalid ID');
@@ -5203,6 +5256,11 @@ function handleItemStream(req, res, videoIndex = null) {
   }
 
   const { item, sec, stat, filePath, mimeType } = resolved;
+  const dlPolicy = resolveEffectiveDownloadPolicy(db, sec);
+  if (!dlPolicy.allowed && isBlockedStreamDownloadAttempt(req)) {
+    return sendDownloadBlockedResponse(res, dlPolicy);
+  }
+
   const totalSize = stat.size;
   const contentType = mimeType || getMimeType(filePath);
   const speedInfo = resolveEffectiveSpeedLimit(sec, 'view', item);
@@ -5213,16 +5271,17 @@ function handleItemStream(req, res, videoIndex = null) {
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
-  if (!res.getHeader('Content-Disposition')) {
-    res.setHeader('Content-Disposition', buildSafeContentDisposition('inline', filePath));
-  }
+  // Always enforce inline disposition on stream endpoints (never attachment)
+  res.setHeader('Content-Disposition', buildSafeContentDisposition('inline', filePath));
   res.setHeader('ETag', etag);
   res.setHeader('Last-Modified', lastModified);
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Download-Policy', dlPolicy.allowed ? 'allowed' : 'blocked');
+  res.setHeader('X-Download-Allowed', dlPolicy.allowed ? '1' : '0');
   res.setHeader('X-Speed-Limit-Kbps', String(rateKbps));
   res.setHeader('X-Speed-Limit-Mode', 'stream');
   res.setHeader('X-Speed-Limit-Source', speedInfo.source);
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', dlPolicy.allowed ? 'no-cache' : 'no-store');
 
   const rangeHeader = req.headers.range;
   const useRange = Boolean(rangeHeader) && evaluateIfRange(req.headers['if-range'], etag, lastModified);
@@ -5374,6 +5433,11 @@ function handleItemMediaInline(req, res) {
   const authUser = getOptionalAuthUser(req);
   if (!isSectionAllowedForUser(authUser, resolved.sec)) {
     return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
+  }
+
+  const dlPolicy = resolveEffectiveDownloadPolicy(db, resolved.sec);
+  if (!dlPolicy.allowed && isBlockedStreamDownloadAttempt(req)) {
+    return sendDownloadBlockedResponse(res, dlPolicy);
   }
 
   const preview = getFilePreviewInfo(resolved.filePath, resolved.item.item_type);
@@ -5552,7 +5616,7 @@ async function handleItemFilePreview(req, res) {
 function handleMovieVideoByIndex(req, res) {
   const idx = Number.parseInt(req.params.index, 10);
   if (!Number.isInteger(idx) || idx < 0) return res.status(400).send('Invalid video index');
-  if (req.query.download === '1') {
+  if (hasExplicitDownloadQuery(req)) {
     return handleItemDownload(req, res, idx);
   }
   return handleItemStream(req, res, idx);

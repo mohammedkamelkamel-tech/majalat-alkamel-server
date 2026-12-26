@@ -1,48 +1,51 @@
 /* ==========================================================================
-   استراحة الكامل — الواجهة الثالثة (الطيف / theme-prism-v3)
-   المرحلتان 1 و 2: نظام الألوان الطيفي + الهيدر + القصص + السلايدر + الأقسام
-   + الأكثر مشاهدة + البث المباشر السريع + الشريط السفلي (5 تبويبات)
+   استراحة الكامل — الواجهة الثالثة (الطيف البنفسجي / theme-prism-v3)
+   هيمنة بنفسجية ≥ 70% + تباين عالٍ ولمسات ذهبي كهرماني وأحمر LIVE/NEW
    Performance Guard: ZERO backdrop-filter, ZERO stacked heavy shadows
    ========================================================================== */
 
 :root {
-  /* Prism Multi-Color Spectrum */
-  --pr-peach: #FDBA74;
-  --pr-coral: #FB7185;
-  --pr-gold: #FDE047;
-  --pr-yellow-soft: #FEF08A;
-  --pr-mint: #6EE7B7;
-  --pr-teal: #2DD4BF;
+  /* Dominant Purple Spectrum (>=70% Visual Field) */
+  --pr-purple-deep: #2E1065;
+  --pr-purple-base: #3B1D6E;
+  --pr-purple-mid: #5B21B6;
+  --pr-purple-vivid: #7C3AED;
+  --pr-purple-royal: #4C1D95;
+  --pr-purple-soft: #8B5CF6;
+  --pr-purple-light: #A78BFA;
   --pr-lavender: #DDD6FE;
   --pr-violet: #C084FC;
 
-  /* High-Contrast Typography */
-  --pr-ink: #0F172A;
-  --pr-ink-soft: #1E293B;
-  --pr-ink-muted: #334155;
-
-  /* Action Tokens */
+  /* Complementary Spectrum Accents (30% Balance) */
+  --pr-gold: #FDE047;
   --pr-watch-from: #F59E0B;
   --pr-watch-to: #FBBF24;
   --pr-watch-ink: #0F172A;
-
-  --pr-mylist-bg: #1E2430;
-  --pr-mylist-bg-hover: #283040;
-  --pr-mylist-border: rgba(255, 255, 255, 0.24);
-  --pr-mylist-ink: #FFFFFF;
 
   --pr-badge-red: #EF4444;
   --pr-badge-red-dark: #DC2626;
   --pr-badge-ink: #FFFFFF;
 
-  /* Clean Surfaces (NO backdrop-filter) */
-  --pr-header-bg: rgba(255, 255, 255, 0.88);
-  --pr-surface-bg: rgba(255, 255, 255, 0.80);
-  --pr-surface-strong: rgba(255, 255, 255, 0.94);
-  --pr-border-subtle: rgba(15, 23, 42, 0.11);
-  --pr-border-strong: rgba(15, 23, 42, 0.18);
-  --pr-control-bg: rgba(15, 23, 42, 0.06);
-  --pr-control-hover: rgba(15, 23, 42, 0.12);
+  /* High-Contrast Typography on Purple */
+  --pr-ink: #FFFFFF;
+  --pr-ink-soft: #F3E8FF;
+  --pr-ink-muted: #DDD6FE;
+  --pr-ink-dark: #0F172A;
+
+  --pr-mylist-bg: #1E1B4B;
+  --pr-mylist-bg-hover: #312E81;
+  --pr-mylist-border: rgba(167, 139, 250, 0.42);
+  --pr-mylist-ink: #FFFFFF;
+
+  /* Purple-Harmonized Surfaces (NO backdrop-filter, NO white glare) */
+  --pr-header-bg: linear-gradient(135deg, rgba(59, 29, 110, 0.96) 0%, rgba(91, 33, 182, 0.96) 52%, rgba(76, 29, 149, 0.97) 100%);
+  --pr-header-border: rgba(167, 139, 250, 0.48);
+  --pr-surface-bg: rgba(59, 29, 110, 0.78);
+  --pr-surface-strong: rgba(46, 16, 101, 0.92);
+  --pr-border-subtle: rgba(167, 139, 250, 0.30);
+  --pr-border-strong: rgba(196, 181, 253, 0.48);
+  --pr-control-bg: rgba(139, 92, 246, 0.24);
+  --pr-control-hover: rgba(167, 139, 250, 0.36);
 
   /* Layout & Radius */
   --pr-header-h: 62px;
@@ -62,14 +65,14 @@
 
 html.pr-html {
   min-height: 100%;
-  background-color: #FEF08A;
+  background-color: #3B1D6E;
   color: var(--pr-ink);
   font-family: var(--pr-font);
   -webkit-text-size-adjust: 100%;
   scroll-behavior: smooth;
 }
 
-/* Smooth Multi-Color Prism Canvas (Zero flat black/white, Zero GPU blur) */
+/* Rich Multi-Tone Purple Dominant Canvas (>=70% Purple, Zero GPU blur, Zero flat black/white) */
 body.pr-body {
   margin: 0;
   min-height: 100vh;
@@ -78,13 +81,12 @@ body.pr-body {
   font-family: var(--pr-font);
   line-height: 1.5;
   overflow-x: hidden;
-  background-color: #FEF08A;
+  background-color: #3B1D6E;
   background-image:
-    radial-gradient(circle at 88% 8%, rgba(251, 113, 133, 0.52) 0%, rgba(253, 186, 116, 0.34) 30%, rgba(253, 186, 116, 0) 58%),
-    radial-gradient(circle at 46% 18%, rgba(253, 224, 71, 0.60) 0%, rgba(254, 240, 138, 0.36) 34%, rgba(254, 240, 138, 0) 64%),
-    radial-gradient(circle at 14% 70%, rgba(45, 212, 191, 0.56) 0%, rgba(110, 231, 183, 0.38) 32%, rgba(110, 231, 183, 0) 62%),
-    radial-gradient(circle at 84% 86%, rgba(192, 132, 252, 0.52) 0%, rgba(221, 214, 254, 0.44) 36%, rgba(221, 214, 254, 0) 66%),
-    linear-gradient(135deg, #FDBA74 0%, #FEF08A 32%, #6EE7B7 68%, #DDD6FE 100%);
+    radial-gradient(circle at 86% 10%, rgba(167, 139, 250, 0.38) 0%, rgba(139, 92, 246, 0.18) 34%, rgba(139, 92, 246, 0) 60%),
+    radial-gradient(circle at 14% 66%, rgba(124, 58, 237, 0.44) 0%, rgba(91, 33, 182, 0.20) 36%, rgba(91, 33, 182, 0) 64%),
+    radial-gradient(circle at 82% 88%, rgba(192, 132, 252, 0.32) 0%, rgba(107, 33, 168, 0.16) 34%, rgba(107, 33, 168, 0) 62%),
+    linear-gradient(145deg, #3B1D6E 0%, #5B21B6 35%, #7C3AED 70%, #4C1D95 100%);
   background-attachment: scroll;
 }
 
@@ -103,16 +105,17 @@ input {
 }
 
 /* ==========================================================================
-   Top Single-Row Balanced RTL Header
+   Top Single-Row Balanced RTL Header (Purple Spectrum Frame)
    ========================================================================== */
 .pr-header {
   position: sticky;
   top: 0;
   z-index: 90;
   width: 100%;
-  background: var(--pr-header-bg);
-  border-bottom: 1px solid var(--pr-border-subtle);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  background: linear-gradient(135deg, rgba(59, 29, 110, 0.96) 0%, rgba(91, 33, 182, 0.96) 52%, rgba(76, 29, 149, 0.97) 100%);
+  border-bottom: 1.5px solid rgba(167, 139, 250, 0.48);
+  box-shadow: 0 3px 12px rgba(24, 9, 54, 0.30);
+  color: #FFFFFF;
 }
 
 .pr-header-inner {
@@ -197,8 +200,8 @@ input {
   width: 38px;
   height: 38px;
   border-radius: 11px;
-  background: var(--pr-ink);
-  border: 1px solid rgba(15, 23, 42, 0.16);
+  background: #2E1065;
+  border: 1px solid rgba(167, 139, 250, 0.48);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -232,6 +235,33 @@ input {
   white-space: nowrap;
 }
 
+.pr-header .pr-icon-btn {
+  border-color: rgba(216, 180, 254, 0.42);
+  background: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+}
+
+.pr-header .pr-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.pr-header .pr-brand {
+  color: #FFFFFF;
+}
+
+.pr-header .pr-brand-mark {
+  border-color: rgba(216, 180, 254, 0.52);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.26);
+}
+
+.pr-header .pr-brand-line-1 {
+  color: #FFFFFF;
+}
+
+.pr-header .pr-brand-line-2 {
+  color: #FDE047;
+}
+
 .pr-notif-btn {
   overflow: visible;
 }
@@ -246,7 +276,7 @@ input {
   border-radius: 999px;
   background: var(--pr-badge-red);
   color: var(--pr-badge-ink);
-  border: 2px solid #FFFFFF;
+  border: 2px solid #6B21A8;
   font-size: 11px;
   font-weight: 800;
   line-height: 16px;
@@ -383,8 +413,8 @@ input {
    Collapsible Search Bar
    ========================================================================== */
 .pr-search-drawer {
-  border-top: 1px solid var(--pr-border-subtle);
-  background: var(--pr-surface-strong);
+  border-top: 1px solid rgba(167, 139, 250, 0.34);
+  background: rgba(59, 29, 110, 0.98);
   padding: 10px 14px;
 }
 
@@ -407,15 +437,15 @@ input {
   height: 44px;
   padding: 0 14px;
   border-radius: 12px;
-  border: 1px solid var(--pr-border-strong);
-  background: #FFFFFF;
-  color: var(--pr-ink);
+  border: 1px solid rgba(196, 181, 253, 0.44);
+  background: rgba(46, 16, 101, 0.88);
+  color: #FFFFFF;
   font-size: 14.5px;
   font-weight: 600;
 }
 
 .pr-search-input::placeholder {
-  color: var(--pr-ink-muted);
+  color: rgba(221, 214, 254, 0.78);
 }
 
 .pr-search-submit {
@@ -434,7 +464,12 @@ input {
 }
 
 .pr-block {
-  margin-bottom: 22px;
+  margin-bottom: 20px;
+}
+
+.pr-shelves-container .pr-block {
+  content-visibility: auto;
+  contain-intrinsic-size: 260px;
 }
 
 .pr-block-head {
@@ -456,7 +491,7 @@ input {
   margin: 0;
   font-size: 17.5px;
   font-weight: 900;
-  color: var(--pr-ink);
+  color: #FFFFFF;
   line-height: 1.25;
 }
 
@@ -467,11 +502,16 @@ input {
   min-height: 24px;
   padding: 0 9px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.10);
-  color: var(--pr-ink);
+  background: rgba(167, 139, 250, 0.24);
+  border: 1px solid rgba(221, 214, 254, 0.34);
+  color: #F5F3FF;
   font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
+}
+
+.pr-count-pill:empty {
+  display: none;
 }
 
 .pr-more-link {
@@ -479,11 +519,11 @@ input {
   align-items: center;
   gap: 3px;
   min-height: 36px;
-  padding: 0 10px;
+  padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid var(--pr-border-subtle);
-  background: rgba(255, 255, 255, 0.72);
-  color: var(--pr-ink);
+  border: 1px solid rgba(196, 181, 253, 0.42);
+  background: rgba(59, 29, 110, 0.72);
+  color: #FFFFFF;
   font-size: 12.5px;
   font-weight: 800;
   cursor: pointer;
@@ -491,7 +531,7 @@ input {
 }
 
 .pr-more-link:hover {
-  background: rgba(255, 255, 255, 0.94);
+  background: rgba(91, 33, 182, 0.88);
 }
 
 /* ==========================================================================
@@ -534,11 +574,11 @@ input {
   height: 68px;
   padding: 3px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #FB7185 0%, #FDBA74 35%, #FDE047 68%, #2DD4BF 100%);
+  background: linear-gradient(135deg, #A78BFA 0%, #7C3AED 48%, #FBBF24 100%);
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.15s ease;
+  transition: transform 0.14s ease;
 }
 
 .pr-story-item:active .pr-story-ring {
@@ -546,34 +586,34 @@ input {
 }
 
 .pr-story-ring.ring-live {
-  background: linear-gradient(135deg, #EF4444 0%, #FB7185 50%, #F59E0B 100%);
+  background: linear-gradient(135deg, #EF4444 0%, #C084FC 55%, #F59E0B 100%);
 }
 
 .pr-story-ring.ring-series {
-  background: linear-gradient(135deg, #F59E0B 0%, #FDE047 50%, #FB7185 100%);
+  background: linear-gradient(135deg, #F59E0B 0%, #A78BFA 55%, #7C3AED 100%);
 }
 
 .pr-story-ring.ring-movies {
-  background: linear-gradient(135deg, #FB7185 0%, #C084FC 55%, #FDBA74 100%);
+  background: linear-gradient(135deg, #C084FC 0%, #7C3AED 55%, #FBBF24 100%);
 }
 
 .pr-story-ring.ring-islamic {
-  background: linear-gradient(135deg, #2DD4BF 0%, #6EE7B7 55%, #FDE047 100%);
+  background: linear-gradient(135deg, #A78BFA 0%, #8B5CF6 55%, #DDD6FE 100%);
 }
 
 .pr-story-ring.ring-anime {
-  background: linear-gradient(135deg, #C084FC 0%, #DDD6FE 50%, #FB7185 100%);
+  background: linear-gradient(135deg, #C084FC 0%, #DDD6FE 50%, #8B5CF6 100%);
 }
 
 .pr-story-ring.ring-docs {
-  background: linear-gradient(135deg, #2DD4BF 0%, #C084FC 55%, #FDBA74 100%);
+  background: linear-gradient(135deg, #8B5CF6 0%, #C084FC 55%, #FBBF24 100%);
 }
 
 .pr-story-inner {
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  background: #FFFFFF;
+  background: #2E1065;
   padding: 2px;
   overflow: hidden;
   display: flex;
@@ -584,9 +624,11 @@ input {
 .pr-story-img {
   width: 100%;
   height: 100%;
+  aspect-ratio: 1 / 1;
   border-radius: 50%;
   object-fit: cover;
   display: block;
+  background: #4C1D95;
 }
 
 .pr-story-emblem {
@@ -597,7 +639,7 @@ input {
   align-items: center;
   justify-content: center;
   font-size: 24px;
-  background: linear-gradient(135deg, rgba(253, 186, 116, 0.34), rgba(110, 231, 183, 0.34));
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.72), rgba(76, 29, 149, 0.88));
 }
 
 .pr-story-live-pill {
@@ -654,9 +696,9 @@ input {
   border-radius: 22px;
   overflow: hidden;
   scroll-snap-align: center;
-  background: #1E2430;
-  border: 1px solid rgba(15, 23, 42, 0.14);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+  background: #2E1065;
+  border: 1px solid rgba(167, 139, 250, 0.38);
+  box-shadow: 0 6px 16px rgba(24, 9, 54, 0.28);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -674,7 +716,7 @@ input {
 .pr-hero-bg-fallback {
   position: absolute;
   inset: 0;
-  background: linear-gradient(135deg, #1E293B 0%, #312E81 48%, #0F766E 100%);
+  background: linear-gradient(135deg, #3B1D6E 0%, #5B21B6 50%, #7C3AED 100%);
 }
 
 .pr-hero-scrim {
@@ -682,9 +724,9 @@ input {
   inset: 0;
   background: linear-gradient(
     to top,
-    rgba(15, 23, 42, 0.94) 0%,
-    rgba(15, 23, 42, 0.68) 46%,
-    rgba(15, 23, 42, 0.18) 100%
+    rgba(36, 14, 77, 0.94) 0%,
+    rgba(46, 16, 101, 0.66) 48%,
+    rgba(59, 29, 110, 0.16) 100%
   );
 }
 
@@ -782,18 +824,18 @@ input {
   padding: 0;
   border: none;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.28);
+  background: rgba(221, 214, 254, 0.42);
   cursor: pointer;
   transition: width 0.2s ease, background-color 0.2s ease;
 }
 
 .pr-hero-dot.is-active {
   width: 24px;
-  background: var(--pr-watch-from);
+  background: var(--pr-watch-to);
 }
 
 /* ==========================================================================
-   3. Main Sections Capsule Strip ("الأقسام الرئيسية")
+   3. Main Sections Capsule Strip (Purple Spectrum Pills)
    ========================================================================== */
 .pr-capsules-viewport {
   overflow-x: auto;
@@ -821,26 +863,26 @@ input {
   min-height: 44px;
   padding: 0 15px;
   border-radius: 999px;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  color: var(--pr-ink);
+  border: 1px solid rgba(196, 181, 253, 0.42);
+  color: #FFFFFF;
   font-size: 13.5px;
   font-weight: 900;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.08);
-  transition: transform 0.14s ease, filter 0.14s ease;
+  box-shadow: 0 2px 8px rgba(24, 9, 54, 0.22);
+  transition: transform 0.14s ease;
 }
 
 .pr-section-capsule:active {
   transform: scale(0.96);
 }
 
-.pr-cap-0 { background: linear-gradient(135deg, #FDBA74 0%, #FEF08A 100%); }
-.pr-cap-1 { background: linear-gradient(135deg, #6EE7B7 0%, #2DD4BF 100%); }
-.pr-cap-2 { background: linear-gradient(135deg, #DDD6FE 0%, #C084FC 100%); }
-.pr-cap-3 { background: linear-gradient(135deg, #FB7185 0%, #FDBA74 100%); }
-.pr-cap-4 { background: linear-gradient(135deg, #FDE047 0%, #6EE7B7 100%); }
-.pr-cap-5 { background: linear-gradient(135deg, #2DD4BF 0%, #DDD6FE 100%); }
+.pr-cap-0 { background: linear-gradient(135deg, #5B21B6 0%, #7C3AED 100%); }
+.pr-cap-1 { background: linear-gradient(135deg, #4C1D95 0%, #6D28D9 100%); }
+.pr-cap-2 { background: linear-gradient(135deg, #6B21A8 0%, #9333EA 100%); }
+.pr-cap-3 { background: linear-gradient(135deg, #581C87 0%, #7E22CE 100%); }
+.pr-cap-4 { background: linear-gradient(135deg, #3B1D6E 0%, #6D28D9 100%); }
+.pr-cap-5 { background: linear-gradient(135deg, #4C1D95 0%, #8B5CF6 100%); }
 
 .pr-capsule-icon {
   font-size: 16px;
@@ -855,14 +897,14 @@ input {
   height: 20px;
   padding: 0 6px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.12);
-  color: var(--pr-ink);
+  background: rgba(255, 255, 255, 0.18);
+  color: #FDE047;
   font-size: 11px;
-  font-weight: 800;
+  font-weight: 900;
 }
 
 /* ==========================================================================
-   4. Horizontal Media Cards ("🔥 الأكثر مشاهدة" & Latest Shelves)
+   4. Horizontal Media Cards (Purple-Harmonized Lightweight Cards)
    ========================================================================== */
 .pr-row-scroll {
   display: flex;
@@ -884,9 +926,9 @@ input {
   width: 138px;
   border-radius: 16px;
   overflow: hidden;
-  background: var(--pr-surface-strong);
-  border: 1px solid var(--pr-border-subtle);
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  background: linear-gradient(180deg, rgba(59, 29, 110, 0.92) 0%, rgba(46, 16, 101, 0.96) 100%);
+  border: 1px solid rgba(167, 139, 250, 0.34);
+  box-shadow: 0 3px 10px rgba(24, 9, 54, 0.24);
   display: flex;
   flex-direction: column;
   text-align: right;
@@ -909,7 +951,7 @@ input {
   position: relative;
   width: 100%;
   aspect-ratio: 2 / 3;
-  background: #1E293B;
+  background: #2E1065;
   overflow: hidden;
 }
 
@@ -1010,9 +1052,9 @@ input {
   min-height: 32px;
   padding: 4px 8px;
   border-radius: 10px;
-  border: 1px solid var(--pr-border-subtle);
-  background: rgba(255, 255, 255, 0.88);
-  color: var(--pr-ink);
+  border: 1px solid rgba(167, 139, 250, 0.36);
+  background: rgba(59, 29, 110, 0.86);
+  color: #F5F3FF;
   font-size: 11px;
   font-weight: 800;
   cursor: pointer;
@@ -1023,23 +1065,23 @@ input {
 }
 
 .pr-card-mark-ep-btn.is-marked {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(110, 231, 183, 0.35));
-  border-color: #10B981;
-  color: #065F46;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.32), rgba(5, 150, 105, 0.44));
+  border-color: #34D399;
+  color: #ECFDF5;
 }
 
 .pr-last-watched-banner {
   margin-bottom: 12px;
   padding: 10px 14px;
   border-radius: 16px;
-  border: 1.5px solid #F59E0B;
-  background: linear-gradient(135deg, rgba(254, 240, 138, 0.88) 0%, rgba(255, 255, 255, 0.94) 100%);
+  border: 1.5px solid #FBBF24;
+  background: linear-gradient(135deg, rgba(59, 29, 110, 0.94) 0%, rgba(91, 33, 182, 0.92) 100%);
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 3px 12px rgba(24, 9, 54, 0.24);
 }
 
 .pr-lw-info {
@@ -1052,13 +1094,13 @@ input {
 .pr-lw-label {
   font-size: 11px;
   font-weight: 900;
-  color: #065F46;
+  color: #FDE047;
 }
 
 .pr-lw-title {
   font-size: 13.5px;
   font-weight: 900;
-  color: var(--pr-ink);
+  color: #FFFFFF;
 }
 
 .pr-lw-actions {
@@ -1084,9 +1126,9 @@ input {
   min-height: 36px;
   padding: 0 10px;
   border-radius: 10px;
-  border: 1px solid var(--pr-border-subtle);
-  background: rgba(255, 255, 255, 0.86);
-  color: var(--pr-ink-soft);
+  border: 1px solid rgba(196, 181, 253, 0.40);
+  background: rgba(255, 255, 255, 0.12);
+  color: #F5F3FF;
   font-size: 11.5px;
   font-weight: 800;
   cursor: pointer;
@@ -1096,8 +1138,8 @@ input {
   grid-column: 1 / -1;
   padding: 18px 16px;
   border-radius: 16px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(239, 68, 68, 0.28);
+  background: rgba(46, 16, 101, 0.90);
+  border: 1px solid rgba(251, 113, 133, 0.48);
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -1108,7 +1150,7 @@ input {
 .pr-error-msg {
   font-size: 13.5px;
   font-weight: 800;
-  color: #991B1B;
+  color: #FECDD3;
 }
 
 .pr-card-info {
@@ -1185,8 +1227,8 @@ input {
 .pr-live-chip-tag {
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(239, 68, 68, 0.12);
-  color: var(--pr-badge-red-dark);
+  background: rgba(239, 68, 68, 0.22);
+  color: #FCA5A5;
   font-size: 10.5px;
   font-weight: 900;
 }
@@ -1282,6 +1324,18 @@ input {
   line-height: 1;
 }
 
+.pr-section-dir-thumb {
+  width: 56px;
+  height: 56px;
+  aspect-ratio: 1 / 1;
+  border-radius: 14px;
+  object-fit: cover;
+  display: block;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  background: rgba(221, 214, 254, 0.45);
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.12);
+}
+
 .pr-section-dir-name {
   font-size: 15px;
   font-weight: 900;
@@ -1329,9 +1383,9 @@ input {
   bottom: 0;
   z-index: 130;
   width: min(300px, 84vw);
-  background: var(--pr-surface-strong);
-  border-left: 1px solid var(--pr-border-strong);
-  box-shadow: -6px 0 22px rgba(15, 23, 42, 0.14);
+  background: linear-gradient(165deg, #3B1D6E 0%, #2E1065 100%);
+  border-left: 1px solid rgba(167, 139, 250, 0.42);
+  box-shadow: -6px 0 18px rgba(15, 7, 36, 0.34);
   display: flex;
   flex-direction: column;
   transform: translateX(104%);
@@ -1366,7 +1420,7 @@ input {
   border-radius: 12px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--pr-ink);
+  color: #FFFFFF;
   font-size: 14px;
   font-weight: 800;
   text-align: right;
@@ -1378,8 +1432,8 @@ input {
 
 .pr-drawer-item:hover,
 .pr-drawer-item.is-active {
-  background: rgba(15, 23, 42, 0.08);
-  border-color: var(--pr-border-subtle);
+  background: rgba(167, 139, 250, 0.22);
+  border-color: rgba(196, 181, 253, 0.38);
 }
 
 .pr-drawer-foot {
@@ -1393,21 +1447,21 @@ input {
   justify-content: center;
   min-height: 44px;
   border-radius: 12px;
-  background: var(--pr-mylist-bg);
-  color: var(--pr-mylist-ink);
+  background: linear-gradient(135deg, var(--pr-watch-from), var(--pr-watch-to));
+  color: var(--pr-watch-ink);
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 900;
 }
 
 /* ==========================================================================
-   Modals (Player, Live TV, Notifications)
+   Modals (Player, Live TV, Notifications — Purple Spectrum Surface)
    ========================================================================== */
 .pr-modal {
   position: fixed;
   inset: 0;
   z-index: 160;
   padding: 14px;
-  background: rgba(15, 23, 42, 0.56);
+  background: rgba(24, 9, 54, 0.68);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1419,11 +1473,11 @@ input {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  background: #FFFFFF;
-  color: var(--pr-ink);
+  background: linear-gradient(165deg, #3B1D6E 0%, #2E1065 100%);
+  color: #FFFFFF;
   border-radius: 20px;
-  border: 1px solid var(--pr-border-strong);
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
+  border: 1px solid rgba(167, 139, 250, 0.44);
+  box-shadow: 0 10px 24px rgba(15, 7, 36, 0.38);
 }
 
 .pr-player-card {
@@ -1537,9 +1591,9 @@ input {
   min-height: 38px;
   padding: 6px 13px;
   border-radius: 11px;
-  background: rgba(245, 158, 11, 0.16);
-  border: 1px solid rgba(217, 119, 6, 0.45);
-  color: #b45309;
+  background: rgba(251, 191, 36, 0.20);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #FDE047;
   font-size: 12.5px;
   font-weight: 800;
 }
@@ -1554,7 +1608,7 @@ input {
   border-radius: 11px;
   border: 1px solid var(--pr-border-subtle);
   background: var(--pr-control-bg);
-  color: var(--pr-ink);
+  color: #FFFFFF;
   font-size: 13px;
   font-weight: 800;
   cursor: pointer;
@@ -1578,9 +1632,9 @@ input {
 }
 
 .pr-ctrl-red {
-  background: rgba(239, 68, 68, 0.12);
-  color: var(--pr-badge-red-dark);
-  border-color: rgba(239, 68, 68, 0.3);
+  background: rgba(239, 68, 68, 0.24);
+  color: #FECACA;
+  border-color: rgba(248, 113, 113, 0.44);
 }
 
 .pr-episode-list,
@@ -1605,9 +1659,9 @@ input {
   min-height: 44px;
   padding: 8px 14px;
   border-radius: 12px;
-  border: 1px solid var(--pr-border-subtle);
-  background: rgba(15, 23, 42, 0.04);
-  color: var(--pr-ink);
+  border: 1px solid rgba(167, 139, 250, 0.30);
+  background: rgba(91, 33, 182, 0.46);
+  color: #FFFFFF;
   font-size: 13.5px;
   font-weight: 800;
   display: flex;
@@ -1625,13 +1679,14 @@ input {
 
 .pr-ep-btn.is-current,
 .pr-live-row-btn.is-current {
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(251, 191, 36, 0.28));
-  border-color: var(--pr-watch-from);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(251, 191, 36, 0.34));
+  border-color: #FBBF24;
+  color: #FEF08A;
 }
 
 .pr-ep-btn.is-last-watched {
-  border-color: #10B981;
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(110, 231, 183, 0.24));
+  border-color: #34D399;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(5, 150, 105, 0.32));
 }
 
 .pr-ep-last-badge {
@@ -1654,9 +1709,9 @@ input {
   min-height: 44px;
   padding: 0 10px;
   border-radius: 12px;
-  border: 1px solid var(--pr-border-subtle);
-  background: rgba(15, 23, 42, 0.05);
-  color: var(--pr-ink);
+  border: 1px solid rgba(167, 139, 250, 0.32);
+  background: rgba(91, 33, 182, 0.48);
+  color: #F5F3FF;
   font-size: 12px;
   font-weight: 800;
   cursor: pointer;
@@ -1664,9 +1719,9 @@ input {
 }
 
 .pr-ep-mark-btn.is-marked {
-  border-color: #10B981;
-  background: rgba(16, 185, 129, 0.18);
-  color: #065F46;
+  border-color: #34D399;
+  background: rgba(16, 185, 129, 0.28);
+  color: #ECFDF5;
 }
 
 .pr-ctrl-btn.is-saved {
@@ -1690,26 +1745,26 @@ input {
   text-align: right;
   padding: 12px;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.04);
-  border: 1px solid var(--pr-border-subtle);
+  background: rgba(91, 33, 182, 0.44);
+  border: 1px solid rgba(167, 139, 250, 0.30);
   cursor: pointer;
 }
 
 .pr-notif-card.is-unread {
-  background: rgba(251, 191, 36, 0.14);
-  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(251, 191, 36, 0.18);
+  border-color: rgba(251, 191, 36, 0.52);
 }
 
 .pr-notif-card-title {
   font-size: 14px;
   font-weight: 900;
-  color: var(--pr-ink);
+  color: #FFFFFF;
   margin-bottom: 4px;
 }
 
 .pr-notif-card-body {
   font-size: 13px;
-  color: var(--pr-ink-soft);
+  color: #EDE9FE;
 }
 
 /* Admin Promo Banner Slider (Lightweight, Zero backdrop-filter) */
@@ -1830,7 +1885,7 @@ input {
 }
 
 /* ==========================================================================
-   Fixed 5-Tab Bottom Navigation Bar (Active Tab Highlighted in Gold)
+   Fixed 5-Tab Bottom Navigation Bar (Cohesive Purple Surface + Gold Active Tab)
    ========================================================================== */
 .pr-bottom-nav {
   position: fixed;
@@ -1840,9 +1895,9 @@ input {
   z-index: 100;
   height: calc(var(--pr-bnav-h) + env(safe-area-inset-bottom, 0px));
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
-  background: rgba(255, 255, 255, 0.94);
-  border-top: 1px solid var(--pr-border-subtle);
-  box-shadow: 0 -2px 12px rgba(15, 23, 42, 0.08);
+  background: linear-gradient(135deg, rgba(59, 29, 110, 0.96) 0%, rgba(91, 33, 182, 0.96) 52%, rgba(76, 29, 149, 0.97) 100%);
+  border-top: 1.5px solid rgba(167, 139, 250, 0.48);
+  box-shadow: 0 -3px 12px rgba(24, 9, 54, 0.30);
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: center;
@@ -1861,11 +1916,16 @@ input {
   border: none;
   border-radius: 14px;
   background: transparent;
-  color: var(--pr-ink-muted);
+  color: rgba(243, 232, 255, 0.92);
   font-size: 11px;
   font-weight: 800;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.pr-bnav-item:hover {
+  background: rgba(255, 255, 255, 0.10);
+  color: #FFFFFF;
 }
 
 .pr-bnav-item span {
@@ -1876,9 +1936,10 @@ input {
 }
 
 .pr-bnav-item.is-active {
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.22) 0%, rgba(251, 191, 36, 0.34) 100%);
-  color: #B45309;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.26) 0%, rgba(245, 158, 11, 0.34) 100%);
+  color: #FDE047;
   font-weight: 900;
+  box-shadow: inset 0 0 0 1px rgba(253, 224, 71, 0.42);
 }
 
 .pr-bnav-item.is-active::before {
@@ -1888,7 +1949,7 @@ input {
   width: 28px;
   height: 3px;
   border-radius: 999px;
-  background: var(--pr-watch-from);
+  background: #FDE047;
 }
 
 .pr-bnav-live-wrap {
@@ -1906,7 +1967,7 @@ input {
   height: 7px;
   border-radius: 50%;
   background: var(--pr-badge-red);
-  border: 1.5px solid #FFFFFF;
+  border: 1.5px solid #6B21A8;
 }
 
 /* Toast */
@@ -2052,25 +2113,27 @@ input {
   margin: 0 0 12px;
   padding: 9px 14px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  color: var(--pr-ink);
+  background: linear-gradient(135deg, rgba(46, 16, 101, 0.90), rgba(76, 29, 149, 0.86));
+  border: 1px solid rgba(167, 139, 250, 0.34);
+  color: #FFFFFF;
   font-size: 13px;
   font-weight: 800;
 }
 
 .pr-search-hint.is-fuzzy {
-  background: linear-gradient(135deg, rgba(254, 240, 138, 0.92), rgba(253, 186, 116, 0.42));
-  border-color: rgba(245, 158, 11, 0.55);
-  color: #0F172A;
+  background: linear-gradient(135deg, rgba(109, 40, 217, 0.92), rgba(245, 158, 11, 0.28));
+  border-color: rgba(251, 191, 36, 0.58);
+  color: #FFFFFF;
 }
 
 .pr-search-hint-count {
   padding: 2px 9px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.08);
-  color: var(--pr-ink);
+  background: rgba(167, 139, 250, 0.22);
+  border: 1px solid rgba(221, 214, 254, 0.28);
+  color: #FDE047;
   font-size: 11.5px;
   font-weight: 900;
 }
+
 

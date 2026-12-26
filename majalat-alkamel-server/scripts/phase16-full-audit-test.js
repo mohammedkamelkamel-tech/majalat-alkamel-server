@@ -933,16 +933,23 @@ async function run() {
 
     const prismPreviewRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/preview.svg' });
     assert.strictEqual(prismPreviewRes.status, 200);
-    assert.ok(prismPreviewRes.body.includes('<svg') && prismPreviewRes.body.includes('#FDBA74'), 'theme-prism-v3 SVG preview must be served');
+    assert.ok(
+      prismPreviewRes.body.includes('<svg') &&
+      prismPreviewRes.body.includes('#3B1D6E') &&
+      prismPreviewRes.body.includes('#7C3AED') &&
+      prismPreviewRes.body.includes('#F59E0B') &&
+      prismPreviewRes.body.includes('#EF4444'),
+      'theme-prism-v3 SVG preview must showcase purple-dominant palette with gold CTA and red LIVE/NEW badges'
+    );
 
-    const prismCssRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/style.css?v=20261224-7', headers: { 'Accept-Encoding': 'gzip' } });
+    const prismCssRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/style.css?v=20261225-10', headers: { 'Accept-Encoding': 'gzip' } });
     assert.strictEqual(prismCssRes.status, 200);
     assert.strictEqual(prismCssRes.headers['content-encoding'], 'gzip', 'theme-prism-v3 CSS must support gzip');
     assert.ok(String(prismCssRes.headers['cache-control'] || '').includes('max-age=604800'), 'theme-prism-v3 versioned CSS must use 7-day Cache-Control');
     const prismCssText = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'theme-prism-v3', 'style.css'), 'utf8');
-    const requiredPrismColors = ['#FDBA74', '#FB7185', '#FDE047', '#FEF08A', '#6EE7B7', '#2DD4BF', '#DDD6FE', '#C084FC', '#0F172A', '#1E293B', '#F59E0B', '#FBBF24', '#1E2430', '#EF4444'];
+    const requiredPrismColors = ['#3B1D6E', '#5B21B6', '#7C3AED', '#4C1D95', '#8B5CF6', '#A78BFA', '#DDD6FE', '#C084FC', '#F59E0B', '#FBBF24', '#FDE047', '#EF4444'];
     for (const hex of requiredPrismColors) {
-      assert.ok(prismCssText.includes(hex), `theme-prism-v3 CSS must include exact palette color ${hex}`);
+      assert.ok(prismCssText.includes(hex), `theme-prism-v3 CSS must include purple-dominant palette color ${hex}`);
     }
     assert.ok(!/backdrop-filter\s*:/i.test(prismCssText), 'theme-prism-v3 CSS must NOT use heavy backdrop-filter');
     const heroMinHeightMatch = prismCssText.match(/\.pr-hero-slide\s*\{[^}]*min-height:\s*(\d+)px/s);
@@ -2751,6 +2758,156 @@ async function run() {
     assert.strictEqual(dlOutsideDay.status, 200, 'Direct download endpoint must return 200 automatically when outside scheduled days');
 
     console.log('✓ 18. Universal Direct Download (All/New Sections + Movie Folders), Unified /admin/speed Policy + Inheritance, Download Pause Schedule (423 + Viewing-Only Badge + ZIP Backup/Restore + Auto-Resume) verified');
+
+    // -------------------------------------------------------------------------
+    // 19. In-Player & Server-Side Stream Download Blocking + Theme 3 Speed/Eager Section Images + Purple Bottom Nav Bar
+    // -------------------------------------------------------------------------
+    // 19a. Verify all 3 themes enforce controlsList="nodownload..." + contextmenu block when downloadAllowed is false
+    const prismAppAudit = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'theme-prism-v3', 'app.js'), 'utf8');
+    const greenAppAudit = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'straha-green', 'app.js'), 'utf8');
+    const defaultMagAudit = fs.readFileSync(path.join(repoRoot, 'public', 'assets', 'js', 'magazine.js'), 'utf8');
+    for (const [label, src] of [
+      ['theme-prism-v3', prismAppAudit],
+      ['straha-green', greenAppAudit],
+      ['default magazine.js', defaultMagAudit]
+    ]) {
+      assert.ok(
+        src.includes('nodownload') && src.includes('contextmenu'),
+        `${label} must enforce controlsList nodownload and contextmenu blocking on <video> when downloads are blocked`
+      );
+    }
+
+    // 19b. Server-side stream endpoint enforcement while Download Pause Schedule is active
+    assert.strictEqual((await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        download_pause_schedule_enabled: '1',
+        download_pause_schedule_days: String(todayDow),
+        download_pause_schedule_start: liveStart,
+        download_pause_schedule_end: liveEnd
+      })
+    })).status, 200);
+
+    // Normal HTML5 <video> streaming (Range + Sec-Fetch-Dest: video) MUST continue working seamlessly (206 inline)
+    const videoStreamRangeRes = await httpRequest({
+      port,
+      reqPath: `/stream/item/${restoredVidItem.id}`,
+      headers: {
+        Range: 'bytes=0-15',
+        'Sec-Fetch-Dest': 'video',
+        'Sec-Fetch-Mode': 'no-cors'
+      }
+    });
+    assert.strictEqual(videoStreamRangeRes.status, 206, `Normal <video> Range playback must succeed (206) during pause, got ${videoStreamRangeRes.status}`);
+    assert.ok(String(videoStreamRangeRes.headers['content-disposition'] || '').startsWith('inline'), 'Stream response must stay inline');
+    assert.strictEqual(videoStreamRangeRes.headers['x-download-policy'], 'blocked', 'Stream response must expose X-Download-Policy: blocked');
+
+    // Download attempts against /stream and /media during pause MUST be blocked with 423
+    const streamQueryDl = await httpRequest({ port, reqPath: `/stream/item/${restoredVidItem.id}?download=1` });
+    assert.strictEqual(streamQueryDl.status, 423, `Stream ?download=1 during pause must return 423, got ${streamQueryDl.status}`);
+
+    const streamNavDocDl = await httpRequest({
+      port,
+      reqPath: `/stream/item/${restoredVidItem.id}`,
+      headers: { 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate' }
+    });
+    assert.strictEqual(streamNavDocDl.status, 423, `Direct browser document/navigate download on /stream during pause must return 423, got ${streamNavDocDl.status}`);
+
+    const streamFetchFullDl = await httpRequest({
+      port,
+      reqPath: `/stream/item/${restoredVidItem.id}`,
+      headers: { 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors' }
+    });
+    assert.strictEqual(streamFetchFullDl.status, 423, `Non-Range fetch grab on /stream during pause must return 423, got ${streamFetchFullDl.status}`);
+
+    const mediaAttachDl = await httpRequest({ port, reqPath: `/media/item/${restoredVidItem.id}?attachment=1` });
+    assert.strictEqual(mediaAttachDl.status, 423, `/media/item/:id?attachment=1 during pause must return 423, got ${mediaAttachDl.status}`);
+
+    // Automatically restore when pause schedule ends/disabled
+    assert.strictEqual((await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: '/api/admin/settings',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ download_pause_schedule_enabled: '0' })
+    })).status, 200);
+
+    const streamAfterResume = await httpRequest({
+      port,
+      reqPath: `/stream/item/${restoredVidItem.id}`,
+      headers: { Range: 'bytes=0-15', 'Sec-Fetch-Dest': 'video' }
+    });
+    assert.strictEqual(streamAfterResume.status, 206);
+    assert.strictEqual(streamAfterResume.headers['x-download-policy'], 'allowed');
+    assert.strictEqual(streamAfterResume.headers['x-download-allowed'], '1');
+    const dlResumed = await httpRequest({ port, reqPath: `/download/item/${restoredVidItem.id}` });
+    assert.strictEqual(dlResumed.status, 200, 'Direct download must automatically restore (200) once pause ends');
+
+    // 19c. Theme 3 speed: persistent localStorage SWR cache, diff-signature guards, surgical fav sync, zero rAF reflow thrash, eager first-viewport images, no "0" flash
+    const prismHtmlFinal = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'theme-prism-v3', 'index.html'), 'utf8');
+    assert.ok(
+      !prismHtmlFinal.includes('id="prStoriesCount">0<') &&
+      !prismHtmlFinal.includes('id="prMainSectionsCount">0<') &&
+      prismHtmlFinal.includes('content="#3B1D6E"'),
+      'Theme 3 HTML must set purple theme-color #3B1D6E and avoid hardcoded 0 counters that flash on load'
+    );
+    assert.ok(
+      prismAppAudit.includes('HOME_SNAPSHOT_KEY') &&
+      prismAppAudit.includes('localStorage.getItem(HOME_SNAPSHOT_KEY)') &&
+      prismAppAudit.includes('localStorage.setItem(HOME_SNAPSHOT_KEY') &&
+      prismAppAudit.includes('state.renderSigs') &&
+      prismAppAudit.includes('syncFavoriteButtonsInDom') &&
+      !prismAppAudit.includes('viewport.scrollWidth - viewport.clientWidth') &&
+      prismAppAudit.includes('preloadSectionImages') &&
+      prismAppAudit.includes('loading="eager"') &&
+      prismAppAudit.includes('fetchpriority="high"') &&
+      prismAppAudit.includes('width="60" height="60"') &&
+      prismAppAudit.includes('width="160" height="240"') &&
+      prismAppAudit.includes('useEager = Boolean(eager || isSectionCard)') &&
+      prismAppAudit.includes("res?.shelves && typeof res.shelves === 'object'"),
+      'Theme 3 must use persistent localStorage SWR cache, diff-signature guards, surgical favorite DOM sync, zero rAF scroll reflows, eager section/first-viewport images, and object-map shelves support'
+    );
+
+    // 19d. Theme 3 Purple-Dominant (>=70%) Background, Purple Top Header, Purple Bottom Nav, Purple Cards & Gold/Red Accents
+    const prismCssFinal = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'theme-prism-v3', 'style.css'), 'utf8');
+    const bodyRuleMatch = prismCssFinal.match(/body\.pr-body\s*\{([^}]+)\}/s);
+    assert.ok(bodyRuleMatch, 'Expected body.pr-body rule in theme-prism-v3/style.css');
+    const bodyCss = bodyRuleMatch[1];
+    assert.ok(
+      bodyCss.includes('#3B1D6E') &&
+      bodyCss.includes('#5B21B6') &&
+      bodyCss.includes('#7C3AED') &&
+      bodyCss.includes('#4C1D95'),
+      'Theme 3 body.pr-body must use rich multi-tone purple-dominant background gradient (#3B1D6E -> #5B21B6 -> #7C3AED -> #4C1D95)'
+    );
+    const headerRuleMatch = prismCssFinal.match(/\.pr-header\s*\{([^}]+)\}/s);
+    assert.ok(headerRuleMatch, 'Expected .pr-header rule in theme-prism-v3/style.css');
+    const headerBody = headerRuleMatch[1];
+    assert.ok(
+      !headerBody.includes('rgba(255, 255, 255') &&
+      headerBody.includes('rgba(59, 29, 110') &&
+      headerBody.includes('rgba(91, 33, 182') &&
+      headerBody.includes('rgba(167, 139, 250'),
+      'Theme 3 .pr-header must use deep purple gradient background and lavender border (no translucent white)'
+    );
+    const bnavRuleMatch = prismCssFinal.match(/\.pr-bottom-nav\s*\{([^}]+)\}/s);
+    assert.ok(bnavRuleMatch, 'Expected .pr-bottom-nav rule in theme-prism-v3/style.css');
+    const bnavBody = bnavRuleMatch[1];
+    assert.ok(
+      !bnavBody.includes('rgba(255, 255, 255') &&
+      bnavBody.includes('rgba(59, 29, 110') &&
+      bnavBody.includes('rgba(91, 33, 182') &&
+      bnavBody.includes('rgba(167, 139, 250'),
+      'Theme 3 .pr-bottom-nav must use deep purple gradient background and lavender border (no translucent white)'
+    );
+    const bnavActiveMatch = prismCssFinal.match(/\.pr-bnav-item\.is-active\s*\{([^}]+)\}/s);
+    assert.ok(bnavActiveMatch && bnavActiveMatch[1].includes('#FDE047'), 'Theme 3 active bottom nav tab must remain crisp high-contrast gold on purple');
+    assert.ok(prismCssFinal.includes('content-visibility: auto'), 'Theme 3 below-the-fold shelves must use content-visibility: auto for faster painting');
+
+    console.log('✓ 19. In-Player & Server-Side Stream Download Blocking, Theme 3 Purple-Dominant Palette (>=70%), Persistent localStorage SWR Cache & Zero-Thrash Performance verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

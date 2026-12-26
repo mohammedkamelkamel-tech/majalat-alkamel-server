@@ -1293,9 +1293,20 @@
         const tracksHtml = subtitles.map((sub, i) => (
           `<track kind="subtitles" srclang="ar" label="${esc(sub.label || `ترجمة ${i + 1}`)}" src="${esc(sub.vttUrl)}" ${i === 0 ? 'default' : ''} />`
         )).join('');
-        stage.innerHTML = `<video id="sgActiveVideo" controls playsinline preload="metadata" src="${esc(streamUrl)}">${tracksHtml}</video>`;
+        const dlGuardAttrs = downloadAllowed ? '' : ' controlsList="nodownload noplaybackrate" disableRemotePlayback';
+        stage.innerHTML = `<video id="sgActiveVideo" controls playsinline preload="metadata"${dlGuardAttrs} src="${esc(streamUrl)}">${tracksHtml}</video>`;
 
         const vid = document.getElementById('sgActiveVideo');
+        const blockContextMenu = (ev) => {
+          ev.preventDefault();
+          return false;
+        };
+        if (!downloadAllowed && vid) {
+          vid.setAttribute('controlsList', 'nodownload noplaybackrate');
+          vid.dataset.downloadBlocked = '1';
+          vid.addEventListener('contextmenu', blockContextMenu);
+          vid.addEventListener('dragstart', blockContextMenu);
+        }
         let lastSavedAt = 0;
         const savedProg = state.progressMap.get(String(item.id)) || item.resumeProgress;
         const onLoadedMeta = () => {
@@ -1336,10 +1347,17 @@
           vid.removeEventListener('timeupdate', onTimeUpdate);
           vid.removeEventListener('pause', onPause);
           vid.removeEventListener('ended', onEnded);
+          vid.removeEventListener('contextmenu', blockContextMenu);
+          vid.removeEventListener('dragstart', blockContextMenu);
           try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (_e) {}
         };
       } else if (item.type === 'audio' && streamUrl) {
-        stage.innerHTML = `<div style="padding:18px;"><audio id="sgActiveAudio" controls src="${esc(streamUrl)}" style="width:100%;"></audio></div>`;
+        const dlGuardAttrs = downloadAllowed ? '' : ' controlsList="nodownload noplaybackrate"';
+        stage.innerHTML = `<div style="padding:18px;"><audio id="sgActiveAudio" controls${dlGuardAttrs} src="${esc(streamUrl)}" style="width:100%;"></audio></div>`;
+        const aud = document.getElementById('sgActiveAudio');
+        if (!downloadAllowed && aud) {
+          aud.addEventListener('contextmenu', (ev) => ev.preventDefault());
+        }
       } else if (item.type === 'image') {
         stage.innerHTML = `<img src="${esc(item.fullImageUrl || streamUrl || item.posterUrl || '')}" alt="${esc(item.title || '')}" decoding="async" />`;
       } else if (item.type === 'article') {
