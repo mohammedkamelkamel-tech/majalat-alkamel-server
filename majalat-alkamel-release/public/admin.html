@@ -2689,6 +2689,7 @@
     allSectionsCache: [],
     dashboardData: null,
     pendingPoster: { sec: '', item: '', live: '' },
+    pendingPosterBlob: { sec: null, item: null, live: null },
     pendingFile: { dataUrl: '', name: '' },
     clearPoster: { sec: false, item: false },
     permOptionsCache: null,
@@ -3912,6 +3913,7 @@
     ]);
 
     state.pendingPoster.sec = '';
+    state.pendingPosterBlob.sec = null;
     state.clearPoster.sec = false;
     document.getElementById('secPosterInput').value = '';
     document.getElementById('secId').value = sec ? sec.id : '';
@@ -3993,14 +3995,50 @@
 
   function clearSectionPoster() {
     state.pendingPoster.sec = '';
+    state.pendingPosterBlob.sec = null;
     state.clearPoster.sec = true;
     document.getElementById('secPosterPreview').innerHTML = '<span style="font-size:12px; color:#fca5a5;">سيتم مسح البوستر عند الحفظ.</span>';
     const heroBg = document.getElementById('secModalHeroBg');
     if (heroBg) heroBg.style.backgroundImage = '';
   }
 
+  async function uploadPosterMultipart(blobOrFile, prefix = 'sec') {
+    const fd = new FormData();
+    const ext = blobOrFile && blobOrFile.type === 'image/png'
+      ? 'png'
+      : (blobOrFile && blobOrFile.type === 'image/webp' ? 'webp' : (blobOrFile && blobOrFile.type === 'image/gif' ? 'gif' : 'jpg'));
+    fd.append('poster', blobOrFile, `${prefix}_poster.${ext}`);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 20000) : null;
+    try {
+      const res = await fetch(`/api/admin/posters/upload?prefix=${encodeURIComponent(prefix)}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        body: fd,
+        signal: controller ? controller.signal : undefined
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || data.message || `فشل رفع الصورة (${res.status})`);
+      return data;
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('انتهت مهلة رفع صورة القسم (20 ثانية) — حاول اختيار صورة أصغر.');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  let sectionSaveInFlight = false;
   async function saveSectionForm(e) {
     e.preventDefault();
+    if (sectionSaveInFlight) return;
+    const form = e.target;
+    const submitBtn = form ? form.querySelector('button[type="submit"]') : null;
+    const prevBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+
     const id = document.getElementById('secId').value;
     const parentRaw = document.getElementById('secParentSelect').value;
     const scanPaths = Array.from(document.querySelectorAll('.sec-path-input'))
@@ -4027,22 +4065,66 @@
       payload.allowedPublishers = collectCheckedValues('secAclPublishers');
       payload.allowedEditors = collectCheckedValues('secAclEditors');
     }
-    if (state.pendingPoster.sec) payload.posterDataUrl = state.pendingPoster.sec;
     if (state.clearPoster.sec) payload.clearPoster = true;
 
+    sectionSaveInFlight = true;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = '⏳ جاري الحفظ...';
+    }
     try {
+      // Upload poster directly via multipart/form-data (compressed blob) to keep section save JSON tiny & instant
+      if (state.pendingPosterBlob.sec) {
+        if (submitBtn) submitBtn.textContent = '⏳ جاري رفع الصورة...';
+        const uploaded = await uploadPosterMultipart(state.pendingPosterBlob.sec, id ? `sec${id}` : 'sec');
+        if (uploaded && uploaded.fileName) {
+          payload.posterFileName = uploaded.fileName;
+        }
+        if (submitBtn) submitBtn.textContent = '⏳ جاري حفظ القسم...';
+      } else if (state.pendingPoster.sec) {
+        payload.posterDataUrl = state.pendingPoster.sec;
+      }
+
+      let saveRes = null;
       if (id) {
-        await api(`/api/admin/sections/${id}`, { method: 'PUT', body: payload });
+        saveRes = await api(`/api/admin/sections/${id}`, { method: 'PUT', body: payload, timeoutMs: 22000 });
         toast('تم تحديث بيانات القسم بنجاح');
       } else {
-        await api('/api/admin/sections', { method: 'POST', body: payload });
+        saveRes = await api('/api/admin/sections', { method: 'POST', body: payload, timeoutMs: 22000 });
         toast('تم إنشاء القسم الجديد بنجاح');
       }
+      state.pendingPoster.sec = '';
+      state.pendingPosterBlob.sec = null;
+      state.clearPoster.sec = false;
       state.allSectionsCache = [];
+      state._allSectionsCacheAt = 0;
       closeModal('sectionModal');
       renderCurrentView();
+
+      if (saveRes && saveRes.backgroundSync && saveRes.backgroundSync.started && saveRes.backgroundSync.jobId) {
+        pollBackgroundSyncJob(saveRes.backgroundSync.jobId, {
+          initialMessage: `تم حفظ «${payload.name}» — جاري فحص المسارات في الخلفية...`,
+          onDone: (summary) => {
+            const added = Number(summary?.addedCount || 0);
+            const updated = Number(summary?.updatedCount || 0);
+            const errSuffix = Array.isArray(summary?.errors) && summary.errors.length > 0 ? ` • ${summary.errors.length} تنبيه` : '';
+            toast(`اكتمل فحص «${payload.name}»: جديد ${added} • محدّث ${updated}${errSuffix}`);
+            if (summary?.changed || added > 0 || updated > 0 || Number(summary?.removedCount || 0) > 0) {
+              state._allSectionsCacheAt = 0;
+              state.dashboardData = null;
+              renderCurrentView();
+            }
+          }
+        });
+      }
     } catch (err) {
       toast(err.message, 'err');
+    } finally {
+      sectionSaveInFlight = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = prevBtnHtml || 'حفظ القسم';
+      }
     }
   }
 
@@ -4103,9 +4185,32 @@
 
   async function syncSingleSection(id, title) {
     try {
-      toast(`جاري فحص ومزامنة «${title}»...`, 'info');
-      const res = await api(`/api/admin/sections/${id}/sync`, { method: 'POST' });
+      setGlobalSyncProgressUi(true, 8, `جاري بدء فحص ومزامنة «${title}» في الخلفية...`, false);
+      const res = await api(`/api/admin/sections/${id}/sync?async=1`, {
+        method: 'POST',
+        body: { async: true },
+        timeoutMs: 25000
+      });
+      if (res.async && res.jobId) {
+        pollBackgroundSyncJob(res.jobId, {
+          initialMessage: `جاري فحص ومزامنة «${title}» في الخلفية...`,
+          onDone: (s) => {
+            if (s.skipped) {
+              toast(s.message || s.reason || 'تم تخطي الفحص لهذا القسم.', 'info');
+            } else if (Array.isArray(s.errors) && s.errors.length > 0 && (s.moviesIndexed || 0) === 0 && (s.foldersIndexed || 0) === 0 && (s.filesIndexed || 0) === 0) {
+              toast(s.errors[0], 'err');
+            } else {
+              const errSuffix = Array.isArray(s.errors) && s.errors.length > 0 ? ` • ${s.errors.length} تنبيه` : '';
+              toast(`تمت مزامنة «${title}»: ${s.moviesIndexed || 0} فيلم • ${s.foldersIndexed || 0} مجلد • ${s.filesIndexed || 0} ملف (${s.addedCount || 0} جديد)${errSuffix}`);
+            }
+            state._allSectionsCacheAt = 0;
+            renderCurrentView();
+          }
+        });
+        return;
+      }
       const s = res.summary || {};
+      setGlobalSyncProgressUi(false, 0, '');
       if (s.skipped) {
         toast(s.message || s.reason || 'تم تخطي الفحص لهذا القسم.', 'info');
       } else if (Array.isArray(s.errors) && s.errors.length > 0 && (s.moviesIndexed || 0) === 0 && (s.foldersIndexed || 0) === 0 && (s.filesIndexed || 0) === 0) {
@@ -4116,6 +4221,7 @@
       }
       renderCurrentView();
     } catch (err) {
+      setGlobalSyncProgressUi(true, 100, `❌ ${err.message || 'فشلت مزامنة القسم'}`, true);
       toast(err.message, 'err');
     }
   }
@@ -4200,6 +4306,58 @@
     setGlobalSyncProgressUi(false, 0, '');
   }
 
+  function pollBackgroundSyncJob(jobId, { initialMessage = 'جاري الفحص في الخلفية...', onDone = null } = {}) {
+    if (!jobId) return;
+    if (activeSyncPollTimer) {
+      clearInterval(activeSyncPollTimer);
+      activeSyncPollTimer = null;
+    }
+    setGlobalSyncProgressUi(true, 10, initialMessage, false);
+    let inFlight = false;
+    let failures = 0;
+    const startedAt = Date.now();
+    activeSyncPollTimer = setInterval(async () => {
+      if (inFlight) return;
+      if (Date.now() - startedAt > 180000) {
+        clearInterval(activeSyncPollTimer);
+        activeSyncPollTimer = null;
+        setGlobalSyncProgressUi(true, 100, '❌ انتهت مهلة متابعة فحص المكتبة — يرجى المحاولة مجدداً.', true);
+        return;
+      }
+      inFlight = true;
+      try {
+        const p = await api(`/api/admin/server/sync/progress/${encodeURIComponent(jobId)}?_t=${Date.now()}`, { timeoutMs: 12000 });
+        failures = 0;
+        if (p.error || p.stage === 'error') {
+          clearInterval(activeSyncPollTimer);
+          activeSyncPollTimer = null;
+          setGlobalSyncProgressUi(true, 100, `❌ ${p.error || p.message || 'فشل الفحص'}`, true);
+          toast(p.error || 'فشل فحص المكتبة', 'err');
+          return;
+        }
+        setGlobalSyncProgressUi(true, Number(p.percent || 10), p.message || initialMessage, false);
+        if (p.done) {
+          clearInterval(activeSyncPollTimer);
+          activeSyncPollTimer = null;
+          const s = p.result?.summary || p;
+          setTimeout(() => setGlobalSyncProgressUi(false, 0, ''), 4000);
+          if (typeof onDone === 'function') {
+            onDone(s, p);
+          }
+        }
+      } catch (pollErr) {
+        failures += 1;
+        if (failures >= 10) {
+          clearInterval(activeSyncPollTimer);
+          activeSyncPollTimer = null;
+          setGlobalSyncProgressUi(true, 100, `❌ تعذر متابعة حالة الفحص: ${pollErr.message}`, true);
+        }
+      } finally {
+        inFlight = false;
+      }
+    }, 320);
+  }
+
   async function triggerGlobalSync(forceFullScan = false) {
     try {
       if (activeSyncPollTimer) {
@@ -4225,54 +4383,18 @@
         return;
       }
 
-      const jobId = startRes.jobId;
-      let inFlight = false;
-      let failures = 0;
-      const startedAt = Date.now();
-      activeSyncPollTimer = setInterval(async () => {
-        if (inFlight) return;
-        if (Date.now() - startedAt > 180000) {
-          clearInterval(activeSyncPollTimer);
-          activeSyncPollTimer = null;
-          setGlobalSyncProgressUi(true, 100, '❌ انتهت مهلة متابعة فحص المكتبة — يرجى المحاولة مجدداً.', true);
-          return;
+      pollBackgroundSyncJob(startRes.jobId, {
+        initialMessage: 'جاري تشغيل الفحص التدريجي للمكتبة في الخلفية...',
+        onDone: (s) => {
+          const errSuffix = Array.isArray(s.errors) && s.errors.length > 0 ? ` • ${s.errors.length} أخطاء فحص` : '';
+          toast(`تمت المزامنة: ${s.sectionsSynced || 0} قسم • جديد: ${s.addedCount || 0} • محدّث: ${s.updatedCount || 0} • مطابق: ${s.unchangedCount || 0}${errSuffix}`);
+          if (s.changed || Number(s.addedCount || 0) > 0 || Number(s.updatedCount || 0) > 0 || Number(s.removedCount || 0) > 0) {
+            state._allSectionsCacheAt = 0;
+            state.dashboardData = null;
+            renderCurrentView();
+          }
         }
-        inFlight = true;
-        try {
-          const p = await api(`/api/admin/server/sync/progress/${encodeURIComponent(jobId)}?_t=${Date.now()}`, { timeoutMs: 12000 });
-          failures = 0;
-          if (p.error || p.stage === 'error') {
-            clearInterval(activeSyncPollTimer);
-            activeSyncPollTimer = null;
-            setGlobalSyncProgressUi(true, 100, `❌ ${p.error || p.message || 'فشل الفحص'}`, true);
-            toast(p.error || 'فشل فحص المكتبة', 'err');
-            return;
-          }
-          setGlobalSyncProgressUi(true, Number(p.percent || 10), p.message || 'جاري الفحص...', false);
-          if (p.done) {
-            clearInterval(activeSyncPollTimer);
-            activeSyncPollTimer = null;
-            const s = p.result?.summary || p;
-            const errSuffix = Array.isArray(s.errors) && s.errors.length > 0 ? ` • ${s.errors.length} أخطاء فحص` : '';
-            toast(`تمت المزامنة: ${s.sectionsSynced || 0} قسم • جديد: ${s.addedCount || 0} • محدّث: ${s.updatedCount || 0} • مطابق: ${s.unchangedCount || 0}${errSuffix}`);
-            setTimeout(() => setGlobalSyncProgressUi(false, 0, ''), 4000);
-            if (s.changed || Number(s.addedCount || 0) > 0 || Number(s.updatedCount || 0) > 0 || Number(s.removedCount || 0) > 0) {
-              state._allSectionsCacheAt = 0;
-              state.dashboardData = null;
-              renderCurrentView();
-            }
-          }
-        } catch (pollErr) {
-          failures += 1;
-          if (failures >= 10) {
-            clearInterval(activeSyncPollTimer);
-            activeSyncPollTimer = null;
-            setGlobalSyncProgressUi(true, 100, `❌ تعذر متابعة حالة الفحص: ${pollErr.message}`, true);
-          }
-        } finally {
-          inFlight = false;
-        }
-      }, 320);
+      });
     } catch (err) {
       setGlobalSyncProgressUi(true, 100, `❌ ${err.message || 'فشل بدء فحص المكتبة'}`, true);
       toast(err.message, 'err');
@@ -7260,37 +7382,96 @@
     closeModal('diskPickerModal');
   }
 
+  function compressImageFileForUpload(file, maxDim = 1280, quality = 0.82) {
+    return new Promise((resolve) => {
+      if (!file || file.type === 'image/gif' || file.size <= 180 * 1024) {
+        return resolve(file);
+      }
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          let w = img.naturalWidth || img.width || 0;
+          let h = img.naturalHeight || img.height || 0;
+          if (!w || !h) {
+            URL.revokeObjectURL(objUrl);
+            return resolve(file);
+          }
+          if (w > maxDim || h > maxDim) {
+            const ratio = Math.min(maxDim / w, maxDim / h);
+            w = Math.max(1, Math.round(w * ratio));
+            h = Math.max(1, Math.round(h * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(objUrl);
+            return resolve(file);
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          const outMime = file.type === 'image/png' && file.size < 450 * 1024 ? 'image/png' : 'image/jpeg';
+          canvas.toBlob((blob) => {
+            URL.revokeObjectURL(objUrl);
+            if (blob && blob.size > 0 && blob.size < file.size) {
+              resolve(blob);
+            } else {
+              resolve(file);
+            }
+          }, outMime, quality);
+        } catch (_e) {
+          URL.revokeObjectURL(objUrl);
+          resolve(file);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(file);
+      };
+      img.src = objUrl;
+    });
+  }
+
   function handleFilePreview(input, previewId, key) {
     const file = input.files && input.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(dataUrl)) {
-        toast('صيغة الصورة غير مدعومة (استخدم PNG أو JPG أو WEBP أو GIF)', 'err');
-        return;
-      }
-      state.pendingPoster[key] = dataUrl;
-      if (key in state.clearPoster) state.clearPoster[key] = false;
-      const box = document.getElementById(previewId);
-      if (box) {
-        box.textContent = '';
-        const img = document.createElement('img');
-        img.src = dataUrl;
-        img.alt = 'معاينة الصورة';
-        const note = document.createElement('span');
-        note.style.fontSize = '12px';
-        note.style.color = '#86efac';
-        note.textContent = 'جاهز للحفظ';
-        box.appendChild(img);
-        box.appendChild(note);
-      }
-      if (key === 'sec') {
-        const heroBg = document.getElementById('secModalHeroBg');
-        if (heroBg) heroBg.style.backgroundImage = `url("${dataUrl}")`;
-      }
-    };
-    reader.readAsDataURL(file);
+    if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(String(file.type || ''))) {
+      toast('صيغة الصورة غير مدعومة (استخدم PNG أو JPG أو WEBP أو GIF)', 'err');
+      return;
+    }
+    compressImageFileForUpload(file, 1280, 0.82).then((optimizedBlob) => {
+      if (key in state.pendingPosterBlob) state.pendingPosterBlob[key] = optimizedBlob;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(dataUrl)) {
+          toast('صيغة الصورة غير مدعومة (استخدم PNG أو JPG أو WEBP أو GIF)', 'err');
+          return;
+        }
+        state.pendingPoster[key] = dataUrl;
+        if (key in state.clearPoster) state.clearPoster[key] = false;
+        const box = document.getElementById(previewId);
+        if (box) {
+          box.textContent = '';
+          const img = document.createElement('img');
+          img.src = dataUrl;
+          img.alt = 'معاينة الصورة';
+          const kb = Math.max(1, Math.round((optimizedBlob.size || file.size || 0) / 1024));
+          const note = document.createElement('span');
+          note.style.fontSize = '12px';
+          note.style.color = '#86efac';
+          note.textContent = `جاهز للحفظ (${kb} KB)`;
+          box.appendChild(img);
+          box.appendChild(note);
+        }
+        if (key === 'sec') {
+          const heroBg = document.getElementById('secModalHeroBg');
+          if (heroBg) heroBg.style.backgroundImage = `url("${dataUrl}")`;
+        }
+      };
+      reader.readAsDataURL(optimizedBlob);
+    });
   }
 
   function formatUptime(sec) {

@@ -348,13 +348,23 @@ function invalidateQueryCache(prefix = '') {
   queryCacheVersion += 1;
   if (!prefix) {
     queryCacheStore.clear();
-    return;
+    return queryCacheVersion;
   }
   for (const key of queryCacheStore.keys()) {
     if (String(key).startsWith(prefix)) {
       queryCacheStore.delete(key);
     }
   }
+  return queryCacheVersion;
+}
+
+function invalidatePortalDataCaches({ bumpAssets = false } = {}) {
+  if (bumpAssets) {
+    bumpMediaAssetRevision();
+  }
+  invalidateQueryCache();
+  try { invalidateSearchCache(); } catch (_e) { /* ignore */ }
+  return queryCacheVersion;
 }
 
 function getCachedSetting(key, fallback = '') {
@@ -618,28 +628,111 @@ function getPrimaryServerUrl() {
   return formatServerUrl(configuredHost, serverRuntime.port);
 }
 
+function getTargetPostersDir() {
+  const dir = activePostersDir || POSTERS_DIR;
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (_e) { /* ignore */ }
+  return dir;
+}
+
+function savePosterBuffer(buffer, mimeOrExt = 'jpg', prefix = 'poster') {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  if (buf.length === 0) throw new Error('ملف الصورة فارغ.');
+  if (buf.length > 6 * 1024 * 1024) throw new Error('حجم الصورة يتجاوز 6 ميجابايت.');
+
+  let ext = String(mimeOrExt || '').toLowerCase().trim();
+  if (ext.includes('/')) ext = ext.split('/').pop();
+  ext = ext.replace(/^\./, '');
+  if (ext === 'jpeg') ext = 'jpg';
+  if (!['png', 'jpg', 'webp', 'gif'].includes(ext)) {
+    // Infer from magic bytes when MIME/extension is omitted
+    if (hasValidImageMagicBytes(buf, 'png')) ext = 'png';
+    else if (hasValidImageMagicBytes(buf, 'jpg')) ext = 'jpg';
+    else if (hasValidImageMagicBytes(buf, 'webp')) ext = 'webp';
+    else if (hasValidImageMagicBytes(buf, 'gif')) ext = 'gif';
+    else throw new Error('صيغة الصورة غير مدعومة (استخدم JPG أو PNG أو WEBP).');
+  }
+  if (!hasValidImageMagicBytes(buf, ext)) {
+    throw new Error('محتوى الصورة غير صالح أو لا يطابق الصيغة المحددة.');
+  }
+  const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'poster';
+  const fileName = `${safePrefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  const targetDir = getTargetPostersDir();
+  fs.writeFileSync(path.join(targetDir, fileName), buf);
+  return fileName;
+}
+
+function resolveUploadedPosterFileName(rawFileName) {
+  const safe = path.basename(String(rawFileName || '').trim().replace(/\\/g, '/'));
+  if (!safe || safe !== String(rawFileName || '').trim() || !/^[a-zA-Z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(safe)) {
+    throw new Error('اسم ملف الصورة المرفوعة غير صالح.');
+  }
+  const activeFull = path.resolve(getTargetPostersDir(), safe);
+  const defaultFull = path.resolve(POSTERS_DIR, safe);
+  const existsActive = activeFull.startsWith(path.resolve(getTargetPostersDir()) + path.sep) && fs.existsSync(activeFull);
+  const existsDefault = defaultFull.startsWith(path.resolve(POSTERS_DIR) + path.sep) && fs.existsSync(defaultFull);
+  if (!existsActive && !existsDefault) {
+    throw new Error('ملف الصورة المرفوعة غير موجود على الخادم.');
+  }
+  return safe;
+}
+
+function extractMultipartFile(rawBody, contentTypeHeader) {
+  const ct = String(contentTypeHeader || '');
+  const m = ct.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+  if (!m) return null;
+  const boundary = m[1] || m[2];
+  if (!boundary || !Buffer.isBuffer(rawBody) || rawBody.length === 0) return null;
+
+  const sep = Buffer.from(`--${boundary}`, 'latin1');
+  const headerEnd = Buffer.from('\r\n\r\n', 'latin1');
+  let pos = rawBody.indexOf(sep);
+  while (pos !== -1) {
+    const partStart = pos + sep.length;
+    if (rawBody[partStart] === 45 && rawBody[partStart + 1] === 45) break; // -- closing boundary
+    const nextPos = rawBody.indexOf(sep, partStart);
+    if (nextPos === -1) break;
+    const sliceStart = (rawBody[partStart] === 13 && rawBody[partStart + 1] === 10) ? partStart + 2 : partStart;
+    const hEnd = rawBody.indexOf(headerEnd, sliceStart);
+    if (hEnd !== -1 && hEnd < nextPos) {
+      const headersText = rawBody.subarray(sliceStart, hEnd).toString('utf8');
+      const dispMatch = headersText.match(/content-disposition:\s*[^\r\n]*filename="([^"]*)"/i);
+      if (dispMatch) {
+        const mimeMatch = headersText.match(/content-type:\s*([^\r\n;]+)/i);
+        let dataEnd = nextPos;
+        if (dataEnd >= 2 && rawBody[dataEnd - 2] === 13 && rawBody[dataEnd - 1] === 10) {
+          dataEnd -= 2;
+        }
+        return {
+          fileName: dispMatch[1] || 'poster.jpg',
+          mimeType: mimeMatch ? mimeMatch[1].trim().toLowerCase() : '',
+          buffer: rawBody.subarray(hEnd + 4, dataEnd)
+        };
+      }
+    }
+    pos = nextPos;
+  }
+  return null;
+}
+
 function saveBase64Poster(dataUrl, prefix = 'poster') {
   const raw = String(dataUrl || '').trim();
   const match = raw.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
   if (!match) throw new Error('صيغة الصورة غير مدعومة (استخدم JPG أو PNG أو WEBP).');
   const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
   const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-  if (buffer.length === 0) throw new Error('ملف الصورة فارغ.');
-  if (buffer.length > 6 * 1024 * 1024) throw new Error('حجم الصورة يتجاوز 6 ميجابايت.');
-  if (!hasValidImageMagicBytes(buffer, ext)) {
-    throw new Error('محتوى الصورة غير صالح أو لا يطابق الصيغة المحددة.');
-  }
-  const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'poster';
-  const fileName = `${safePrefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
-  fs.writeFileSync(path.join(POSTERS_DIR, fileName), buffer);
-  return fileName;
+  return savePosterBuffer(buffer, ext, prefix);
 }
 
 function deletePosterFile(fileName) {
   if (!fileName) return;
-  const full = path.resolve(POSTERS_DIR, path.basename(fileName));
-  if (full.startsWith(path.resolve(POSTERS_DIR) + path.sep) && fs.existsSync(full)) {
-    try { fs.unlinkSync(full); } catch (_e) { /* ignore */ }
+  const safe = path.basename(String(fileName));
+  for (const baseDir of [activePostersDir, POSTERS_DIR]) {
+    if (!baseDir) continue;
+    const resolvedBase = path.resolve(baseDir);
+    const full = path.resolve(resolvedBase, safe);
+    if (full.startsWith(resolvedBase + path.sep) && fs.existsSync(full)) {
+      try { fs.unlinkSync(full); } catch (_e) { /* ignore */ }
+    }
   }
 }
 
@@ -1111,9 +1204,19 @@ function ensurePrimaryMoviesSection() {
 // ============================================================================
 // 5. Serialization, Counting & Breadcrumb Helpers
 // ============================================================================
-function getSectionPosterInfo(sec) {
+function getSectionPosterInfo(sec, opts = {}) {
   if (!sec) return { hasPoster: false, posterUrl: '' };
   const rev = mediaAssetRevision;
+  const skipDiskProbe = Boolean(opts && opts.skipDiskPosterProbe);
+  if (skipDiskProbe) {
+    if (sec.poster_path) {
+      const safe = path.basename(String(sec.poster_path).replace(/\\/g, '/'));
+      if (cachedFileExists(path.join(activePostersDir, safe)) || cachedFileExists(path.join(POSTERS_DIR, safe))) {
+        return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}?v=${rev}` };
+      }
+    }
+    return { hasPoster: false, posterUrl: '' };
+  }
   const cacheKey = `sec_poster:${sec.id}:${sec.poster_path || ''}:${sec.scan_paths_json || ''}:${activePostersDir}:${rev}`;
   return getCachedQuery(cacheKey, () => {
     if (sec.poster_path) {
@@ -1233,8 +1336,8 @@ function getSectionTypeLabel(t) {
   return map[t] || 'قسم';
 }
 
-function serializeSectionCard(sec, includeAdminFields = false, adminUser = null) {
-  const poster = getSectionPosterInfo(sec);
+function serializeSectionCard(sec, includeAdminFields = false, adminUser = null, opts = {}) {
+  const poster = getSectionPosterInfo(sec, opts);
   const counts = getSectionSubCounts(sec.id);
   const aggViews = getAggregatedViewsCache();
   const ownViews = Number(sec.views || 0);
@@ -2753,6 +2856,7 @@ function collectMediaTitleCandidates(authUser, { sectionId = null, category = ''
     const byId = new Map();
     const childFoldersByParent = new Map();
     const directVideoStatsByParent = new Map();
+    const episodeNameRe = /(?:^|[\s._\-\(\[])(?:حلق(?:ه|ة)|ep(?:isode)?|e\d{1,3}|s\d{1,2}e\d{1,3}|موسم|جزء)(?:[\s._\-\)\]\d]|$)/i;
 
     for (const r of rows) {
       const rid = Number(r.id);
@@ -2764,10 +2868,12 @@ function collectMediaTitleCandidates(authUser, { sectionId = null, category = ''
       } else if (pid && (r.item_type === 'video' || r.item_type === 'movie')) {
         let st = directVideoStatsByParent.get(pid);
         if (!st) {
-          st = { count: 0, latestMs: 0 };
+          st = { count: 0, latestMs: 0, hasEpisodeMarker: false };
           directVideoStatsByParent.set(pid, st);
         }
         st.count += 1;
+        const vidLabel = `${r.custom_title || ''} ${r.title || ''} ${r.raw_name || ''}`;
+        if (episodeNameRe.test(vidLabel)) st.hasEpisodeMarker = true;
         const epMs = Math.max(
           Number(r.latest_activity_ms || 0),
           Number(r.disk_mtime_ms || 0),
@@ -2789,11 +2895,13 @@ function collectMediaTitleCandidates(authUser, { sectionId = null, category = ''
       if (nonMediaSectionTypes.has(secType)) return false;
       if (secType === 'movies') return seriesKeywordRe.test(title);
       if (seriesKeywordRe.test(title) || seriesKeywordRe.test(secName)) return true;
-      // In mixed/generic media sections, folders with 2+ video episodes or nested season folders are series
+      // In mixed/generic media sections, folders with 2+ video episodes, episode-named video, or nested season folders are series
       const rid = Number(folderRow.id);
-      const directVideos = directVideoStatsByParent.get(rid)?.count || 0;
+      const directStat = directVideoStatsByParent.get(rid);
+      const directVideos = directStat?.count || 0;
       const subFolders = childFoldersByParent.get(rid) || [];
       if (directVideos >= 2) return true;
+      if (directVideos >= 1 && directStat?.hasEpisodeMarker) return true;
       if (subFolders.some((sfId) => (directVideoStatsByParent.get(sfId)?.count || 0) >= 1)) return true;
       return false;
     };
@@ -2832,6 +2940,16 @@ function collectMediaTitleCandidates(authUser, { sectionId = null, category = ''
       visited.add(currentFid);
       coveredSeriesFolderIds.add(currentFid);
       const acc = seriesSubtreeStats.get(rootFid);
+      const folderNode = byId.get(currentFid);
+      if (folderNode) {
+        const nodeMs = Math.max(
+          Number(folderNode.latest_activity_ms || 0),
+          Number(folderNode.disk_mtime_ms || 0),
+          parseIsoTimestampMs(folderNode.updated_at),
+          parseIsoTimestampMs(folderNode.first_seen_at)
+        );
+        if (nodeMs > acc.latestSeasonOrSeriesMs) acc.latestSeasonOrSeriesMs = nodeMs;
+      }
       const direct = directVideoStatsByParent.get(currentFid);
       if (direct) {
         acc.episodesCount += direct.count;
@@ -2841,7 +2959,7 @@ function collectMediaTitleCandidates(authUser, { sectionId = null, category = ''
       for (const kid of kids) collectSubtree(rootFid, kid, visited);
     };
     for (const fid of includedSeriesFolderIds) {
-      seriesSubtreeStats.set(fid, { episodesCount: 0, latestEpisodeMs: 0 });
+      seriesSubtreeStats.set(fid, { episodesCount: 0, latestEpisodeMs: 0, latestSeasonOrSeriesMs: 0 });
       collectSubtree(fid, fid, new Set());
     }
 
@@ -2864,11 +2982,13 @@ function collectMediaTitleCandidates(authUser, { sectionId = null, category = ''
 
       if (r.item_type === 'folder') {
         if (!includedSeriesFolderIds.has(rid)) continue;
-        const subStats = seriesSubtreeStats.get(rid) || { episodesCount: 0, latestEpisodeMs: 0 };
+        const subStats = seriesSubtreeStats.get(rid) || { episodesCount: 0, latestEpisodeMs: 0, latestSeasonOrSeriesMs: 0 };
         const totalViews = Number(agg.folderTotalViews.get(rid) || r.views || 0);
+        // Combine MAX(episode.createdAt/updatedAt/mtime, season.updatedAt, series.updatedAt/createdAt)
         const latestMs = Math.max(
           Number(agg.folderLatestMs.get(rid) || 0),
           Number(subStats.latestEpisodeMs || 0),
+          Number(subStats.latestSeasonOrSeriesMs || 0),
           Number(r.latest_activity_ms || 0),
           Number(r.disk_mtime_ms || 0),
           parseIsoTimestampMs(r.updated_at),
@@ -2879,6 +2999,7 @@ function collectMediaTitleCandidates(authUser, { sectionId = null, category = ''
           id: rid,
           totalViews,
           latestMs,
+          latestEpisodeMs: Number(subStats.latestEpisodeMs || 0),
           episodesCount: subStats.episodesCount,
           row: r,
           sectionRow: secRow
@@ -2946,8 +3067,9 @@ function getMostViewedTitlesList(authUser, ownerKey = '', { sectionId = null, ca
 
 /**
  * Exclusive Series (Theme 3 — حصري المسلسلات):
- * Strictly SERIES ONLY (zero individual movies).
- * Blends most-viewed series with recently updated series (new episodes added).
+ * Strictly SERIES ONLY (zero individual movies, zero views > 0 filter).
+ * Combines recency of addition, newest episode across all seasons, and view count
+ * so any brand-new series or newly added episode appears immediately even with 0 views.
  */
 function getExclusiveSeriesList(authUser, ownerKey = '', { sectionId = null, category = '', year = null, limit = 30 } = {}) {
   const safeLimit = Math.max(1, Math.min(120, Number.parseInt(limit, 10) || 30));
@@ -2955,6 +3077,7 @@ function getExclusiveSeriesList(authUser, ownerKey = '', { sectionId = null, cat
   if (collected.errorStatus) return collected;
 
   const nowMs = Date.now();
+  const hotWindowMs = 48 * 60 * 60 * 1000;
   const recentWindowMs = 14 * 24 * 60 * 60 * 1000;
   const list = collected.series.slice();
   const maxViews = list.reduce((m, c) => Math.max(m, Number(c.totalViews || 0)), 0);
@@ -2966,18 +3089,20 @@ function getExclusiveSeriesList(authUser, ownerKey = '', { sectionId = null, cat
     const viewsNorm = maxViews > 0 ? (Math.log1p(Math.max(0, entry.totalViews)) / Math.log1p(maxViews)) : 0;
     const relRecency = entry.latestMs > 0 ? Math.max(0, Math.min(1, (entry.latestMs - minMs) / spanMs)) : 0;
     const ageMs = entry.latestMs > 0 ? Math.max(0, nowMs - entry.latestMs) : Number.MAX_SAFE_INTEGER;
-    const freshBoost = ageMs <= recentWindowMs ? (1 - (ageMs / recentWindowMs)) * 0.35 : 0;
+    const hotBoost = ageMs <= hotWindowMs ? (0.45 + (1 - (ageMs / hotWindowMs)) * 0.30) : 0;
+    const recentBoost = ageMs <= recentWindowMs ? (1 - (ageMs / recentWindowMs)) * 0.40 : 0;
     const isRecentlyUpdated = ageMs <= recentWindowMs;
-    const score = (viewsNorm * 0.56) + (relRecency * 0.44) + freshBoost + (entry.row.is_exclusive ? 0.12 : 0);
+    const score = (relRecency * 0.54) + (viewsNorm * 0.46) + Math.max(hotBoost, recentBoost) + (entry.row.is_exclusive ? 0.12 : 0);
     return { entry, score, isRecentlyUpdated };
   });
 
-  scored.sort((a, b) => (b.score - a.score) || (b.entry.totalViews - a.entry.totalViews) || (b.entry.latestMs - a.entry.latestMs) || (b.entry.id - a.entry.id));
+  scored.sort((a, b) => (b.score - a.score) || (b.entry.latestMs - a.entry.latestMs) || (b.entry.totalViews - a.entry.totalViews) || (b.entry.id - a.entry.id));
 
   const favSet = ownerKey ? getFavoriteItemIds(db, ownerKey) : new Set();
   const items = scored.slice(0, safeLimit).map(({ entry, isRecentlyUpdated }) => {
     const card = serializeItemCard(entry.row, entry.sectionRow, null, { light: true });
     const isoUpdated = entry.latestMs > 0 ? new Date(entry.latestMs).toISOString() : (entry.row.updated_at || '');
+    const isoEpisode = entry.latestEpisodeMs > 0 ? new Date(entry.latestEpisodeMs).toISOString() : isoUpdated;
     return {
       ...card,
       isFavorite: favSet.has(Number(card.id)),
@@ -2988,7 +3113,7 @@ function getExclusiveSeriesList(authUser, ownerKey = '', { sectionId = null, cat
       mostViewedEntity: 'series_folder',
       episodesCount: entry.episodesCount || 0,
       updatedAt: isoUpdated,
-      lastEpisodeAddedAt: isoUpdated,
+      lastEpisodeAddedAt: isoEpisode,
       latestActivityMs: entry.latestMs || card.latestActivityMs || 0,
       isRecentlyUpdated,
       exclusiveReason: isRecentlyUpdated && entry.totalViews > 0
@@ -3001,8 +3126,9 @@ function getExclusiveSeriesList(authUser, ownerKey = '', { sectionId = null, cat
 
 /**
  * Exclusive Movies (Theme 3 — حصري الأفلام):
- * Strictly MOVIES ONLY (zero series/folders).
- * Blends latest added movies with most-viewed movies.
+ * Strictly MOVIES ONLY (zero series/folders, zero views > 0 filter).
+ * Combines newest added/updated movies with most-viewed movies so any brand-new movie
+ * appears immediately even with 0 views.
  */
 function getExclusiveMoviesList(authUser, ownerKey = '', { sectionId = null, category = '', year = null, limit = 30 } = {}) {
   const safeLimit = Math.max(1, Math.min(120, Number.parseInt(limit, 10) || 30));
@@ -3010,6 +3136,7 @@ function getExclusiveMoviesList(authUser, ownerKey = '', { sectionId = null, cat
   if (collected.errorStatus) return collected;
 
   const nowMs = Date.now();
+  const hotWindowMs = 48 * 60 * 60 * 1000;
   const recentWindowMs = 14 * 24 * 60 * 60 * 1000;
   const list = collected.movies.slice();
   const maxViews = list.reduce((m, c) => Math.max(m, Number(c.totalViews || 0)), 0);
@@ -3021,9 +3148,10 @@ function getExclusiveMoviesList(authUser, ownerKey = '', { sectionId = null, cat
     const viewsNorm = maxViews > 0 ? (Math.log1p(Math.max(0, entry.totalViews)) / Math.log1p(maxViews)) : 0;
     const relRecency = entry.latestMs > 0 ? Math.max(0, Math.min(1, (entry.latestMs - minMs) / spanMs)) : 0;
     const ageMs = entry.latestMs > 0 ? Math.max(0, nowMs - entry.latestMs) : Number.MAX_SAFE_INTEGER;
-    const freshBoost = ageMs <= recentWindowMs ? (1 - (ageMs / recentWindowMs)) * 0.30 : 0;
+    const hotBoost = ageMs <= hotWindowMs ? (0.45 + (1 - (ageMs / hotWindowMs)) * 0.30) : 0;
+    const recentBoost = ageMs <= recentWindowMs ? (1 - (ageMs / recentWindowMs)) * 0.40 : 0;
     const isRecentlyAdded = ageMs <= recentWindowMs;
-    const score = (relRecency * 0.52) + (viewsNorm * 0.48) + freshBoost + (entry.row.is_exclusive ? 0.12 : 0);
+    const score = (relRecency * 0.56) + (viewsNorm * 0.44) + Math.max(hotBoost, recentBoost) + (entry.row.is_exclusive ? 0.12 : 0);
     return { entry, score, isRecentlyAdded };
   });
 
@@ -3671,8 +3799,11 @@ app.get('/api/public/config', (_req, res) => {
     };
   }, 10000);
   const liveDlPolicy = resolveEffectiveDownloadPolicy(db, null);
+  res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
   res.json({
     ...baseConfig,
+    cacheVersion: queryCacheVersion,
+    mediaRevision: mediaAssetRevision,
     globalAllowDownloads: liveDlPolicy.globalAllowDownloads,
     effectiveDownloadsEnabled: liveDlPolicy.allowed,
     downloadPolicy: liveDlPolicy,
@@ -3806,7 +3937,8 @@ app.get('/api/library/sections', (req, res) => {
     const sectionsTree = buildTree(0, 0);
     return { sections: sectionsTree, flatSections };
   }, 15000);
-  res.json(payload);
+  res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
+  res.json({ ...payload, cacheVersion: queryCacheVersion });
 });
 
 // Batched home shelves endpoint (loads up to 12 section shelves in 1 single gzipped HTTP request)
@@ -4324,8 +4456,10 @@ app.get('/api/library/browse', (req, res) => {
     }
     const sorted = sortMode === 'default' ? ex.items : sortCards(ex.items, sortMode);
     const paged = applyListPagination(sorted, req.query);
+    res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
     return res.json({
       mode: 'exclusive_series',
+      cacheVersion: queryCacheVersion,
       breadcrumbs: [
         { kind: 'root', id: null, title: 'المكتبة' },
         { kind: 'virtual', id: null, title: 'حصري المسلسلات' }
@@ -4348,8 +4482,10 @@ app.get('/api/library/browse', (req, res) => {
     }
     const sorted = sortMode === 'default' ? ex.items : sortCards(ex.items, sortMode);
     const paged = applyListPagination(sorted, req.query);
+    res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
     return res.json({
       mode: 'exclusive_movies',
+      cacheVersion: queryCacheVersion,
       breadcrumbs: [
         { kind: 'root', id: null, title: 'المكتبة' },
         { kind: 'virtual', id: null, title: 'حصري الأفلام' }
@@ -7923,11 +8059,8 @@ app.post('/api/admin/server/sync-all', requireAdminAuth, requirePermission('sect
         if (hasChanges) {
           setSyncJobProgress(jobId, { stage: 'relink', percent: 95, message: 'جاري فهرسة الصور والبوسترات وتحديث الكاش...' });
           relinked = await relinkRestoredPostersInDbAsync(db, activePostersDir, POSTERS_DIR);
-          bumpMediaAssetRevision();
-          invalidateQueryCache();
-          invalidateSearchCache();
-          clearImageMetaCache();
         }
+        invalidatePortalDataCaches({ bumpAssets: hasChanges });
         serverRuntime.lastSyncSummary = summary;
         logActivity(
           db,
@@ -7935,7 +8068,7 @@ app.post('/api/admin/server/sync-all', requireAdminAuth, requirePermission('sect
           'مزامنة شاملة للأقسام',
           `تمت مزامنة ${summary.sectionsSynced} قسم (${summary.moviesIndexed || 0} فيلم، ${summary.foldersIndexed} مجلد، ${summary.filesIndexed} ملف — جديد: ${summary.addedCount}، محدّث: ${summary.updatedCount}، مطابق: ${summary.unchangedCount || 0})`
         );
-        const finalPayload = { ok: true, summary, relinkedPosters: relinked, mediaRevision: mediaAssetRevision };
+        const finalPayload = { ok: true, summary, relinkedPosters: relinked, mediaRevision: mediaAssetRevision, cacheVersion: queryCacheVersion };
         setSyncJobProgress(jobId, {
           stage: 'done',
           percent: 100,
@@ -7970,19 +8103,14 @@ app.post('/api/admin/server/sync-all', requireAdminAuth, requirePermission('sect
     ? await relinkRestoredPostersInDbAsync(db, activePostersDir, POSTERS_DIR)
     : { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, announcementsRelinked: 0, bannersRelinked: 0, totalRelinked: 0 };
   serverRuntime.lastSyncSummary = summary;
-  if (hasChanges) {
-    bumpMediaAssetRevision();
-    invalidateQueryCache();
-    invalidateSearchCache();
-    clearImageMetaCache();
-  }
+  invalidatePortalDataCaches({ bumpAssets: hasChanges });
   logActivity(
     db,
     req.adminUser.username,
     'مزامنة شاملة للأقسام',
     `تمت مزامنة ${summary.sectionsSynced} قسم (${summary.moviesIndexed || 0} فيلم، ${summary.foldersIndexed} مجلد، ${summary.filesIndexed} ملف — جديد: ${summary.addedCount}، محدّث: ${summary.updatedCount}، مطابق: ${summary.unchangedCount || 0})`
   );
-  res.json({ ok: true, summary, relinkedPosters: relinked, mediaRevision: mediaAssetRevision });
+  res.json({ ok: true, summary, relinkedPosters: relinked, mediaRevision: mediaAssetRevision, cacheVersion: queryCacheVersion });
 });
 
 app.post('/api/admin/search/reindex', requireAdminAuth, requirePermission('sections'), (req, res) => {
@@ -8778,6 +8906,172 @@ app.get('/api/admin/sections', requireAdminAuth, (req, res) => {
   });
 });
 
+const rawPosterUploadMiddleware = express.raw({
+  type: (req) => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    return ct.startsWith('multipart/form-data') || ct.startsWith('image/') || ct.startsWith('application/octet-stream');
+  },
+  limit: '8mb'
+});
+
+app.post('/api/admin/posters/upload', requireAdminAuth, rawPosterUploadMiddleware, (req, res) => {
+  if (!hasPermission(req.adminUser, 'sections') && !hasPermission(req.adminUser, 'items') && !hasPermission(req.adminUser, 'publish') && !hasPermission(req.adminUser, 'edit')) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية رفع الصور.' });
+  }
+  const prefix = String(req.query?.prefix || req.headers['x-poster-prefix'] || 'sec').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'sec';
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+
+  try {
+    let fileName = '';
+    if (ct.startsWith('multipart/form-data')) {
+      const part = extractMultipartFile(req.body, req.headers['content-type']);
+      if (!part || !part.buffer || part.buffer.length === 0) {
+        return res.status(400).json({ error: 'لم يتم العثور على ملف صورة صالح داخل الطلب.' });
+      }
+      const extHint = part.mimeType || path.extname(part.fileName || '');
+      fileName = savePosterBuffer(part.buffer, extHint, prefix);
+    } else if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+      fileName = savePosterBuffer(req.body, ct, prefix);
+    } else if (req.body && typeof req.body === 'object' && req.body.posterDataUrl) {
+      fileName = saveBase64Poster(req.body.posterDataUrl, prefix);
+    } else {
+      return res.status(400).json({ error: 'ملف الصورة فارغ أو غير مدعوم.' });
+    }
+    const rev = bumpMediaAssetRevision();
+    return res.status(201).json({
+      ok: true,
+      fileName,
+      posterUrl: `/uploads/posters/${encodeURIComponent(fileName)}?v=${rev}`
+    });
+  } catch (err) {
+    return res.status(400).json({ error: err && err.message ? err.message : 'فشل رفع الصورة.' });
+  }
+});
+
+function sanitizeSectionScanPaths(rawInput) {
+  const list = Array.isArray(rawInput)
+    ? rawInput
+    : (typeof rawInput === 'string' ? rawInput.split(/[\r\n;]+/) : []);
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const norm = normalizeDiskPath(String(item || '').trim());
+    if (!norm || isBlockedSystemPath(norm)) continue;
+    const dedupKey = norm.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push(norm);
+  }
+  return out;
+}
+
+const activeSectionSyncJobs = new Map();
+function enqueueSectionBackgroundSync(sectionRow, { actorName = 'system', reason = 'section_save', forceFullScan = false } = {}) {
+  if (!sectionRow || !sectionRow.id) return '';
+  if (serverRuntime.restoreInProgress) return '';
+  const secId = Number(sectionRow.id);
+  const existingJobId = activeSectionSyncJobs.get(secId);
+  if (existingJobId) {
+    const existing = syncProgressJobs.get(existingJobId);
+    if (existing && !existing.done) return existingJobId;
+  }
+
+  const jobId = `secsync_${secId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  activeSectionSyncJobs.set(secId, jobId);
+  const paths = parseScanPaths(sectionRow.scan_paths_json);
+  setSyncJobProgress(jobId, {
+    stage: 'start',
+    percent: 12,
+    processedSections: 0,
+    totalSections: 1,
+    currentSection: sectionRow.name || '',
+    message: `جاري فحص مسارات القسم «${sectionRow.name}» (${paths.length} مسار) في الخلفية...`,
+    done: false,
+    error: '',
+    result: null
+  });
+
+  setImmediate(async () => {
+    const startedAt = Date.now();
+    try {
+      if (!db || serverRuntime.restoreInProgress) {
+        setSyncJobProgress(jobId, { stage: 'done', percent: 100, message: 'تم تأجيل الفحص أثناء استعادة قاعدة البيانات.', done: true });
+        return;
+      }
+      const freshSec = db.prepare('SELECT * FROM sections WHERE id = ?').get(secId);
+      if (!freshSec) {
+        setSyncJobProgress(jobId, { stage: 'done', percent: 100, message: 'تم إلغاء الفحص (القسم غير موجود).', done: true });
+        return;
+      }
+      setSyncJobProgress(jobId, {
+        stage: 'scanning',
+        percent: 38,
+        currentSection: freshSec.name,
+        message: `جاري فحص مجلدات القسم «${freshSec.name}»...`
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const summary = syncSection(db, freshSec, { logger, forceFullScan });
+
+      const hasChanges = Boolean(summary.changed || summary.addedCount > 0 || summary.updatedCount > 0 || summary.removedCount > 0 || forceFullScan);
+      if (hasChanges) {
+        setSyncJobProgress(jobId, {
+          stage: 'relink',
+          percent: 85,
+          currentSection: freshSec.name,
+          message: `جاري تحديث الصور والفهارس للقسم «${freshSec.name}»...`
+        });
+        try {
+          await relinkRestoredPostersInDbAsync(db, activePostersDir, POSTERS_DIR);
+        } catch (_relinkErr) { /* non-fatal */ }
+      }
+      invalidatePortalDataCaches({ bumpAssets: hasChanges });
+
+      logActivity(
+        db,
+        actorName,
+        reason === 'section_manual_sync' ? 'مزامنة قسم' : 'مزامنة قسم تلقائية بالخلفية',
+        `${freshSec.name}: ${summary.moviesIndexed || 0} فيلم، ${summary.foldersIndexed || 0} مجلد، ${summary.filesIndexed || 0} ملف (جديد: ${summary.addedCount || 0}، محدّث: ${summary.updatedCount || 0}، مطابق: ${summary.unchangedCount || 0})`
+      );
+      if (Number(summary.addedCount || 0) > 0) {
+        notificationsService.notifyNewContentPublished({
+          title: freshSec.name,
+          sectionName: freshSec.name,
+          sectionId: freshSec.id,
+          createdBy: actorName,
+          isAutoScan: true,
+          count: Number(summary.addedCount)
+        });
+      }
+      const durationMs = Date.now() - startedAt;
+      setSyncJobProgress(jobId, {
+        stage: 'done',
+        percent: 100,
+        processedSections: 1,
+        totalSections: 1,
+        currentSection: freshSec.name,
+        addedCount: Number(summary.addedCount || 0),
+        updatedCount: Number(summary.updatedCount || 0),
+        unchangedCount: Number(summary.unchangedCount || 0),
+        removedCount: Number(summary.removedCount || 0),
+        message: `اكتمل فحص «${freshSec.name}» خلال ${durationMs}ms — جديد: ${summary.addedCount || 0}، محدّث: ${summary.updatedCount || 0}، مطابق: ${summary.unchangedCount || 0}`,
+        done: true,
+        error: '',
+        result: { ok: true, sectionId: secId, summary, cacheVersion: queryCacheVersion }
+      });
+    } catch (err) {
+      const errMsg = err && err.message ? err.message : 'فشل فحص مسارات القسم.';
+      logger.error('فشل فحص القسم في الخلفية', err, { sectionId: secId, actor: actorName });
+      setSyncJobProgress(jobId, { stage: 'error', percent: 100, message: errMsg, done: true, error: errMsg });
+    } finally {
+      if (activeSectionSyncJobs.get(secId) === jobId) {
+        activeSectionSyncJobs.delete(secId);
+      }
+    }
+  });
+
+  return jobId;
+}
+
 app.post('/api/admin/sections', requireAdminAuth, requirePermission('sections'), (req, res) => {
   const name = String(req.body?.name || '').trim();
   if (!name) return res.status(400).json({ error: 'اسم القسم مطلوب.' });
@@ -8795,8 +9089,7 @@ app.post('/api/admin/sections', requireAdminAuth, requirePermission('sections'),
   const subtitle = String(req.body?.subtitle || '').trim().slice(0, 180);
   const gradient = String(req.body?.gradient || 'from-sky-700 via-slate-900 to-slate-950').trim().slice(0, 120);
   const icon = String(req.body?.icon || 'folder').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'folder';
-  const rawScanPaths = Array.isArray(req.body?.scanPaths) ? req.body.scanPaths : [];
-  const scanPaths = rawScanPaths.map((p) => normalizeDiskPath(p)).filter((p) => p && !isBlockedSystemPath(p));
+  const scanPaths = sanitizeSectionScanPaths(req.body?.scanPaths);
   const autoScanEnabled = req.body?.autoScanEnabled !== false ? 1 : 0;
   const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : 'both';
   const viewSpeedKbps = clampSpeedKbps(req.body?.streamSpeedKbps ?? req.body?.viewSpeedKbps);
@@ -8814,40 +9107,68 @@ app.post('/api/admin/sections', requireAdminAuth, requirePermission('sections'),
   const allowedEditors = canSetAcl ? sanitizeAclList(req.body?.allowedEditors) : [];
 
   let posterFile = '';
-  if (req.body?.posterDataUrl) {
+  if (req.body?.posterFileName) {
+    try { posterFile = resolveUploadedPosterFileName(req.body.posterFileName); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+  } else if (req.body?.posterDataUrl) {
     try { posterFile = saveBase64Poster(req.body.posterDataUrl, 'sec'); }
     catch (err) { return res.status(400).json({ error: err.message }); }
   }
 
-  const maxSortRow = parentId
-    ? db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM sections WHERE parent_id = ?').get(parentId)
-    : db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM sections WHERE parent_id IS NULL').get();
+  let created = null;
+  const saveTx = db.transaction(() => {
+    const maxSortRow = parentId
+      ? db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM sections WHERE parent_id = ?').get(parentId)
+      : db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM sections WHERE parent_id IS NULL').get();
 
-  const inserted = db.prepare(`
-    INSERT INTO sections (
-      parent_id, name, subtitle, section_type, poster_path, gradient, icon,
-      scan_paths_json, auto_scan_enabled, content_mode,
-      view_speed_kbps, download_speed_kbps, allow_downloads, is_hidden, sort_order,
-      allowed_publishers_json, allowed_editors_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    parentId, name, subtitle, sectionType, posterFile, gradient, icon,
-    JSON.stringify(scanPaths), autoScanEnabled, contentMode,
-    viewSpeedKbps, downloadSpeedKbps, allowDownloads, isHidden,
-    Number(maxSortRow?.m ?? -1) + 1,
-    JSON.stringify(allowedPublishers),
-    JSON.stringify(allowedEditors)
-  );
+    const inserted = db.prepare(`
+      INSERT INTO sections (
+        parent_id, name, subtitle, section_type, poster_path, gradient, icon,
+        scan_paths_json, auto_scan_enabled, content_mode,
+        view_speed_kbps, download_speed_kbps, allow_downloads, is_hidden, sort_order,
+        allowed_publishers_json, allowed_editors_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      parentId, name, subtitle, sectionType, posterFile, gradient, icon,
+      JSON.stringify(scanPaths), autoScanEnabled, contentMode,
+      viewSpeedKbps, downloadSpeedKbps, allowDownloads, isHidden,
+      Number(maxSortRow?.m ?? -1) + 1,
+      JSON.stringify(allowedPublishers),
+      JSON.stringify(allowedEditors)
+    );
+    created = db.prepare('SELECT * FROM sections WHERE id = ?').get(inserted.lastInsertRowid);
+    logActivity(db, req.adminUser.username, 'إنشاء قسم جديد', name);
+  });
+  saveTx();
 
-  const created = db.prepare('SELECT * FROM sections WHERE id = ?').get(inserted.lastInsertRowid);
+  invalidatePortalDataCaches({ bumpAssets: Boolean(posterFile) });
+
+  // Decouple folder scanning from HTTP save: run scan in background by default so save returns immediately
   let syncSummary = null;
+  let syncJobId = '';
+  const wantSyncNow = String(req.query?.sync || '') === '1' || req.body?.syncNow === true;
   if (autoScanEnabled && contentMode !== 'manual' && scanPaths.length > 0) {
-    syncSummary = syncSection(db, created, { logger });
+    if (wantSyncNow) {
+      syncSummary = syncSection(db, created, { logger });
+      invalidatePortalDataCaches({ bumpAssets: true });
+    } else {
+      syncJobId = enqueueSectionBackgroundSync(created, {
+        actorName: req.adminUser.username,
+        reason: 'section_create'
+      });
+    }
   }
 
-  invalidateQueryCache();
-  logActivity(db, req.adminUser.username, 'إنشاء قسم جديد', name);
-  res.status(201).json({ ok: true, section: serializeSectionCard(created, true, req.adminUser), syncSummary });
+  res.status(201).json({
+    ok: true,
+    section: serializeSectionCard(created, true, req.adminUser, { skipDiskPosterProbe: true }),
+    syncSummary,
+    backgroundSync: {
+      started: Boolean(syncJobId),
+      jobId: syncJobId
+    },
+    cacheVersion: queryCacheVersion
+  });
 });
 
 app.put('/api/admin/sections/reorder', requireAdminAuth, requirePermission('sections'), (req, res) => {
@@ -8860,10 +9181,11 @@ app.put('/api/admin/sections/reorder', requireAdminAuth, requirePermission('sect
   const tx = db.transaction(() => {
     const upd = db.prepare("UPDATE sections SET sort_order = ?, updated_at = datetime('now') WHERE id = ?");
     orderedIds.forEach((secId, idx) => upd.run(idx, secId));
+    logActivity(db, req.adminUser.username, 'إعادة ترتيب الأقسام', `تم تحديث ترتيب ${orderedIds.length} قسم`);
   });
   tx();
-  logActivity(db, req.adminUser.username, 'إعادة ترتيب الأقسام', `تم تحديث ترتيب ${orderedIds.length} قسم`);
-  res.json({ ok: true, orderedCount: orderedIds.length });
+  invalidatePortalDataCaches();
+  res.json({ ok: true, orderedCount: orderedIds.length, cacheVersion: queryCacheVersion });
 });
 
 app.put('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections'), (req, res) => {
@@ -8900,9 +9222,10 @@ app.put('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections
   const icon = req.body?.icon !== undefined
     ? (String(req.body.icon).trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || sec.icon)
     : sec.icon;
-  const scanPaths = Array.isArray(req.body?.scanPaths)
-    ? req.body.scanPaths.map((p) => normalizeDiskPath(p)).filter((p) => p && !isBlockedSystemPath(p))
-    : parseScanPaths(sec.scan_paths_json);
+  const prevScanPaths = parseScanPaths(sec.scan_paths_json);
+  const scanPaths = (Array.isArray(req.body?.scanPaths) || typeof req.body?.scanPaths === 'string')
+    ? sanitizeSectionScanPaths(req.body.scanPaths)
+    : prevScanPaths;
   const autoScanEnabled = req.body?.autoScanEnabled !== undefined ? (req.body.autoScanEnabled ? 1 : 0) : sec.auto_scan_enabled;
   const contentMode = ['auto', 'manual', 'both'].includes(req.body?.contentMode) ? req.body.contentMode : sec.content_mode;
   const rawStreamSpeed = req.body?.streamSpeedKbps !== undefined ? req.body.streamSpeedKbps : req.body?.viewSpeedKbps;
@@ -8920,40 +9243,82 @@ app.put('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections
     : parseSectionAcl(sec.allowed_editors_json);
 
   let posterFile = sec.poster_path || '';
+  let posterChanged = false;
   if (req.body?.clearPoster && posterFile) {
     deletePosterFile(posterFile);
     posterFile = '';
+    posterChanged = true;
   }
-  if (req.body?.posterDataUrl) {
+  if (req.body?.posterFileName) {
+    try {
+      const saved = resolveUploadedPosterFileName(req.body.posterFileName);
+      if (posterFile && posterFile !== saved) deletePosterFile(posterFile);
+      posterFile = saved;
+      posterChanged = true;
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  } else if (req.body?.posterDataUrl) {
     try {
       const saved = saveBase64Poster(req.body.posterDataUrl, `sec${id}`);
-      if (posterFile) deletePosterFile(posterFile);
+      if (posterFile && posterFile !== saved) deletePosterFile(posterFile);
       posterFile = saved;
+      posterChanged = true;
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
   }
 
-  db.prepare(`
-    UPDATE sections SET
-      parent_id = ?, name = ?, subtitle = ?, section_type = ?, poster_path = ?, gradient = ?, icon = ?,
-      scan_paths_json = ?, auto_scan_enabled = ?, content_mode = ?,
-      view_speed_kbps = ?, download_speed_kbps = ?, allow_downloads = ?, is_hidden = ?,
-      allowed_publishers_json = ?, allowed_editors_json = ?,
-      updated_at = datetime('now')
-    WHERE id = ?
-  `).run(
-    parentId, name, subtitle, sectionType, posterFile, gradient, icon,
-    JSON.stringify(scanPaths), autoScanEnabled, contentMode,
-    viewSpeedKbps, downloadSpeedKbps, allowDownloads, isHidden,
-    JSON.stringify(allowedPublishers), JSON.stringify(allowedEditors),
-    id
-  );
+  let updated = null;
+  const updateTx = db.transaction(() => {
+    db.prepare(`
+      UPDATE sections SET
+        parent_id = ?, name = ?, subtitle = ?, section_type = ?, poster_path = ?, gradient = ?, icon = ?,
+        scan_paths_json = ?, auto_scan_enabled = ?, content_mode = ?,
+        view_speed_kbps = ?, download_speed_kbps = ?, allow_downloads = ?, is_hidden = ?,
+        allowed_publishers_json = ?, allowed_editors_json = ?,
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      parentId, name, subtitle, sectionType, posterFile, gradient, icon,
+      JSON.stringify(scanPaths), autoScanEnabled, contentMode,
+      viewSpeedKbps, downloadSpeedKbps, allowDownloads, isHidden,
+      JSON.stringify(allowedPublishers), JSON.stringify(allowedEditors),
+      id
+    );
+    updated = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
+    logActivity(db, req.adminUser.username, 'تعديل قسم', name);
+  });
+  updateTx();
 
-  const updated = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
-  invalidateQueryCache();
-  logActivity(db, req.adminUser.username, 'تعديل قسم', name);
-  res.json({ ok: true, section: serializeSectionCard(updated, true, req.adminUser) });
+  invalidatePortalDataCaches({ bumpAssets: posterChanged });
+
+  // Trigger non-blocking background scan if scanPaths / auto-scan / contentMode changed (never blocks HTTP save)
+  const pathsChanged = JSON.stringify(prevScanPaths) !== JSON.stringify(scanPaths);
+  const scanEnabledNow = Boolean(autoScanEnabled && contentMode !== 'manual' && scanPaths.length > 0);
+  const shouldTriggerBgScan = scanEnabledNow && (
+    pathsChanged ||
+    (!sec.auto_scan_enabled && autoScanEnabled) ||
+    (sec.content_mode === 'manual' && contentMode !== 'manual') ||
+    req.body?.triggerBackgroundSync === true
+  );
+  let syncJobId = '';
+  if (shouldTriggerBgScan && req.body?.skipBackgroundSync !== true) {
+    syncJobId = enqueueSectionBackgroundSync(updated, {
+      actorName: req.adminUser.username,
+      reason: 'section_update'
+    });
+  }
+
+  res.json({
+    ok: true,
+    section: serializeSectionCard(updated, true, req.adminUser, { skipDiskPosterProbe: true }),
+    backgroundSync: {
+      started: Boolean(syncJobId),
+      jobId: syncJobId
+    },
+    cacheVersion: queryCacheVersion
+  });
 });
 
 // Real server-side speed test endpoint for /admin/sections (uses exact same Token Bucket throttler)
@@ -9023,8 +9388,9 @@ app.post('/api/admin/sections/:id/reorder', requireAdminAuth, requirePermission(
       siblings.forEach((s, i) => upd.run(i, s.id));
     });
     tx();
+    invalidatePortalDataCaches();
   }
-  res.json({ ok: true });
+  res.json({ ok: true, cacheVersion: queryCacheVersion });
 });
 
 app.post('/api/admin/sections/:id/sync', requireAdminAuth, requirePermission('sections'), (req, res) => {
@@ -9032,12 +9398,23 @@ app.post('/api/admin/sections/:id/sync', requireAdminAuth, requirePermission('se
   const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
   if (!sec) return res.status(404).json({ error: 'القسم غير موجود.' });
   const forceFullScan = String(req.query?.force || '') === '1' || req.body?.forceFullScan === true;
+  const wantAsync = String(req.query?.async || '') === '1' || req.body?.async === true || String(req.headers['x-sync-async'] || '') === '1';
+
+  if (wantAsync) {
+    if (serverRuntime.restoreInProgress) {
+      return res.status(409).json({ error: 'لا يمكن تشغيل الفحص أثناء استعادة نسخة احتياطية.' });
+    }
+    const jobId = enqueueSectionBackgroundSync(sec, {
+      actorName: req.adminUser.username,
+      reason: 'section_manual_sync',
+      forceFullScan
+    });
+    return res.status(202).json({ ok: true, async: true, jobId, sectionId: sec.id });
+  }
 
   const summary = syncSection(db, sec, { logger, forceFullScan });
-  if (summary.changed || summary.addedCount > 0 || summary.updatedCount > 0 || summary.removedCount > 0 || forceFullScan) {
-    invalidateQueryCache();
-    invalidateSearchCache();
-  }
+  const hasChanges = Boolean(summary.changed || summary.addedCount > 0 || summary.updatedCount > 0 || summary.removedCount > 0 || forceFullScan);
+  invalidatePortalDataCaches({ bumpAssets: hasChanges });
   logActivity(
     db,
     req.adminUser.username,
@@ -9054,7 +9431,7 @@ app.post('/api/admin/sections/:id/sync', requireAdminAuth, requirePermission('se
       count: Number(summary.addedCount)
     });
   }
-  res.json({ ok: true, summary });
+  res.json({ ok: true, summary, cacheVersion: queryCacheVersion });
 });
 
 app.post('/api/admin/sections/auto-discover', requireAdminAuth, requirePermission('sections'), (req, res) => {
@@ -9093,9 +9470,9 @@ app.post('/api/admin/sections/auto-discover', requireAdminAuth, requirePermissio
 
   tx();
   const syncSummary = syncAllAutoSections(db, { logger });
-  invalidateSearchCache();
+  invalidatePortalDataCaches({ bumpAssets: true });
   logActivity(db, req.adminUser.username, 'اكتشاف الأقسام تلقائياً', `تم إنشاء ${createdCount} قسم من ${norm}`);
-  res.json({ ok: true, createdCount, syncSummary });
+  res.json({ ok: true, createdCount, syncSummary, cacheVersion: queryCacheVersion });
 });
 
 app.delete('/api/admin/sections/:id', requireAdminAuth, requirePermission('sections'), (req, res) => {
@@ -9103,10 +9480,13 @@ app.delete('/api/admin/sections/:id', requireAdminAuth, requirePermission('secti
   const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
   if (!sec) return res.status(404).json({ error: 'القسم غير موجود.' });
   if (sec.poster_path) deletePosterFile(sec.poster_path);
-  db.prepare('DELETE FROM sections WHERE id = ?').run(id);
-  invalidateSearchCache();
-  logActivity(db, req.adminUser.username, 'حذف قسم', sec.name, 'warn');
-  res.json({ ok: true });
+  const delTx = db.transaction(() => {
+    db.prepare('DELETE FROM sections WHERE id = ?').run(id);
+    logActivity(db, req.adminUser.username, 'حذف قسم', sec.name, 'warn');
+  });
+  delTx();
+  invalidatePortalDataCaches({ bumpAssets: Boolean(sec.poster_path) });
+  res.json({ ok: true, cacheVersion: queryCacheVersion });
 });
 
 // ============================================================================
@@ -9191,8 +9571,8 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
   }
 
   const parentItemId = req.body?.parentItemId ? Number.parseInt(req.body.parentItemId, 10) : null;
-  const allowedItemTypes = ['folder', 'video', 'audio', 'image', 'download', 'file', 'article', 'link'];
-  const rawType = String(req.body?.itemType || 'video').trim().toLowerCase();
+  const allowedItemTypes = ['folder', 'movie', 'video', 'audio', 'image', 'download', 'file', 'article', 'link'];
+  const rawType = String(req.body?.itemType || req.body?.type || 'video').trim().toLowerCase();
   const itemType = allowedItemTypes.includes(rawType) ? (rawType === 'file' ? 'download' : rawType) : 'video';
   const title = String(req.body?.title || '').trim();
   if (!title) return res.status(400).json({ error: 'عنوان العنصر مطلوب.' });
@@ -9273,7 +9653,10 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
   }
 
   let customPoster = '';
-  if (req.body?.posterDataUrl) {
+  if (req.body?.posterFileName) {
+    try { customPoster = resolveUploadedPosterFileName(req.body.posterFileName); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+  } else if (req.body?.posterDataUrl) {
     try { customPoster = saveBase64Poster(req.body.posterDataUrl, 'item'); }
     catch (err) { return res.status(400).json({ error: err.message }); }
   }
@@ -9293,34 +9676,49 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
     : String(altTitlesRaw || '').trim().slice(0, 500);
 
   const nowMs = Date.now();
-  const inserted = db.prepare(`
-    INSERT INTO library_items (
-      section_id, parent_item_id, source_type, item_type, title, custom_title, alt_titles, subtitle,
-      description, article_body, full_path, external_url, raw_name, custom_poster_path,
-      file_size, mime_type, extension, category, release_year,
-      is_featured, featured_order, is_exclusive,
-      stream_speed_kbps, download_speed_kbps,
-      created_by_user_id, disk_mtime_ms, latest_activity_ms
-    ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    sectionId, parentItemId, itemType, title, altTitlesStr, subtitle,
-    description, articleBody, fullPath, externalUrl, path.basename(fullPath || title), customPoster,
-    fileSize, mimeType, extension, category, releaseYear,
-    isFeatured, featuredOrder, isExclusive,
-    itemStreamSpeedKbps, itemDownloadSpeedKbps,
-    req.adminUser.id, nowMs, nowMs
-  );
+  let created = null;
+  const insertItemTx = db.transaction(() => {
+    const inserted = db.prepare(`
+      INSERT INTO library_items (
+        section_id, parent_item_id, source_type, item_type, title, custom_title, alt_titles, subtitle,
+        description, article_body, full_path, external_url, raw_name, custom_poster_path,
+        file_size, mime_type, extension, category, release_year,
+        is_featured, featured_order, is_exclusive,
+        stream_speed_kbps, download_speed_kbps,
+        created_by_user_id, disk_mtime_ms, latest_activity_ms
+      ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      sectionId, parentItemId, itemType, title, altTitlesStr, subtitle,
+      description, articleBody, fullPath, externalUrl, path.basename(fullPath || title), customPoster,
+      fileSize, mimeType, extension, category, releaseYear,
+      isFeatured, featuredOrder, isExclusive,
+      itemStreamSpeedKbps, itemDownloadSpeedKbps,
+      req.adminUser.id, nowMs, nowMs
+    );
 
-  if (parentItemId) {
-    db.prepare('UPDATE library_items SET child_count = child_count + 1, latest_activity_ms = ? WHERE id = ?')
-      .run(nowMs, parentItemId);
-  }
+    if (parentItemId) {
+      db.prepare("UPDATE library_items SET child_count = child_count + 1, latest_activity_ms = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(nowMs, parentItemId);
+      // Propagate latest_activity_ms & updated_at up ancestor chain (e.g. Episode -> Season -> Series)
+      let ancCursor = db.prepare('SELECT parent_item_id FROM library_items WHERE id = ?').get(parentItemId)?.parent_item_id || null;
+      const seenAnc = new Set([parentItemId]);
+      while (ancCursor && !seenAnc.has(Number(ancCursor))) {
+        const aid = Number(ancCursor);
+        seenAnc.add(aid);
+        db.prepare("UPDATE library_items SET latest_activity_ms = MAX(latest_activity_ms, ?), updated_at = datetime('now') WHERE id = ?")
+          .run(nowMs, aid);
+        ancCursor = db.prepare('SELECT parent_item_id FROM library_items WHERE id = ?').get(aid)?.parent_item_id || null;
+      }
+    }
 
-  indexLibraryItemSearch(db, inserted.lastInsertRowid, sec);
-  invalidateSearchCache();
+    indexLibraryItemSearch(db, inserted.lastInsertRowid, sec);
+    logActivity(db, req.adminUser.username, 'نشر محتوى جديد', `${title} (${sec.name})`);
+    created = db.prepare('SELECT * FROM library_items WHERE id = ?').get(inserted.lastInsertRowid);
+  });
+  insertItemTx();
 
-  logActivity(db, req.adminUser.username, 'نشر محتوى جديد', `${title} (${sec.name})`);
-  const created = db.prepare('SELECT * FROM library_items WHERE id = ?').get(inserted.lastInsertRowid);
+  invalidatePortalDataCaches({ bumpAssets: Boolean(customPoster) });
+
   if (created && !created.is_hidden && !sec.is_hidden) {
     notificationsService.notifyNewContentPublished({
       title: created.title,
@@ -9333,7 +9731,7 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
       count: 1
     });
   }
-  res.status(201).json({ ok: true, item: serializeItemCard(created, sec, null) });
+  res.status(201).json({ ok: true, item: serializeItemCard(created, sec, null), cacheVersion: queryCacheVersion });
 });
 
 app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
@@ -9386,12 +9784,21 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
   const isHidden = req.body?.isHidden !== undefined ? (req.body.isHidden ? 1 : 0) : item.is_hidden;
 
   let poster = item.custom_poster_path || '';
-  if (req.body?.clearPoster && poster) { deletePosterFile(poster); poster = ''; }
-  if (req.body?.posterDataUrl) {
+  let posterChanged = false;
+  if (req.body?.clearPoster && poster) { deletePosterFile(poster); poster = ''; posterChanged = true; }
+  if (req.body?.posterFileName) {
+    try {
+      const saved = resolveUploadedPosterFileName(req.body.posterFileName);
+      if (poster && poster !== saved) deletePosterFile(poster);
+      poster = saved;
+      posterChanged = true;
+    } catch (err) { return res.status(400).json({ error: err.message }); }
+  } else if (req.body?.posterDataUrl) {
     try {
       const saved = saveBase64Poster(req.body.posterDataUrl, `item${id}`);
-      if (poster) deletePosterFile(poster);
+      if (poster && poster !== saved) deletePosterFile(poster);
       poster = saved;
+      posterChanged = true;
     } catch (err) { return res.status(400).json({ error: err.message }); }
   }
 
@@ -9459,6 +9866,7 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
           selectedPosterPath = found.path;
           diskPosterPath = found.path;
           assetsChanged = true;
+          posterChanged = true;
         }
       }
     }
@@ -9497,31 +9905,35 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
       : String(rawAltIn || '').trim().slice(0, 500))
     : String(item.alt_titles || '');
 
-  db.prepare(`
-    UPDATE library_items SET
-      section_id = ?, custom_title = ?, alt_titles = ?, subtitle = ?, description = ?, article_body = ?,
-      full_path = ?, external_url = ?, custom_poster_path = ?, disk_poster_path = ?, media_assets_json = ?,
-      selected_video_path = ?, selected_subtitle_path = ?, selected_poster_path = ?,
-      file_size = ?, mime_type = ?, extension = ?, category = ?, release_year = ?,
-      is_featured = ?, featured_order = ?, is_exclusive = ?, is_hidden = ?,
-      stream_speed_kbps = ?, download_speed_kbps = ?, updated_at = datetime('now')
-    WHERE id = ?
-  `).run(
-    targetSectionId, customTitle, nextAltTitles, subtitle, description, articleBody,
-    fullPath, externalUrl, poster, diskPosterPath, mediaAssetsJson,
-    selectedVideoPath, selectedSubtitlePath, selectedPosterPath,
-    fileSize, mimeType, extension, nextCategory, nextReleaseYear,
-    isFeatured, featuredOrder, isExclusive, isHidden,
-    nextItemStreamSpeed, nextItemDownloadSpeed, id
-  );
+  let sec = null;
+  let updated = null;
+  const updateItemTx = db.transaction(() => {
+    db.prepare(`
+      UPDATE library_items SET
+        section_id = ?, custom_title = ?, alt_titles = ?, subtitle = ?, description = ?, article_body = ?,
+        full_path = ?, external_url = ?, custom_poster_path = ?, disk_poster_path = ?, media_assets_json = ?,
+        selected_video_path = ?, selected_subtitle_path = ?, selected_poster_path = ?,
+        file_size = ?, mime_type = ?, extension = ?, category = ?, release_year = ?,
+        is_featured = ?, featured_order = ?, is_exclusive = ?, is_hidden = ?,
+        stream_speed_kbps = ?, download_speed_kbps = ?, updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      targetSectionId, customTitle, nextAltTitles, subtitle, description, articleBody,
+      fullPath, externalUrl, poster, diskPosterPath, mediaAssetsJson,
+      selectedVideoPath, selectedSubtitlePath, selectedPosterPath,
+      fileSize, mimeType, extension, nextCategory, nextReleaseYear,
+      isFeatured, featuredOrder, isExclusive, isHidden,
+      nextItemStreamSpeed, nextItemDownloadSpeed, id
+    );
+    sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(targetSectionId);
+    indexLibraryItemSearch(db, id, sec);
+    logActivity(db, req.adminUser.username, 'تعديل محتوى', customTitle || item.title);
+    updated = db.prepare('SELECT * FROM library_items WHERE id = ?').get(id);
+  });
+  updateItemTx();
 
-  const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(targetSectionId);
-  indexLibraryItemSearch(db, id, sec);
-  invalidateSearchCache();
-
-  const updated = db.prepare('SELECT * FROM library_items WHERE id = ?').get(id);
-  logActivity(db, req.adminUser.username, 'تعديل محتوى', customTitle || item.title);
-  res.json({ ok: true, item: serializeItemCard(updated, sec, null) });
+  invalidatePortalDataCaches({ bumpAssets: posterChanged });
+  res.json({ ok: true, item: serializeItemCard(updated, sec, null), cacheVersion: queryCacheVersion });
 });
 
 app.delete('/api/admin/items/:id', requireAdminAuth, (req, res) => {
@@ -9537,10 +9949,13 @@ app.delete('/api/admin/items/:id', requireAdminAuth, (req, res) => {
   }
   if (item.custom_poster_path) deletePosterFile(item.custom_poster_path);
   if (item.full_path) deleteManagedUploadedFile(item.full_path);
-  db.prepare('DELETE FROM library_items WHERE id = ?').run(id);
-  invalidateSearchCache();
-  logActivity(db, req.adminUser.username, 'حذف عنصر من الفهرس', item.title, 'warn');
-  res.json({ ok: true });
+  const delItemTx = db.transaction(() => {
+    db.prepare('DELETE FROM library_items WHERE id = ?').run(id);
+    logActivity(db, req.adminUser.username, 'حذف عنصر من الفهرس', item.title, 'warn');
+  });
+  delItemTx();
+  invalidatePortalDataCaches({ bumpAssets: Boolean(item.custom_poster_path) });
+  res.json({ ok: true, cacheVersion: queryCacheVersion });
 });
 
 // ============================================================================

@@ -942,20 +942,22 @@ function syncSection(db, sectionRow, options = {}) {
           prevLatestActivityMs: Number(existing.latest_activity_ms || 0)
         };
       }
-      const res = insertAutoItem.run(enrichedPayload);
+      const insertedNowMs = Date.now();
+      const insertedActivityMs = Math.max(Number(payload.disk_mtime_ms || 0), insertedNowMs);
+      const res = insertAutoItem.run({ ...enrichedPayload, latest_activity_ms: insertedActivityMs });
       for (const [tok, w] of searchFields.tokenWeights.entries()) {
         insSearchTokenStmt.run(tok, res.lastInsertRowid, sectionRow.id, w);
       }
       const inserted = {
         id: res.lastInsertRowid,
-        first_seen_at: new Date().toISOString(),
+        first_seen_at: new Date(insertedNowMs).toISOString(),
         selected_video_path: payload.selected_video_path,
         selected_subtitle_path: payload.selected_subtitle_path,
         selected_poster_path: payload.selected_poster_path,
         category: searchFields.category,
         release_year: searchFields.release_year,
         child_count: 0,
-        latest_activity_ms: payload.latest_activity_ms
+        latest_activity_ms: insertedActivityMs
       };
       existingByKey.set(key, inserted);
       summary.addedCount += 1;

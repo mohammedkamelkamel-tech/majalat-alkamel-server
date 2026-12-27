@@ -3053,6 +3053,255 @@ async function run() {
     }
 
     console.log('✓ 20. Speed & Reliability Verified: Incremental Scan (0-write unchanged), Async Background Sync Progress, Non-Blocking ZIP Restore (skip identical), Admin Timeouts & SQLite Indexes');
+
+    // =========================================================================
+    // 21. Decoupled Fast Section Save + Multipart Poster Upload + Immediate
+    //     Exclusive Series/Movies Updates (0 views) + Theme 3 "البث المباشر" Badge
+    // =========================================================================
+    // 21a. Multipart poster upload (/api/admin/posters/upload)
+    const boundary = '----AlkamelAuditPosterBoundary21';
+    const tinyPngBuf = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const mpHead = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="poster"; filename="audit-sec-poster.png"\r\nContent-Type: image/png\r\n\r\n`,
+      'utf8'
+    );
+    const mpTail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+    const mpBody = Buffer.concat([mpHead, tinyPngBuf, mpTail]);
+    const uploadPosterRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/posters/upload',
+      headers: {
+        ...auditAdminGetHeaders,
+        'X-Requested-With': 'XMLHttpRequest',
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'Content-Length': mpBody.length
+      },
+      body: mpBody
+    });
+    assert.strictEqual(uploadPosterRes.status, 201, `Multipart poster upload failed: ${uploadPosterRes.body}`);
+    const uploadedPosterName = uploadPosterRes.json?.fileName;
+    assert.ok(uploadedPosterName && uploadedPosterName.endsWith('.png'), `Expected uploaded poster filename, got ${JSON.stringify(uploadPosterRes.json)}`);
+
+    // 21b. Fast decoupled POST & PUT /api/admin/sections with multi-path (real folder + offline paths)
+    const fastSecDir = path.join(tmpDir, 'fast-save-multi-sec');
+    fs.mkdirSync(path.join(fastSecDir, 'مسلسل سري جديد'), { recursive: true });
+    fs.writeFileSync(path.join(fastSecDir, 'مسلسل سري جديد', 'الحلقة 1.mp4'), Buffer.alloc(64, 7));
+
+    const cfgBeforeSec = await httpRequest({ port, reqPath: '/api/public/config' });
+    const cacheVerBeforeSec = Number(cfgBeforeSec.json?.cacheVersion || 0);
+    assert.ok(cacheVerBeforeSec >= 1, 'Expected /api/public/config to expose numeric cacheVersion >= 1');
+
+    const tPostStart = Date.now();
+    const fastCreateSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({
+        name: 'أقسام متعددة سريعة',
+        sectionType: 'series',
+        autoScanEnabled: true,
+        scanPaths: [fastSecDir, 'H:\\OfflineDrive\\MissingA', 'F:\\OfflineDrive\\MissingB'],
+        posterFileName: uploadedPosterName
+      })
+    });
+    const postElapsedMs = Date.now() - tPostStart;
+    assert.strictEqual(fastCreateSec.status, 201, `Fast section create failed: ${fastCreateSec.body}`);
+    assert.ok(postElapsedMs < 5000, `Section create must return immediately without waiting for scan (took ${postElapsedMs}ms)`);
+    assert.ok(fastCreateSec.json?.backgroundSync?.started && fastCreateSec.json?.backgroundSync?.jobId, 'POST section with scanPaths must enqueue backgroundSync job');
+    assert.ok(String(fastCreateSec.json?.section?.posterUrl || '').includes(uploadedPosterName), `Uploaded multipart poster must persist on created section, got ${fastCreateSec.json?.section?.posterUrl}`);
+    assert.strictEqual(fastCreateSec.json?.section?.scanPaths?.length, 3, 'All 3 multi-paths must be preserved cleanly');
+
+    // Wait for background scan job from POST to finish cleanly
+    const fastSecId = fastCreateSec.json.section.id;
+    let postBgDone = null;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      const p = await httpRequest({
+        port,
+        reqPath: `/api/admin/server/sync/progress/${encodeURIComponent(fastCreateSec.json.backgroundSync.jobId)}`,
+        headers: auditAdminGetHeaders
+      });
+      if (p.json?.done) {
+        postBgDone = p.json;
+        break;
+      }
+    }
+    assert.ok(postBgDone && postBgDone.done && !postBgDone.error, `Background section sync must finish cleanly: ${JSON.stringify(postBgDone)}`);
+
+    // Fast decoupled PUT section edit with multi-paths + poster update
+    const tPutStart = Date.now();
+    const fastUpdateSec = await httpRequest({
+      port,
+      method: 'PUT',
+      reqPath: `/api/admin/sections/${fastSecId}`,
+      headers: auditAdminHeaders,
+      body: JSON.stringify({
+        name: 'أقسام متعددة محدثة',
+        sectionType: 'series',
+        autoScanEnabled: true,
+        scanPaths: [fastSecDir, 'H:\\OfflineDrive\\UpdatedA', 'F:\\OfflineDrive\\UpdatedB'],
+        posterFileName: uploadedPosterName
+      })
+    });
+    const putElapsedMs = Date.now() - tPutStart;
+    assert.strictEqual(fastUpdateSec.status, 200, `Fast section update failed: ${fastUpdateSec.body}`);
+    assert.ok(putElapsedMs < 5000, `Section PUT must return immediately without 22s timeout (took ${putElapsedMs}ms)`);
+    assert.ok(fastUpdateSec.json?.backgroundSync?.started && fastUpdateSec.json?.backgroundSync?.jobId, 'PUT section with changed scanPaths must enqueue backgroundSync');
+
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      const p = await httpRequest({
+        port,
+        reqPath: `/api/admin/server/sync/progress/${encodeURIComponent(fastUpdateSec.json.backgroundSync.jobId)}`,
+        headers: auditAdminGetHeaders
+      });
+      if (p.json?.done) break;
+    }
+
+    const cfgAfterSec = await httpRequest({ port, reqPath: '/api/public/config' });
+    assert.ok(
+      Number(cfgAfterSec.json?.cacheVersion || 0) > cacheVerBeforeSec,
+      'Saving/syncing a section must increment cacheVersion immediately'
+    );
+
+    // 21c. Immediate visibility of brand-new Movie (0 views), brand-new Series (0 views),
+    //      and newly added Episode in nested season inside exclusive_movies & exclusive_series
+    const fastMovSec = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({ name: 'أفلام حصرية فورية', sectionType: 'movies', autoScanEnabled: false })
+    });
+    assert.strictEqual(fastMovSec.status, 201);
+    const fastMovSecId = fastMovSec.json.section.id;
+
+    const brandNewMovieTitle = 'فيلم حصري فوري جديد صفر مشاهدات 2026';
+    const addMovieRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({
+        sectionId: fastMovSecId,
+        title: brandNewMovieTitle,
+        itemType: 'movie',
+        fullPath: path.join(fastSecDir, 'مسلسل سري جديد', 'الحلقة 1.mp4')
+      })
+    });
+    assert.strictEqual(addMovieRes.status, 201, `Creating new movie failed: ${addMovieRes.body}`);
+
+    const exMoviesNow = await httpRequest({
+      port,
+      reqPath: '/api/library/browse?filter=exclusive_movies&page=1&limit=10'
+    });
+    assert.strictEqual(exMoviesNow.status, 200);
+    assert.ok(
+      (exMoviesNow.json?.items || []).some((it) => it.title === brandNewMovieTitle),
+      `Brand-new movie with 0 views must appear immediately in exclusive_movies, got: ${JSON.stringify((exMoviesNow.json?.items || []).map((x) => x.title))}`
+    );
+
+    // Brand-new Series + nested Season + brand-new Episode (all 0 views)
+    const brandNewSeriesTitle = 'مسلسل حصري فوري جديد 2026';
+    const addSeriesFolder = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({
+        sectionId: fastSecId,
+        title: brandNewSeriesTitle,
+        itemType: 'folder'
+      })
+    });
+    assert.strictEqual(addSeriesFolder.status, 201);
+    const newSeriesId = addSeriesFolder.json.item.id;
+
+    const addSeasonFolder = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({
+        sectionId: fastSecId,
+        parentItemId: newSeriesId,
+        title: 'الموسم الأول',
+        itemType: 'folder'
+      })
+    });
+    assert.strictEqual(addSeasonFolder.status, 201);
+    const newSeasonId = addSeasonFolder.json.item.id;
+
+    const addEpisodeRes = await httpRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/admin/items',
+      headers: auditAdminHeaders,
+      body: JSON.stringify({
+        sectionId: fastSecId,
+        parentItemId: newSeasonId,
+        title: 'الحلقة الأولى',
+        itemType: 'video',
+        fullPath: path.join(fastSecDir, 'مسلسل سري جديد', 'الحلقة 1.mp4')
+      })
+    });
+    assert.strictEqual(addEpisodeRes.status, 201);
+
+    const exSeriesNow = await httpRequest({
+      port,
+      reqPath: '/api/library/browse?filter=exclusive_series&page=1&limit=10'
+    });
+    assert.strictEqual(exSeriesNow.status, 200);
+    const foundBrandNewSeries = (exSeriesNow.json?.items || []).find((it) => it.title === brandNewSeriesTitle);
+    assert.ok(
+      foundBrandNewSeries,
+      `Brand-new series with nested season episode (0 views) must appear immediately in exclusive_series, got: ${JSON.stringify((exSeriesNow.json?.items || []).map((x) => x.title))}`
+    );
+    assert.ok(Number(foundBrandNewSeries.episodesCount || 0) >= 1, 'Exclusive series item must reflect newly added nested episode count');
+
+    // Clean up test sections created in Section 21
+    await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/sections/${fastSecId}`, headers: auditAdminHeaders });
+    await httpRequest({ port, method: 'DELETE', reqPath: `/api/admin/sections/${fastMovSecId}`, headers: auditAdminHeaders });
+
+    // 21d. Theme 3 "البث المباشر" header badge replacement + RTL spacing + client cacheVersion sync
+    const prismHtml21 = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'theme-prism-v3', 'index.html'), 'utf8');
+    const prismCss21 = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'theme-prism-v3', 'style.css'), 'utf8');
+    const prismJs21 = fs.readFileSync(path.join(repoRoot, 'public', 'themes', 'theme-prism-v3', 'app.js'), 'utf8');
+    assert.ok(
+      prismHtml21.includes('id="prTopLiveBtn"') &&
+      prismHtml21.includes('id="prTopLiveDot"') &&
+      prismHtml21.includes('<span class="pr-live-label">البث المباشر</span>') &&
+      !prismHtml21.includes('<span class="pr-live-label">LIVE</span>') &&
+      !prismHtml21.includes('<span>LIVE</span>'),
+      'Theme 3 top header badge must display البث المباشر with the luminous red dot instead of LIVE'
+    );
+    assert.ok(
+      prismCss21.includes('.pr-dot-live-red') &&
+      prismCss21.includes('#EF4444') &&
+      prismCss21.includes('letter-spacing: 0;'),
+      'Theme 3 CSS must style the luminous red dot and use letter-spacing: 0 for Arabic badge ligatures'
+    );
+    assert.ok(
+      prismJs21.includes('refreshHomeFeedsIfCacheBumped') &&
+      prismJs21.includes('cfg?.cacheVersion') &&
+      !prismJs21.includes('>LIVE<') &&
+      !prismJs21.includes('البث المباشر LIVE'),
+      'Theme 3 JS must honor server cacheVersion invalidation and localize all LIVE badges to Arabic'
+    );
+    assert.ok(
+      adminHtmlAudit.includes('uploadPosterMultipart') &&
+      adminHtmlAudit.includes('compressImageFileForUpload') &&
+      adminHtmlAudit.includes('pollBackgroundSyncJob') &&
+      adminHtmlAudit.includes('/api/admin/posters/upload'),
+      'admin.html must compress large images, upload posters via multipart, and poll background section sync non-blockingly'
+    );
+
+    console.log('✓ 21. Fast Decoupled Section Save, Multipart Poster Upload, Immediate 0-View Exclusive Series/Movies & Theme 3 "البث المباشر" Badge Verified');
   } finally {
     await instance.close().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });

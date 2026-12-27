@@ -75,6 +75,8 @@
     browseAbort: null,
     capsuleAutoCleanup: null,
     homeShelves: [],
+    cacheVersion: 0,
+    lastCacheCheckAt: 0,
     renderSigs: {
       stories: '',
       sections: '',
@@ -219,7 +221,9 @@
       childrenCount: Number(it.childrenCount || 0),
       rating: it.rating || '',
       badgeLabel: it.badgeLabel || '',
-      isNew: Boolean(it.isNew || it.isRecentlyUpdated)
+      isNew: Boolean(it.isNew || it.isRecentlyUpdated),
+      latestActivityMs: Number(it.latestActivityMs || 0),
+      updatedAt: it.updatedAt || ''
     };
   }
 
@@ -239,10 +243,12 @@
     try {
       const compact = {
         ts: Date.now(),
+        cacheVersion: Number(payload.cfg?.cacheVersion || state.cacheVersion || 0),
         cfg: payload.cfg ? {
           siteName: payload.cfg.siteName || '',
           showLiveButton: payload.cfg.showLiveButton !== false,
-          promoBanners: payload.cfg.promoBanners || null
+          promoBanners: payload.cfg.promoBanners || null,
+          cacheVersion: Number(payload.cfg.cacheVersion || state.cacheVersion || 0)
         } : null,
         sections: Array.isArray(payload.sections) ? payload.sections.map(compactSnapshotSection).filter(Boolean) : [],
         exclusiveSeries: Array.isArray(payload.exclusiveSeries) ? payload.exclusiveSeries.slice(0, 10).map(compactSnapshotItem).filter(Boolean) : [],
@@ -252,7 +258,7 @@
           ? payload.liveChannels.slice(0, 12).map((ch) => ({
             id: ch.id,
             name: ch.name || '',
-            category: ch.category || 'LIVE',
+            category: ch.category || 'مباشر',
             streamUrl: ch.streamUrl || ''
           }))
           : [],
@@ -287,7 +293,7 @@
 
   function buildCardsSig(list) {
     if (!Array.isArray(list) || !list.length) return 'empty';
-    return list.map((it) => `${it.id}:${it.title || it.name || ''}:${getItemPoster(it)}:${Number(it.totalViews ?? it.views ?? 0)}:${Number(it.episodesCount || 0)}`).join('|');
+    return list.map((it) => `${it.id}:${it.title || it.name || ''}:${getItemPoster(it)}:${Number(it.totalViews ?? it.views ?? 0)}:${Number(it.episodesCount || 0)}:${Number(it.latestActivityMs || 0)}:${it.updatedAt || ''}`).join('|');
   }
 
   function syncFavoriteButtonsInDom() {
@@ -1078,7 +1084,7 @@
         <button type="button" class="pr-drawer-item" data-drawer-action="exclusive-series"><span>🔥 حصري المسلسلات</span></button>
         <button type="button" class="pr-drawer-item" data-drawer-action="exclusive-movies"><span>🎬 حصري الأفلام</span></button>
         <button type="button" class="pr-drawer-item" data-drawer-action="favorites"><span>♥ قائمتي المفضلة</span></button>
-        <button type="button" class="pr-drawer-item" data-drawer-action="live"><span>📡 البث المباشر LIVE</span></button>
+        <button type="button" class="pr-drawer-item" data-drawer-action="live"><span>📡 البث المباشر</span></button>
         <button type="button" class="pr-drawer-item" data-drawer-action="notifications"><span>🔔 الإشعارات</span></button>
       `;
       const secLinks = list.map((sec) => (
@@ -1279,8 +1285,8 @@
       track.innerHTML = `
         <button type="button" class="pr-live-chip" data-open-live-modal="1">
           <span class="pr-dot-red" aria-hidden="true"></span>
-          <span>فتح مركز البث المباشر TV</span>
-          <span class="pr-live-chip-tag">LIVE</span>
+          <span>فتح مركز البث المباشر</span>
+          <span class="pr-live-chip-tag">مباشر</span>
         </button>
       `;
       return;
@@ -1296,7 +1302,7 @@
       >
         <span class="pr-dot-red" aria-hidden="true"></span>
         <span>${esc(ch.name || 'قناة بث')}</span>
-        <span class="pr-live-chip-tag">${esc(ch.category || 'LIVE')}</span>
+        <span class="pr-live-chip-tag">${esc(ch.category || 'مباشر')}</span>
       </button>
     `).join('');
   }
@@ -2006,7 +2012,7 @@
     listEl.innerHTML = state.liveChannels.map((ch) => `
       <button type="button" class="pr-live-row-btn" data-live-id="${esc(ch.id)}" data-live-url="${esc(ch.streamUrl || '')}" data-live-name="${esc(ch.name || 'قناة بث')}">
         <span><span class="pr-dot-red" style="display:inline-block; margin-left:7px;"></span>${esc(ch.name || 'قناة بث')}</span>
-        <span class="pr-badge-live pr-badge-sm">LIVE</span>
+        <span class="pr-badge-live pr-badge-sm">مباشر</span>
       </button>
     `).join('');
 
@@ -2671,7 +2677,9 @@
 
     // 1) Instant SWR Paint from persistent localStorage snapshot (0ms sections, posters, hero & shelves on reload/reopen)
     const snap = loadHomeSnapshot();
+    const snapCacheVersion = Number(snap?.cacheVersion || snap?.cfg?.cacheVersion || 0);
     if (snap && Array.isArray(snap.sections) && snap.sections.length) {
+      state.cacheVersion = snapCacheVersion;
       applySiteConfig(snap.cfg);
       state.sections = snap.sections;
       state.exclusiveSeries = Array.isArray(snap.exclusiveSeries) ? snap.exclusiveSeries.filter(isSeriesTitle) : [];
@@ -2691,19 +2699,25 @@
       if (state.homeShelves.length) renderHomeShelvesFromData(state.homeShelves);
     }
 
-    // 2) Fire critical & secondary API requests concurrently with lean first-paint payload limits
+    // 2) Fire critical & secondary API requests concurrently with fresh no-store network reads
+    // so newly added movies, series, and episodes always appear immediately without stale browser cache
     const cfgPromise = apiGet('/api/public/config').catch(() => ({}));
-    const secPromise = apiGet('/api/library/sections', { useCache: true }).catch(() => ({ sections: [] }));
-    const exSeriesPromise = apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: true }).catch(() => ({ items: [] }));
-    const exMoviesPromise = apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: true }).catch(() => ({ items: [] }));
-    const featPromise = apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: true }).catch(() => ({ items: [] }));
-    const livePromise = apiGet('/api/live', { useCache: true }).catch(() => ({ channels: [] }));
+    const secPromise = apiGet('/api/library/sections', { useCache: false }).catch(() => ({ sections: [] }));
+    const exSeriesPromise = apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false }).catch(() => ({ items: [] }));
+    const exMoviesPromise = apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false }).catch(() => ({ items: [] }));
+    const featPromise = apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false }).catch(() => ({ items: [] }));
+    const livePromise = apiGet('/api/live', { useCache: false }).catch(() => ({ channels: [] }));
     const favPromise = apiGet('/api/favorites').catch(() => ({ items: [] }));
     const progPromise = apiGet('/api/playback/progress').catch(() => ({ items: [] }));
     const notifPromise = apiGet('/api/notifications/bootstrap').catch(() => ({ notifications: [], unreadCount: 0, announcements: [] }));
 
     // Paint main sections & preload their posters IMMEDIATELY when /api/library/sections resolves
     const [cfg, secRes] = await Promise.all([cfgPromise, secPromise]);
+    const liveCacheVersion = Number(cfg?.cacheVersion || secRes?.cacheVersion || 0);
+    if (liveCacheVersion > 0 && liveCacheVersion !== state.cacheVersion) {
+      routeCache.clear();
+      state.cacheVersion = liveCacheVersion;
+    }
     applySiteConfig(cfg);
     state.sections = Array.isArray(secRes?.sections) ? secRes.sections : [];
     preloadSectionImages(state.sections);
@@ -2751,7 +2765,7 @@
       shelvesPromise
     ]);
 
-    // Persist compact SWR snapshot to localStorage (including fresh shelves) for 0ms next launch/reload
+    // Persist compact SWR snapshot to localStorage (including cacheVersion + fresh shelves) for 0ms next launch/reload
     saveHomeSnapshot({
       cfg,
       sections: state.sections,
@@ -2777,6 +2791,60 @@
     if (Array.isArray(notifRes?.announcements) && notifRes.announcements.length > 0) {
       setTimeout(() => enqueueAnnouncements(notifRes.announcements), 700);
     }
+
+    // Auto-refresh home feeds if server cacheVersion bumped while user was in Admin or another tab
+    async function refreshHomeFeedsIfCacheBumped() {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - state.lastCacheCheckAt < 4000) return;
+      state.lastCacheCheckAt = now;
+      try {
+        const freshCfg = await apiGet('/api/public/config', { useCache: false });
+        const nextVer = Number(freshCfg?.cacheVersion || 0);
+        if (nextVer > 0 && nextVer !== state.cacheVersion) {
+          state.cacheVersion = nextVer;
+          routeCache.clear();
+          applySiteConfig(freshCfg);
+          const [nextSec, nextExSeries, nextExMovies, nextFeat] = await Promise.all([
+            apiGet('/api/library/sections', { useCache: false }).catch(() => null),
+            apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false }).catch(() => null),
+            apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false }).catch(() => null),
+            apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false }).catch(() => null)
+          ]);
+          if (Array.isArray(nextSec?.sections)) {
+            state.sections = nextSec.sections;
+            renderStoriesStrip();
+            renderMainSections();
+          }
+          if (Array.isArray(nextExSeries?.items)) {
+            state.exclusiveSeries = nextExSeries.items.filter(isSeriesTitle);
+            renderExclusiveSeries();
+          }
+          if (Array.isArray(nextExMovies?.items)) {
+            state.exclusiveMovies = nextExMovies.items.filter(isMovieTitle);
+            renderExclusiveMovies();
+          }
+          state.mostViewed = [...state.exclusiveSeries, ...state.exclusiveMovies];
+          const nextFeatured = (Array.isArray(nextFeat?.items) ? nextFeat.items : []).filter(isSeriesOrMovieTitle);
+          rebuildHeroSlides(nextFeatured);
+          renderHeroCarousel();
+          const updatedShelves = await loadHomeShelves().catch(() => state.homeShelves);
+          saveHomeSnapshot({
+            cfg: freshCfg,
+            sections: state.sections,
+            exclusiveSeries: state.exclusiveSeries,
+            exclusiveMovies: state.exclusiveMovies,
+            featuredItems: nextFeatured,
+            liveChannels: state.liveChannels,
+            shelves: Array.isArray(updatedShelves) ? updatedShelves : state.homeShelves
+          });
+        }
+      } catch (_e) {}
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshHomeFeedsIfCacheBumped();
+    });
 
     state.annPollTimer = setInterval(async () => {
       if (document.hidden) return;

@@ -556,6 +556,9 @@ function ensureSchemaTables(db) {
 
 function ensureSchemaTablesInternal(db) {
   db.exec('PRAGMA foreign_keys = ON;');
+  try { db.exec('PRAGMA journal_mode = WAL;'); } catch (_e) { /* in-memory sql.js fallback */ }
+  try { db.exec('PRAGMA busy_timeout = 5000;'); } catch (_e) { /* ignore */ }
+  try { db.exec('PRAGMA synchronous = NORMAL;'); } catch (_e) { /* ignore */ }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS app_settings (
@@ -1198,14 +1201,17 @@ function setSetting(db, key, value) {
 
 function logActivity(db, actor, action, details = '', level = 'info') {
   try {
-    db.prepare(
-      'INSERT INTO activity_logs (actor, action, details, level) VALUES (?, ?, ?, ?)'
-    ).run(String(actor || 'system'), String(action || ''), String(details || ''), String(level || 'info'));
-    // Keep log table tidy (latest 500 events)
-    db.prepare(`
-      DELETE FROM activity_logs
-      WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT 500)
-    `).run();
+    const writeLog = db.transaction(() => {
+      db.prepare(
+        'INSERT INTO activity_logs (actor, action, details, level) VALUES (?, ?, ?, ?)'
+      ).run(String(actor || 'system'), String(action || ''), String(details || ''), String(level || 'info'));
+      // Keep log table tidy (latest 500 events)
+      db.prepare(`
+        DELETE FROM activity_logs
+        WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT 500)
+      `).run();
+    });
+    writeLog();
   } catch (_e) { /* ignore */ }
 }
 
