@@ -9096,44 +9096,307 @@ function getDescendantSectionIds(rootSectionId) {
   return result;
 }
 
-function isFastPosterFilePresent(filePath) {
-  if (!filePath) return false;
+const posterFingerprintCache = new Map();
+
+function inspectPosterFileFast(filePath) {
+  if (!filePath) return { valid: false, fingerprint: '', size: 0, filePath: '' };
   try {
     const st = fs.statSync(filePath);
-    return st.isFile() && st.size >= 64;
+    if (!st.isFile() || st.size < 64 || st.size > 12 * 1024 * 1024) {
+      return { valid: false, fingerprint: '', size: 0, filePath: '' };
+    }
+    const cacheKey = `${filePath}|${st.size}|${Math.round(st.mtimeMs || 0)}`;
+    if (posterFingerprintCache.has(cacheKey)) {
+      return posterFingerprintCache.get(cacheKey);
+    }
+    const fd = fs.openSync(filePath, 'r');
+    let res;
+    try {
+      const sampleLen = Math.min(st.size, 8192);
+      const head = Buffer.alloc(sampleLen);
+      const read = fs.readSync(fd, head, 0, sampleLen, 0);
+      if (read < 12) {
+        res = { valid: false, fingerprint: '', size: st.size, filePath };
+      } else {
+        const isJpg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+        const isPng =
+          head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
+          head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a;
+        const isWebp =
+          head.slice(0, 4).toString('ascii') === 'RIFF' &&
+          head.slice(8, 12).toString('ascii') === 'WEBP';
+        if (!isJpg && !isPng && !isWebp) {
+          res = { valid: false, fingerprint: '', size: st.size, filePath };
+        } else {
+          const hash = crypto.createHash('sha1').update(String(st.size)).update(':').update(head.subarray(0, read));
+          if (st.size > 16384) {
+            const tail = Buffer.alloc(4096);
+            const tailRead = fs.readSync(fd, tail, 0, 4096, st.size - 4096);
+            if (tailRead > 0) hash.update(tail.subarray(0, tailRead));
+          }
+          res = { valid: true, fingerprint: hash.digest('hex'), size: st.size, filePath };
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (posterFingerprintCache.size > 6000) posterFingerprintCache.clear();
+    posterFingerprintCache.set(cacheKey, res);
+    return res;
   } catch (_e) {
-    return false;
+    return { valid: false, fingerprint: '', size: 0, filePath: '' };
   }
 }
 
-function itemHasValidPosterNow(item, { fast = false } = {}) {
-  if (!item) return { hasPoster: false, relinkedPath: '' };
-  if (item.custom_poster_path) {
-    const safe = path.basename(String(item.custom_poster_path).replace(/\\/g, '/'));
-    const p1 = path.join(activePostersDir, safe);
-    const p2 = path.join(POSTERS_DIR, safe);
-    const checkCentral = fast ? isFastPosterFilePresent : isValidImageFileOnDisk;
-    if (checkCentral(p1) || checkCentral(p2)) {
-      return { hasPoster: true, relinkedPath: '' };
+const GENERIC_FOLDER_POSTER_RE = /^(?:poster|cover|folder|thumb|backdrop)\.(?:jpe?g|png|webp)$/i;
+const FALLBACK_OR_ICON_POSTER_RE = /^(?:default|fallback|placeholder|no[-_]?poster|no[-_]?image|no[-_]?cover|missing|blank|empty|unknown|logo|favicon|icon|brand|section[-_]?\d*|sec[-_]?\d*|cat(?:egory)?[-_]?\d*|alkamel|straha|poster[-_]?default|thumb[-_]?default|default[-_]?poster|default[-_]?cover)(?:[-_.].*)?$/i;
+
+function isFallbackOrIconPosterName(fileName) {
+  const base = path.basename(String(fileName || '').replace(/\\/g, '/')).trim().toLowerCase();
+  if (!base) return false;
+  if (GENERIC_FOLDER_POSTER_RE.test(base)) return false;
+  if (/^(?:auto_item_|item_)\d+/i.test(base)) return false;
+  return FALLBACK_OR_ICON_POSTER_RE.test(base);
+}
+
+function normalizePosterFetchMode(rawMode) {
+  const m = String(rawMode || 'missing_only').trim().toLowerCase();
+  if (m === 'replace_inherited' || m === 'replace_fallback' || m === 'inherited') return 'replace_inherited';
+  if (m === 'force_all' || m === 'all' || m === 'refetch_all') return 'force_all';
+  return 'missing_only';
+}
+
+function buildSectionAndDefaultPosterContext(secRows) {
+  const sectionPosterBasenames = new Set();
+  const sectionPosterPaths = new Set();
+  const sectionPosterFingerprints = new Set();
+  const defaultAssetFingerprints = new Set();
+
+  const registerSectionFile = (filePath) => {
+    if (!filePath) return;
+    const norm = canonicalPathKey(normalizeDiskPath(filePath));
+    if (norm) sectionPosterPaths.add(norm);
+    const info = inspectPosterFileFast(filePath);
+    if (info.valid && info.fingerprint) {
+      sectionPosterFingerprints.add(info.fingerprint);
+    }
+  };
+
+  for (const sec of (secRows || [])) {
+    if (sec?.poster_path) {
+      const safe = path.basename(String(sec.poster_path).replace(/\\/g, '/')).trim();
+      if (safe) {
+        sectionPosterBasenames.add(safe.toLowerCase());
+        registerSectionFile(path.join(activePostersDir, safe));
+        registerSectionFile(path.join(POSTERS_DIR, safe));
+      }
+    }
+    for (const scanRoot of parseScanPaths(sec?.scan_paths_json)) {
+      const normRoot = normalizeDiskPath(scanRoot);
+      if (!normRoot || isBlockedSystemPath(normRoot)) continue;
+      for (const base of ['poster', 'cover', 'folder', 'thumb', 'backdrop']) {
+        for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
+          const cand = path.join(normRoot, `${base}${ext}`);
+          if (cachedFileExists(cand)) {
+            registerSectionFile(cand);
+          }
+        }
+      }
     }
   }
+
+  // Register bundled default/logo/icon assets so copies of app branding are never mistaken for real movie posters
+  const defaultAssetCandidates = [
+    path.join(PUBLIC_DIR, 'assets', 'logo.png'),
+    path.join(PUBLIC_DIR, 'assets', 'img', 'logo.png'),
+    path.join(PUBLIC_DIR, 'assets', 'img', 'alkamel-logo.png'),
+    path.join(PUBLIC_DIR, 'assets', 'img', 'default-poster.jpg'),
+    path.join(PUBLIC_DIR, 'assets', 'img', 'default-poster.png'),
+    path.join(PUBLIC_DIR, 'assets', 'img', 'default-poster.webp'),
+    path.join(PUBLIC_DIR, 'favicon.png')
+  ];
+  for (const assetPath of defaultAssetCandidates) {
+    const info = inspectPosterFileFast(assetPath);
+    if (info.valid && info.fingerprint) {
+      defaultAssetFingerprints.add(info.fingerprint);
+    }
+  }
+
+  return {
+    sectionPosterBasenames,
+    sectionPosterPaths,
+    sectionPosterFingerprints,
+    defaultAssetFingerprints
+  };
+}
+
+function resolveItemActivePosterFile(item, { fast = false } = {}) {
+  if (!item) return { valid: false, sourceType: '', filePath: '', fingerprint: '', relinkedPath: '' };
+
+  if (item.custom_poster_path) {
+    const safe = path.basename(String(item.custom_poster_path).replace(/\\/g, '/')).trim();
+    if (safe) {
+      const p1 = path.join(activePostersDir, safe);
+      const info1 = inspectPosterFileFast(p1);
+      if (info1.valid) {
+        return { valid: true, sourceType: 'custom', filePath: p1, fingerprint: info1.fingerprint, relinkedPath: '' };
+      }
+      const p2 = path.join(POSTERS_DIR, safe);
+      if (p2 !== p1) {
+        const info2 = inspectPosterFileFast(p2);
+        if (info2.valid) {
+          return { valid: true, sourceType: 'custom', filePath: p2, fingerprint: info2.fingerprint, relinkedPath: '' };
+        }
+      }
+    }
+  }
+
   const selectedCand = String(item.selected_poster_path || '').trim();
   if (selectedCand) {
-    const okSel = fast ? cachedFileExists(selectedCand) : isValidImageFileOnDisk(selectedCand);
-    if (okSel) return { hasPoster: true, relinkedPath: '' };
+    const infoSel = inspectPosterFileFast(selectedCand);
+    if (infoSel.valid) {
+      return { valid: true, sourceType: 'selected', filePath: selectedCand, fingerprint: infoSel.fingerprint, relinkedPath: '' };
+    }
   }
+
   const diskCand = String(item.disk_poster_path || '').trim();
   if (diskCand && diskCand !== selectedCand) {
-    const okDisk = fast ? cachedFileExists(diskCand) : isValidImageFileOnDisk(diskCand);
-    if (okDisk) return { hasPoster: true, relinkedPath: '' };
+    const infoDisk = inspectPosterFileFast(diskCand);
+    if (infoDisk.valid) {
+      return { valid: true, sourceType: 'disk', filePath: diskCand, fingerprint: infoDisk.fingerprint, relinkedPath: '' };
+    }
   }
+
   if (!fast) {
     const localFound = findLocalDiskPosterNearItem(item);
     if (localFound) {
-      return { hasPoster: true, relinkedPath: localFound };
+      const infoLoc = inspectPosterFileFast(localFound);
+      if (infoLoc.valid) {
+        return { valid: true, sourceType: 'local', filePath: localFound, fingerprint: infoLoc.fingerprint, relinkedPath: localFound };
+      }
     }
   }
-  return { hasPoster: false, relinkedPath: '' };
+
+  return { valid: false, sourceType: '', filePath: '', fingerprint: '', relinkedPath: '' };
+}
+
+function classifyItemPosterStatus(item, _sectionRow, ctx, { fast = false, duplicatePaths = null, duplicateFingerprints = null } = {}) {
+  const active = resolveItemActivePosterFile(item, { fast });
+  if (!active.valid) {
+    return {
+      status: 'missing',
+      reason: 'no_valid_image',
+      resolvedPath: '',
+      fingerprint: '',
+      relinkedPath: '',
+      sourceType: ''
+    };
+  }
+
+  const normKey = canonicalPathKey(normalizeDiskPath(active.filePath));
+  const baseName = path.basename(String(active.filePath || '').replace(/\\/g, '/')).trim().toLowerCase();
+  const customBase = item.custom_poster_path
+    ? path.basename(String(item.custom_poster_path).replace(/\\/g, '/')).trim().toLowerCase()
+    : '';
+
+  // 1) Matches any section poster (same filename, same disk path, or identical image bytes)
+  if (ctx) {
+    if (customBase && ctx.sectionPosterBasenames.has(customBase)) {
+      return { status: 'inherited_or_fallback', reason: 'matches_section_poster', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+    }
+    if (normKey && ctx.sectionPosterPaths.has(normKey)) {
+      return { status: 'inherited_or_fallback', reason: 'matches_section_poster_path', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+    }
+    if (active.fingerprint && ctx.sectionPosterFingerprints.has(active.fingerprint)) {
+      return { status: 'inherited_or_fallback', reason: 'matches_section_poster_content', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+    }
+    if (active.fingerprint && ctx.defaultAssetFingerprints.has(active.fingerprint)) {
+      return { status: 'inherited_or_fallback', reason: 'matches_default_asset', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+    }
+  }
+
+  // 2) Filename indicates a default/fallback/icon/section placeholder image
+  if (isFallbackOrIconPosterName(baseName) || (customBase && isFallbackOrIconPosterName(customBase))) {
+    return { status: 'inherited_or_fallback', reason: 'default_or_icon_filename', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+  }
+
+  // 3) Disk poster inherited from a parent/section directory instead of item's own folder/sidecar
+  if (active.sourceType === 'selected' || active.sourceType === 'disk') {
+    const itemFull = normalizeDiskPath(item.full_path || '');
+    const posterNorm = normalizeDiskPath(active.filePath);
+    if (itemFull && posterNorm) {
+      if (item.item_type === 'folder' || item.item_type === 'movie') {
+        if (!isPathInsideRoot(posterNorm, itemFull)) {
+          return { status: 'inherited_or_fallback', reason: 'inherited_parent_poster', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+        }
+      } else if (item.item_type === 'video') {
+        if (GENERIC_FOLDER_POSTER_RE.test(baseName)) {
+          return { status: 'inherited_or_fallback', reason: 'inherited_folder_poster', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+        }
+      }
+    }
+  }
+
+  // 4) Exact same poster path or image bytes duplicated across multiple distinct titles (bulk fallback copy)
+  if (duplicatePaths && normKey && duplicatePaths.has(normKey)) {
+    return { status: 'inherited_or_fallback', reason: 'duplicate_shared_poster', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+  }
+  if (duplicateFingerprints && active.fingerprint && duplicateFingerprints.has(active.fingerprint)) {
+    return { status: 'inherited_or_fallback', reason: 'duplicate_shared_poster_content', resolvedPath: active.filePath, fingerprint: active.fingerprint, relinkedPath: active.relinkedPath, sourceType: active.sourceType };
+  }
+
+  return {
+    status: 'valid_own',
+    reason: 'unique_valid_poster',
+    resolvedPath: active.filePath,
+    fingerprint: active.fingerprint,
+    relinkedPath: active.relinkedPath,
+    sourceType: active.sourceType
+  };
+}
+
+function itemHasValidPosterNow(item, { fast = false, sectionRow = null, posterCtx = null, replaceInherited = false, duplicatePaths = null, duplicateFingerprints = null } = {}) {
+  const cls = classifyItemPosterStatus(item, sectionRow, posterCtx, { fast, duplicatePaths, duplicateFingerprints });
+  const hasPoster = replaceInherited ? cls.status === 'valid_own' : cls.status !== 'missing';
+  return {
+    hasPoster,
+    status: cls.status,
+    reason: cls.reason,
+    resolvedPath: cls.resolvedPath,
+    fingerprint: cls.fingerprint,
+    relinkedPath: cls.relinkedPath
+  };
+}
+
+const EPISODE_TITLE_RE = /(?:^|[\s._\-\(\[])(?:الحلقة|حلقة|ح\s*\d{1,3}|ep\.?\s*\d{1,3}|episode\s*\d{1,3}|s\d{1,2}\s*e\d{1,3}|e\d{1,3})(?=$|[\s._\-\)\]])|^\d{1,3}$/i;
+const SERIES_PARENT_RE = /مسلسل|موسم|الموسم|انمي|أنمي|رمضان|season|series|anime/i;
+const SEASON_SUBFOLDER_RE = /^(?:(?:الموسم|موسم|الجزء|جزء)\s*\d+|season\s*\d+|s\d{1,2}|cd\s*\d+|disc\s*\d+|extras?|samples?)$/i;
+
+function isSkippedEpisodeOrSeasonItem(row, sec, rowById) {
+  if (!row || !row.parent_item_id) return false;
+  if (row.item_type === 'movie') return false;
+  const secType = String(sec?.section_type || '').toLowerCase();
+  const titleStr = String(row.custom_title || row.title || row.raw_name || '').trim();
+  const parentRow = rowById.get(Number(row.parent_item_id)) || null;
+  const parentTitle = String(parentRow?.custom_title || parentRow?.title || parentRow?.raw_name || '').trim();
+
+  if (row.item_type === 'video') {
+    // Skip episodes inside series sections, episode-numbered files, or videos inside a series/season folder
+    if (secType === 'series') return true;
+    if (EPISODE_TITLE_RE.test(titleStr)) return true;
+    if (parentTitle && SERIES_PARENT_RE.test(parentTitle)) return true;
+    // Allow standalone movie video files inside category/year subfolders (e.g. افلام اجنبي/2026/Agent Shaan Elite Pursuit (2026).mp4)
+    return false;
+  }
+
+  if (row.item_type === 'folder') {
+    // Skip pure Season / CD / Extras sub-folders; allow nested movie/series folders inside year/category folders
+    if (SEASON_SUBFOLDER_RE.test(titleStr)) return true;
+    if (secType === 'series' && parentTitle && SERIES_PARENT_RE.test(parentTitle)) return true;
+    return false;
+  }
+
+  return true;
 }
 
 function resolvePosterTargetSection({ sectionId, sectionSlug, sectionPath, scope } = {}) {
@@ -9181,10 +9444,12 @@ function resolvePosterTargetSection({ sectionId, sectionSlug, sectionPath, scope
   return { error: 'القسم المحدد غير موجود.' };
 }
 
-function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = false, relinkLocal = true, fast = false } = {}) {
+function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = false, relinkLocal = true, fast = false, fetchMode: rawFetchMode = 'missing_only' } = {}) {
+  const fetchMode = normalizePosterFetchMode(rawFetchMode);
   const secRows = db.prepare('SELECT * FROM sections').all();
   const secMap = new Map(secRows.map((s) => [Number(s.id), s]));
   const nonVisualTypes = new Set(['apps', 'downloads', 'articles', 'audio', 'gallery']);
+  const posterCtx = buildSectionAndDefaultPosterContext(secRows);
 
   let targetSectionIds = null;
   const rawStr = sectionIdRaw !== null && sectionIdRaw !== undefined ? String(sectionIdRaw).trim() : '';
@@ -9201,7 +9466,20 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
   }
 
   if (!targetSectionIds.length) {
-    return { missing: [], existingCount: 0, relinkedLocalCount: 0, totalEligible: 0 };
+    return {
+      fetchMode,
+      missing: [],
+      strictMissingCount: 0,
+      inheritedCount: 0,
+      validOwnCount: 0,
+      existingCount: 0,
+      relinkedLocalCount: 0,
+      totalEligible: 0,
+      inheritedSamples: [],
+      posterCtx,
+      duplicatePaths: new Set(),
+      duplicateFingerprints: new Set()
+    };
   }
 
   const ph = targetSectionIds.map(() => '?').join(', ');
@@ -9215,36 +9493,102 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
     ORDER BY latest_activity_ms DESC, id DESC
   `).all(...targetSectionIds);
 
-  const missing = [];
+  const rowById = new Map(rows.map((r) => [Number(r.id), r]));
+  const eligibleRows = [];
+  for (const row of rows) {
+    const sec = secMap.get(Number(row.section_id)) || null;
+    if (!includeEpisodes && isSkippedEpisodeOrSeasonItem(row, sec, rowById)) {
+      continue;
+    }
+    const displayTitle = String(row.custom_title || row.title || row.raw_name || '').trim();
+    if (!displayTitle) continue;
+    eligibleRows.push({ row, sec, displayTitle });
+  }
+
+  // Pass 1: Detect shared/duplicated poster paths or byte fingerprints used across >= 2 distinct titles
+  const pathTitleGroups = new Map();
+  const fpTitleGroups = new Map();
+  const initialActiveById = new Map();
+  for (const entry of eligibleRows) {
+    const active = resolveItemActivePosterFile(entry.row, { fast });
+    initialActiveById.set(entry.row.id, active);
+    if (!active.valid) continue;
+    const cleanedCore = cleanMediaTitleForPosterSearch(entry.displayTitle).coreTitle.toLowerCase();
+    const titleSig = cleanedCore.split(' ').slice(0, 2).join(' ') || entry.displayTitle.toLowerCase();
+    const normKey = canonicalPathKey(normalizeDiskPath(active.filePath));
+    if (normKey) {
+      if (!pathTitleGroups.has(normKey)) pathTitleGroups.set(normKey, new Set());
+      pathTitleGroups.get(normKey).add(titleSig);
+    }
+    if (active.fingerprint) {
+      if (!fpTitleGroups.has(active.fingerprint)) fpTitleGroups.set(active.fingerprint, new Set());
+      fpTitleGroups.get(active.fingerprint).add(titleSig);
+    }
+  }
+  const duplicatePaths = new Set();
+  for (const [k, set] of pathTitleGroups.entries()) {
+    if (set.size >= 2) duplicatePaths.add(k);
+  }
+  const duplicateFingerprints = new Set();
+  for (const [k, set] of fpTitleGroups.entries()) {
+    if (set.size >= 2) duplicateFingerprints.add(k);
+  }
+
+  // Pass 2: Classify every eligible item cleanly into missing / inherited_or_fallback / valid_own
+  const targets = [];
+  const inheritedSamples = [];
+  let strictMissingCount = 0;
+  let inheritedCount = 0;
+  let validOwnCount = 0;
   let existingCount = 0;
   let relinkedLocalCount = 0;
   const relinkUpdates = [];
 
-  for (const row of rows) {
-    const isTopLevel = !row.parent_item_id;
-    // Target movies, top-level videos, and top-level series/movie folders by default
-    if (!includeEpisodes && !isTopLevel && row.item_type !== 'movie') {
-      continue;
+  for (const { row, sec, displayTitle } of eligibleRows) {
+    const cls = classifyItemPosterStatus(row, sec, posterCtx, {
+      fast,
+      duplicatePaths,
+      duplicateFingerprints
+    });
+
+    if (cls.status === 'missing') {
+      strictMissingCount += 1;
+    } else if (cls.status === 'inherited_or_fallback') {
+      inheritedCount += 1;
+      if (inheritedSamples.length < 8) {
+        inheritedSamples.push({
+          id: Number(row.id),
+          title: displayTitle,
+          cleanedTitle: cleanMediaTitleForPosterSearch(displayTitle).coreTitle,
+          reason: cls.reason
+        });
+      }
+    } else {
+      validOwnCount += 1;
     }
-    const sec = secMap.get(Number(row.section_id)) || null;
-    const check = itemHasValidPosterNow(row, { fast });
-    if (check.hasPoster) {
+
+    const shouldTarget =
+      fetchMode === 'force_all'
+        ? true
+        : (fetchMode === 'replace_inherited'
+          ? (cls.status === 'missing' || cls.status === 'inherited_or_fallback')
+          : cls.status === 'missing');
+
+    if (!shouldTarget) {
       existingCount += 1;
-      if (relinkLocal && check.relinkedPath && row.disk_poster_path !== check.relinkedPath) {
-        relinkUpdates.push({ id: row.id, path: check.relinkedPath });
+      if (relinkLocal && cls.relinkedPath && row.disk_poster_path !== cls.relinkedPath) {
+        relinkUpdates.push({ id: row.id, path: cls.relinkedPath });
         relinkedLocalCount += 1;
       }
       continue;
     }
 
     const secType = String(sec?.section_type || '').toLowerCase();
-    const displayTitle = String(row.custom_title || row.title || row.raw_name || '').trim();
-    if (!displayTitle) continue;
     const isSeries =
       row.item_type === 'folder' &&
       (secType === 'series' || /مسلسل|موسم|انمي|أنمي|رمضان|series|anime/i.test(`${displayTitle} ${sec?.name || ''}`));
 
-    missing.push({
+    targets.push({
       id: Number(row.id),
       sectionId: Number(row.section_id),
       sectionRow: sec,
@@ -9254,6 +9598,9 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
       custom_poster_path: row.custom_poster_path || '',
       disk_poster_path: row.disk_poster_path || '',
       selected_poster_path: row.selected_poster_path || '',
+      posterStatus: cls.status,
+      posterReason: cls.reason,
+      isReplacingExisting: cls.status !== 'missing',
       isSeries
     });
   }
@@ -9268,10 +9615,18 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
   }
 
   return {
-    missing,
+    fetchMode,
+    missing: targets,
+    strictMissingCount,
+    inheritedCount,
+    validOwnCount,
     existingCount,
     relinkedLocalCount,
-    totalEligible: missing.length + existingCount
+    totalEligible: targets.length + existingCount,
+    inheritedSamples,
+    posterCtx,
+    duplicatePaths,
+    duplicateFingerprints
   };
 }
 
@@ -9294,6 +9649,7 @@ function serializePosterFetchJob(job) {
   return {
     jobId: job.jobId,
     status: job.status,
+    fetchMode: job.fetchMode || 'missing_only',
     sectionId: job.sectionId,
     sectionName: job.sectionName,
     saveMode: job.saveMode,
@@ -9301,6 +9657,7 @@ function serializePosterFetchJob(job) {
     processed: job.processed,
     total: job.total,
     fetched: job.fetched,
+    replacedInherited: job.replacedInherited || 0,
     skippedExisting: job.skippedExisting,
     relinkedLocal: job.relinkedLocal,
     failed: job.failed,
@@ -9331,22 +9688,30 @@ app.get('/api/admin/posters/missing-summary', requireAdminAuth, (req, res) => {
     sectionPath: req.query?.sectionPath
   });
   if (target.error) return res.status(404).json({ error: target.error });
-  const summary = collectPosterFetchTargets(target.sectionId, { relinkLocal: false, fast: true });
+  const fetchMode = normalizePosterFetchMode(req.query?.fetchMode);
+  const summary = collectPosterFetchTargets(target.sectionId, { relinkLocal: false, fast: true, fetchMode });
   if (summary.error) return res.status(404).json({ error: summary.error });
   const activeJob = activePosterFetchJobId ? posterFetchJobs.get(activePosterFetchJobId) : null;
   return res.json({
     ok: true,
     scope: target.isAll ? 'all' : 'section',
+    fetchMode,
     sectionId: target.sectionId,
     sectionName: target.sectionName,
     missingCount: summary.missing.length,
+    strictMissingCount: summary.strictMissingCount,
+    inheritedCount: summary.inheritedCount,
+    validOwnCount: summary.validOwnCount,
     existingCount: summary.existingCount,
     totalEligible: summary.totalEligible,
     sampleTitles: summary.missing.slice(0, 8).map((m) => ({
       id: m.id,
       title: m.title,
-      cleanedTitle: cleanMediaTitleForPosterSearch(m.title).coreTitle
+      cleanedTitle: cleanMediaTitleForPosterSearch(m.title).coreTitle,
+      posterStatus: m.posterStatus,
+      posterReason: m.posterReason
     })),
+    inheritedSamples: summary.inheritedSamples || [],
     activeJob: activeJob && !activeJob.done ? serializePosterFetchJob(activeJob) : null
   });
 });
@@ -9387,19 +9752,31 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
   const sectionName = target.sectionName;
   const rawSaveMode = String(req.body?.saveMode || 'both').trim().toLowerCase();
   const saveMode = ['central', 'folder', 'both'].includes(rawSaveMode) ? rawSaveMode : 'both';
+  const fetchMode = normalizePosterFetchMode(req.body?.fetchMode);
   const maxItems = Math.min(500, Math.max(1, Number.parseInt(req.body?.limit || '200', 10) || 200));
 
-  const targets = collectPosterFetchTargets(sectionIdRaw, { relinkLocal: false, fast: true });
+  const targets = collectPosterFetchTargets(sectionIdRaw, { relinkLocal: false, fast: true, fetchMode });
   if (targets.error) return res.status(404).json({ error: targets.error });
 
   const queue = targets.missing.slice(0, maxItems);
   const jobId = `pfetch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const abortController = new AbortController();
 
+  const emptyMsg = fetchMode === 'missing_only' && targets.inheritedCount > 0
+    ? `لا توجد عناصر فارغة تماماً، لكن تم رصد ${targets.inheritedCount} عنصر بصورة موروثة من القسم/افتراضية — يمكنك اختيار وضع "استبدال الصور الموروثة من القسم/الافتراضية" لتحديثها.`
+    : `جميع العناصر (${targets.existingCount}) تملك صوراً خاصة صالحة بالفعل — لا توجد صور تحتاج جلباً.`;
+
+  const startMsg = fetchMode === 'replace_inherited'
+    ? `بدء جلب واستبدال الصور المفقودة والموروثة (${queue.length} عنصر من «${sectionName}»)...`
+    : (fetchMode === 'force_all'
+      ? `بدء إعادة جلب صور النطاق بالكامل (${queue.length} عنصر من «${sectionName}»)...`
+      : `بدء جلب الصور المفقودة (${queue.length} عنصر من «${sectionName}»)...`);
+
   const job = {
     jobId,
     status: queue.length === 0 ? 'done' : 'running',
     scope: target.isAll ? 'all' : 'section',
+    fetchMode,
     sectionId: sectionIdRaw,
     sectionName,
     saveMode,
@@ -9407,15 +9784,14 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
     processed: 0,
     total: queue.length,
     fetched: 0,
+    replacedInherited: 0,
     skippedExisting: targets.existingCount,
     relinkedLocal: targets.relinkedLocalCount,
     failed: 0,
     folderSaved: 0,
     centralSaved: 0,
     currentTitle: '',
-    message: queue.length === 0
-      ? `جميع العناصر (${targets.existingCount}) تملك صوراً صالحة بالفعل — لا توجد صور مفقودة.`
-      : `بدء جلب الصور المفقودة (${queue.length} عنصر من «${sectionName}»)...`,
+    message: queue.length === 0 ? emptyMsg : startMsg,
     done: queue.length === 0,
     cancelled: false,
     offlineDetected: false,
@@ -9443,6 +9819,9 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
   const tmdbApiKey = getSetting(db, 'tmdb_api_key', '') || process.env.TMDB_API_KEY || '';
   const omdbApiKey = getSetting(db, 'omdb_api_key', '') || process.env.OMDB_API_KEY || '';
   const fetchHooks = serverRuntime.posterFetchOptions || {};
+  const jobPosterCtx = targets.posterCtx;
+  const jobDupPaths = targets.duplicatePaths;
+  const jobDupFingerprints = targets.duplicateFingerprints;
 
   setImmediate(async () => {
     let consecutiveOffline = 0;
@@ -9472,20 +9851,29 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
         }
 
         const item = queue[i];
-        // Deep check inside background worker (finds existing local poster on disk without blocking HTTP response)
-        const deepLocalCheck = itemHasValidPosterNow(item, { fast: false });
-        if (deepLocalCheck.hasPoster) {
-          if (deepLocalCheck.relinkedPath && item.disk_poster_path !== deepLocalCheck.relinkedPath) {
-            relinkDiskStmt.run(deepLocalCheck.relinkedPath, item.id);
-            job.relinkedLocal += 1;
-            newlyFetchedSinceFlush += 1;
+        // Deep check inside background worker (respects fetchMode: missing_only / replace_inherited / force_all)
+        if (fetchMode !== 'force_all') {
+          const deepCheck = itemHasValidPosterNow(item, {
+            fast: false,
+            sectionRow: item.sectionRow,
+            posterCtx: jobPosterCtx,
+            replaceInherited: fetchMode === 'replace_inherited',
+            duplicatePaths: jobDupPaths,
+            duplicateFingerprints: jobDupFingerprints
+          });
+          if (deepCheck.hasPoster) {
+            if (deepCheck.relinkedPath && item.disk_poster_path !== deepCheck.relinkedPath) {
+              relinkDiskStmt.run(deepCheck.relinkedPath, item.id);
+              job.relinkedLocal += 1;
+              newlyFetchedSinceFlush += 1;
+            }
+            job.skippedExisting += 1;
+            job.processed = i + 1;
+            job.percent = Math.min(98, Math.max(4, Math.round((job.processed / queue.length) * 96)));
+            job.updatedAt = Date.now();
+            pushLog({ title: item.title, status: 'ok', note: 'تم تخطي العنصر (يملك صورة خاصة صالحة)' });
+            continue;
           }
-          job.skippedExisting += 1;
-          job.processed = i + 1;
-          job.percent = Math.min(98, Math.max(4, Math.round((job.processed / queue.length) * 96)));
-          job.updatedAt = Date.now();
-          pushLog({ title: item.title, status: 'ok', note: 'تم تخطي العنصر (يملك صورة محلية صالحة)' });
-          continue;
         }
 
         const cleanedInfo = cleanMediaTitleForPosterSearch(item.title);
@@ -9550,6 +9938,7 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
         const freshRow = db.prepare('SELECT id, custom_poster_path, disk_poster_path, selected_poster_path FROM library_items WHERE id = ?').get(item.id);
         if (!freshRow) continue;
 
+        const isReplacing = Boolean(item.isReplacingExisting || fetchMode !== 'missing_only');
         let savedCentralFile = freshRow.custom_poster_path || '';
         if (savedCentralFile) {
           const safeOld = path.basename(String(savedCentralFile).replace(/\\/g, '/'));
@@ -9569,7 +9958,11 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
             try {
               writeBufferAtomically(folderTarget, resFetch.buffer);
               savedFolderPath = folderTarget;
-              if (!savedSelectedPath) savedSelectedPath = folderTarget;
+              savedSelectedPath = folderTarget;
+              // When replacing an old/section poster in 'folder'-only mode, clear custom_poster_path so it doesn't shadow the new folder cover
+              if (saveMode === 'folder' && isReplacing) {
+                savedCentralFile = '';
+              }
               job.folderSaved += 1;
               wroteAny = true;
             } catch (_writeErr) {
@@ -9597,12 +9990,23 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
         if (wroteAny) {
           updPosterStmt.run(savedCentralFile, savedFolderPath, savedSelectedPath, item.id);
           job.fetched += 1;
+          if (item.posterStatus === 'inherited_or_fallback') {
+            job.replacedInherited += 1;
+          }
           newlyFetchedSinceFlush += 1;
+          const stageHint = resFetch.matchedStage && resFetch.matchedStage >= 3 && resFetch.matchedQuery
+            ? ` (المرحلة ${resFetch.matchedStage}: ${resFetch.matchedQuery})`
+            : '';
+          const baseNote = folderFallbackNeeded
+            ? 'تم الحفظ في البوسترات المركزية (المجلد للقراءة فقط)'
+            : (item.posterStatus === 'inherited_or_fallback'
+              ? 'تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد'
+              : 'تم التحميل والحفظ بنجاح');
           pushLog({
             title: item.title,
             status: 'ok',
             source: resFetch.source || 'web',
-            note: folderFallbackNeeded ? 'تم الحفظ في البوسترات المركزية (المجلد للقراءة فقط)' : 'تم التحميل والحفظ بنجاح'
+            note: `${baseNote}${stageHint}`
           });
           // Periodically bump portal cache & asset revision so Theme 3 updates progressively
           if (newlyFetchedSinceFlush >= 3) {
@@ -9624,7 +10028,8 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
 
       if (!job.cancelled && !job.offlineDetected) {
         job.status = 'done';
-        job.message = `اكتمل جلب الصور — تم تنزيل ${job.fetched} صورة جديدة، تخطي ${job.skippedExisting} صورة صالحة، تعذر العثور على ${job.failed}.`;
+        const replacedNote = job.replacedInherited > 0 ? ` (منها ${job.replacedInherited} استبدال لصورة قسم/افتراضية)` : '';
+        job.message = `اكتمل جلب الصور — تم تنزيل ${job.fetched} صورة جديدة${replacedNote}، تخطي ${job.skippedExisting} صورة خاصة صالحة، تعذر العثور على ${job.failed}.`;
       }
       job.percent = 100;
       job.currentTitle = '';
@@ -9636,7 +10041,7 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
           db,
           actorName,
           'جلب صور المحتوى تلقائياً',
-          `القسم: ${sectionName} | وضع الحفظ: ${saveMode} | تم جلب: ${job.fetched} | داخل المجلد: ${job.folderSaved} | مركزي: ${job.centralSaved} | تخطي: ${job.skippedExisting} | لم يُعثر: ${job.failed}`
+          `القسم: ${sectionName} | الوضع: ${fetchMode} | وضع الحفظ: ${saveMode} | تم جلب: ${job.fetched} | استبدال موروثة: ${job.replacedInherited} | داخل المجلد: ${job.folderSaved} | مركزي: ${job.centralSaved} | تخطي: ${job.skippedExisting} | لم يُعثر: ${job.failed}`
         );
       } catch (_logErr) { /* non-fatal */ }
     } catch (err) {

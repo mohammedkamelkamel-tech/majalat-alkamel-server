@@ -1164,26 +1164,37 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
     }
   } else {
     const httpOpts = { timeoutMs, allowLocalhost, signal };
+    const triedProviderQueries = new Set();
+    const enqueueProvider = (list, key, fn) => {
+      if (triedProviderQueries.has(key)) return;
+      triedProviderQueries.add(key);
+      list.push(fn);
+    };
+
     for (const st of stages) {
       if (signal && signal.aborted) return { ok: false, reason: 'ABORTED', cleaned };
       const q = st.query;
+      const qLow = q.toLowerCase();
+      const yKey = st.year || '';
       const hasArabic = /[\u0600-\u06FF]/.test(q);
       const providers = [];
 
       if (tmdbApiKey) {
-        providers.push(() => searchTmdbCandidates(q, isSeries, tmdbApiKey, httpOpts, st.year, cleaned.coreTitle));
+        enqueueProvider(providers, `tmdb:${qLow}:${yKey}`, () => searchTmdbCandidates(q, isSeries, tmdbApiKey, httpOpts, st.year, cleaned.coreTitle));
       }
       if (omdbApiKey) {
-        providers.push(() => searchOmdbCandidates(q, isSeries, omdbApiKey, httpOpts, st.year, cleaned.coreTitle));
+        enqueueProvider(providers, `omdb:${qLow}:${yKey}`, () => searchOmdbCandidates(q, isSeries, omdbApiKey, httpOpts, st.year, cleaned.coreTitle));
       }
       if (hasArabic) {
-        providers.push(() => searchWikipediaCandidates(q, isSeries, httpOpts, cleaned.coreTitle));
-        providers.push(() => searchItunesCandidates(st.year ? st.queryWithYear : q, isSeries, httpOpts, cleaned.coreTitle));
+        enqueueProvider(providers, `wiki:${qLow}`, () => searchWikipediaCandidates(q, isSeries, httpOpts, cleaned.coreTitle));
+        enqueueProvider(providers, `itunes:${(st.year ? st.queryWithYear : q).toLowerCase()}`, () => searchItunesCandidates(st.year ? st.queryWithYear : q, isSeries, httpOpts, cleaned.coreTitle));
       } else {
-        providers.push(() => searchImdbSuggestionCandidates(q, isSeries, httpOpts, cleaned.coreTitle));
-        providers.push(() => searchItunesCandidates(st.year ? st.queryWithYear : q, isSeries, httpOpts, cleaned.coreTitle));
-        if (isSeries) providers.push(() => searchTvMazeCandidates(q, httpOpts, cleaned.coreTitle));
-        providers.push(() => searchWikipediaCandidates(q, isSeries, httpOpts, cleaned.coreTitle));
+        enqueueProvider(providers, `imdb:${qLow}`, () => searchImdbSuggestionCandidates(q, isSeries, httpOpts, cleaned.coreTitle));
+        enqueueProvider(providers, `itunes:${(st.year ? st.queryWithYear : q).toLowerCase()}`, () => searchItunesCandidates(st.year ? st.queryWithYear : q, isSeries, httpOpts, cleaned.coreTitle));
+        if (isSeries) {
+          enqueueProvider(providers, `tvmaze:${qLow}`, () => searchTvMazeCandidates(q, httpOpts, cleaned.coreTitle));
+        }
+        enqueueProvider(providers, `wiki:${qLow}`, () => searchWikipediaCandidates(q, isSeries, httpOpts, cleaned.coreTitle));
       }
 
       const stageHits = [];

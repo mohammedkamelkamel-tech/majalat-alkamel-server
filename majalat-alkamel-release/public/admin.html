@@ -2692,7 +2692,7 @@
     </div>
 
     <div style="font-size:12.5px; color:var(--muted); margin-bottom:14px; line-height:1.6;">
-      تقوم الأداة بتنظيف أسماء الأفلام والمسلسلات (إزالة السنوات مثل 2026 والأقواس والرموز) والبحث عن الغلاف عند توفر اتصال إنترنت على السيرفر، مع تخطي العناصر التي تملك صورة صالحة مسبقاً وتحديث الواجهة تلقائياً.
+      تقوم الأداة بتنظيف أسماء الأفلام والمسلسلات (البحث التدريجي: الاسم مع السنة، ثم بدون السنة، ثم اختصار العنوان) وتنزيل الغلاف عند توفر إنترنت على السيرفر، مع تخطي أغلفة الأفلام الخاصة الصالحة افتراضياً وتحديث الواجهة تلقائياً.
     </div>
 
     <div class="field">
@@ -2701,6 +2701,18 @@
         <option value="all" data-section-id="all" data-section-slug="all" data-section-path="">جميع الأقسام (المكتبة بالكامل)</option>
       </select>
       <div id="pfSectionsStatus" style="display:none; margin-top:6px; font-size:11.5px; color:#94a3b8; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;"></div>
+    </div>
+
+    <div class="field">
+      <label for="pfFetchMode">وضع الجلب والتخطي</label>
+      <select id="pfFetchMode" class="select" onchange="onPosterFetchModeChanged()">
+        <option value="missing_only" selected>الوضع الآمن (الافتراضي): جلب العناصر بدون صورة فقط — تخطي جميع الصور الصالحة</option>
+        <option value="replace_inherited">استبدال الصور الموروثة من القسم / الافتراضية / المكررة فقط (يحافظ على أغلفة الأفلام الخاصة)</option>
+        <option value="force_all">إعادة جلب شاملة لجميع عناصر النطاق المختار (تُستبدل فقط عند إيجاد غلاف جديد صالح)</option>
+      </select>
+      <div id="pfFetchModeHint" style="font-size:11.5px; color:var(--dim); margin-top:4px;">
+        ✅ تخطي العناصر التي تملك صورة صالحة مفعّل افتراضياً لحماية أغلفة الأفلام الصحيحة.
+      </div>
     </div>
 
     <div id="pfSummaryBox" style="margin:10px 0 14px; padding:10px 12px; border-radius:10px; background:rgba(14,165,233,0.10); border:1px solid rgba(56,189,248,0.28); font-size:12.5px; color:#e2e8f0;">
@@ -4547,6 +4559,7 @@
         <span style="color:#38bdf8;">داخل المجلد: <strong>${folderSaved}</strong></span>
         <span style="color:#c4b5fd;">مركزي: <strong>${centralSaved}</strong></span>
         <span style="color:#94a3b8;">تخطي (تملك صورة): <strong>${skipped}</strong></span>
+        ${Number(job.replacedInherited || 0) > 0 ? `<span style="color:#c4b5fd;">استبدال موروثة: <strong>${Number(job.replacedInherited)}</strong></span>` : ''}
         <span style="color:#fbbf24;">لم يُعثر: <strong>${failed}</strong></span>
       `;
     }
@@ -4835,31 +4848,102 @@
     await refreshPosterFetchSummary();
   }
 
+  function getSelectedPosterFetchMode() {
+    const el = document.getElementById('pfFetchMode');
+    const val = el ? String(el.value || 'missing_only').trim().toLowerCase() : 'missing_only';
+    return ['missing_only', 'replace_inherited', 'force_all'].includes(val) ? val : 'missing_only';
+  }
+
+  function updatePosterFetchModeUi() {
+    const mode = getSelectedPosterFetchMode();
+    const hint = document.getElementById('pfFetchModeHint');
+    const startBtn = document.getElementById('pfStartBtn');
+    if (hint) {
+      if (mode === 'replace_inherited') {
+        hint.style.color = '#c4b5fd';
+        hint.textContent = '🔄 سيتم استبدال الصور الموروثة من القسم أو الأيقونات الافتراضية أو المكررة فقط، مع الإبقاء على أغلفة الأفلام الخاصة الصالحة دون مساس.';
+      } else if (mode === 'force_all') {
+        hint.style.color = '#fbbf24';
+        hint.textContent = '⚠️ سيتم إعادة البحث عن جميع عناصر النطاق المختار، ولن تُحذف أي صورة حالية إلا إذا تم تنزيل غلاف جديد صالح والتحقق منه.';
+      } else {
+        hint.style.color = 'var(--dim)';
+        hint.textContent = '✅ تخطي العناصر التي تملك صورة صالحة مفعّل افتراضياً لحماية أغلفة الأفلام الصحيحة.';
+      }
+    }
+    if (startBtn && !activePosterFetchJobId) {
+      if (mode === 'replace_inherited') {
+        startBtn.textContent = '🔄 بدء استبدال صور الأقسام والصور المفقودة';
+      } else if (mode === 'force_all') {
+        startBtn.textContent = '🔄 بدء إعادة جلب صور النطاق بالكامل';
+      } else {
+        startBtn.textContent = '🖼️ بدء جلب الصور المفقودة من الإنترنت';
+      }
+    }
+  }
+
+  function onPosterFetchModeChanged() {
+    updatePosterFetchModeUi();
+    refreshPosterFetchSummary();
+  }
+
+  function switchPosterFetchMode(mode) {
+    const el = document.getElementById('pfFetchMode');
+    if (el && ['missing_only', 'replace_inherited', 'force_all'].includes(mode)) {
+      el.value = mode;
+      updatePosterFetchModeUi();
+      refreshPosterFetchSummary();
+    }
+  }
+
   async function refreshPosterFetchSummary() {
     const box = document.getElementById('pfSummaryBox');
     if (!box) return;
     const reqId = ++posterFetchSummaryReqSeq;
     const target = getSelectedPosterSectionTarget();
-    box.innerHTML = 'جاري حساب العناصر التي تفتقر إلى صورة...';
+    const fetchMode = getSelectedPosterFetchMode();
+    updatePosterFetchModeUi();
+    box.innerHTML = 'جاري فحص العناصر وصورها الحالية...';
     try {
       const params = new URLSearchParams();
       params.set('scope', target.scope);
       params.set('sectionId', String(target.sectionId));
+      params.set('fetchMode', fetchMode);
       if (target.scope === 'section' && target.sectionSlug) params.set('sectionSlug', target.sectionSlug);
       if (target.scope === 'section' && target.sectionPath) params.set('sectionPath', target.sectionPath);
       const res = await api(`/api/admin/posters/missing-summary?${params.toString()}`, { timeoutMs: 30000 });
       if (reqId !== posterFetchSummaryReqSeq) return;
       const missing = Number(res.missingCount || 0);
+      const strictMissing = Number(res.strictMissingCount ?? missing);
+      const inherited = Number(res.inheritedCount || 0);
+      const validOwn = Number(res.validOwnCount ?? res.existingCount ?? 0);
       const existing = Number(res.existingCount || 0);
       const scopeLabel = res.sectionName ? `<div style="margin-bottom:4px; font-size:11.5px; color:#7dd3fc;">النطاق المختار: <strong>${esc(res.sectionName)}</strong></div>` : '';
       const samples = Array.isArray(res.sampleTitles) && res.sampleTitles.length
         ? `<div style="margin-top:6px; font-size:11.5px; color:#94a3b8;">أمثلة سيتم تنظيف اسمها والبحث عنها: ${res.sampleTitles.slice(0, 4).map((x) => `<strong>${esc(x.cleanedTitle || x.title)}</strong>`).join(' • ')}</div>`
         : '';
-      box.innerHTML = `
-        ${scopeLabel}
-        <div>عناصر بدون صورة صالحة: <strong style="color:#fbbf24;">${missing}</strong> &nbsp;|&nbsp; عناصر تملك صورة صالحة (سيتم تخطيها): <strong style="color:#4ade80;">${existing}</strong></div>
-        ${samples}
-      `;
+
+      let statsHtml = '';
+      let quickActionHtml = '';
+      if (fetchMode === 'replace_inherited') {
+        statsHtml = `<div>عناصر مستهدفة (بدون صورة: <strong style="color:#fbbf24;">${strictMissing}</strong> + موروثة من القسم/افتراضية: <strong style="color:#c4b5fd;">${inherited}</strong>) = <strong style="color:#38bdf8;">${missing}</strong> &nbsp;|&nbsp; أغلفة خاصة محمية (تُتخطى): <strong style="color:#4ade80;">${validOwn}</strong></div>`;
+      } else if (fetchMode === 'force_all') {
+        statsHtml = `<div>إجمالي العناصر المستهدفة لإعادة الجلب: <strong style="color:#fbbf24;">${missing}</strong> <span style="font-size:11.5px; color:#94a3b8;">(منها ${strictMissing} بدون صورة، ${inherited} موروثة/افتراضية، ${validOwn} بغلاف حالي)</span></div>`;
+      } else {
+        statsHtml = `<div>عناصر بدون صورة صالحة: <strong style="color:#fbbf24;">${missing}</strong>${inherited > 0 ? ` &nbsp;|&nbsp; بصورة قسم/افتراضية/مكررة: <strong style="color:#c4b5fd;">${inherited}</strong>` : ''} &nbsp;|&nbsp; عناصر تملك صورة صالحة (سيتم تخطيها): <strong style="color:#4ade80;">${existing}</strong></div>`;
+        if (inherited > 0) {
+          const inhNames = Array.isArray(res.inheritedSamples) && res.inheritedSamples.length
+            ? ` (${res.inheritedSamples.slice(0, 2).map((x) => esc(x.cleanedTitle || x.title)).join('، ')})`
+            : '';
+          quickActionHtml = `
+            <div style="margin-top:8px; padding:8px 10px; border-radius:8px; background:rgba(139,92,246,0.16); border:1px solid rgba(167,139,250,0.38); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <span style="font-size:11.5px; color:#e9d5ff;">تم رصد <strong>${inherited}</strong> عنصر يستخدم صورة القسم أو صورة افتراضية/مكررة${inhNames}.</span>
+              <button type="button" class="btn btn-sm btn-purple" style="padding:4px 10px; font-size:11.5px;" onclick="switchPosterFetchMode('replace_inherited')">🔄 استبدال صور الأقسام/الافتراضية (${strictMissing + inherited})</button>
+            </div>
+          `;
+        }
+      }
+
+      box.innerHTML = `${scopeLabel}${statsHtml}${samples}${quickActionHtml}`;
       if (res.activeJob && !res.activeJob.done) {
         renderPosterFetchProgressUi(res.activeJob);
         pollPosterFetchJob(res.activeJob.jobId);
@@ -4877,6 +4961,11 @@
 
   async function openPosterFetchModal(preselectSectionId = null) {
     openModal('posterFetchModal');
+    const modeEl = document.getElementById('pfFetchMode');
+    if (modeEl && !activePosterFetchJobId) {
+      modeEl.value = 'missing_only';
+    }
+    updatePosterFetchModeUi();
     const desired = preselectSectionId !== null && preselectSectionId !== undefined && String(preselectSectionId).trim() !== ''
       ? String(preselectSectionId).trim()
       : 'all';
@@ -4901,17 +4990,19 @@
     const saveModeEl = document.getElementById('pfSaveMode');
     const target = getSelectedPosterSectionTarget();
     const saveMode = saveModeEl ? String(saveModeEl.value || 'both') : 'both';
+    const fetchMode = getSelectedPosterFetchMode();
 
     if (startBtn) startBtn.disabled = true;
     try {
       const payload = target.scope === 'all'
-        ? { scope: 'all', sectionId: 'all', saveMode }
+        ? { scope: 'all', sectionId: 'all', saveMode, fetchMode }
         : {
             scope: 'section',
             sectionId: target.sectionId,
             sectionSlug: target.sectionSlug,
             sectionPath: target.sectionPath,
-            saveMode
+            saveMode,
+            fetchMode
           };
       const res = await api('/api/admin/posters/auto-fetch', {
         method: 'POST',
@@ -4920,11 +5011,15 @@
       });
       if (res.job) renderPosterFetchProgressUi(res.job);
       if (res.async && res.jobId) {
-        toast('بدأ جلب الصور المفقودة في الخلفية — يمكنك متابعة العمل بحرية.');
+        toast(
+          fetchMode === 'replace_inherited'
+            ? 'بدأ جلب واستبدال صور الأقسام والصور المفقودة في الخلفية...'
+            : 'بدأ جلب الصور في الخلفية — يمكنك متابعة العمل بحرية.'
+        );
         pollPosterFetchJob(res.jobId);
       } else {
         if (startBtn) startBtn.disabled = false;
-        toast(res.job?.message || 'لا توجد صور مفقودة للتنزيل.');
+        toast(res.job?.message || 'لا توجد صور تحتاج جلباً حالياً.');
       }
     } catch (err) {
       if (startBtn) startBtn.disabled = false;

@@ -3525,8 +3525,13 @@ async function run() {
     disableSignalHandlers: true,
     quiet: true,
     posterFetchAllowLocalhost: true,
-    posterFetchProvider: async ({ cleaned }) => {
+    posterFetchProvider: async ({ cleaned, stage, query }) => {
       const q = String(cleaned?.coreTitle || '').toLowerCase();
+      const stageQ = String(query || '').toLowerCase();
+      if (stage === 3 && stageQ === 'agent shaan') {
+        return { url: `http://127.0.0.1:${mockImgPort}/poster-portrait-600x900.png`, source: 'mock-stage3-agent' };
+      }
+      if (q.includes('agent shaan')) return null;
       if (q.includes('الصحراء')) return { url: `http://127.0.0.1:${mockImgPort}/poster.jpg`, source: 'mock-jpg' };
       if (q.includes('inception')) return { url: `http://127.0.0.1:${mockImgPort}/poster.png`, source: 'mock-png' };
       if (q.includes('corrupt')) return { url: `http://127.0.0.1:${mockImgPort}/corrupt.html`, source: 'mock-bad' };
@@ -3749,6 +3754,126 @@ async function run() {
     const servedPosterRes = await httpRequest({ port: p22, reqPath: fetchedSeriesCard.posterUrl });
     assert.strictEqual(servedPosterRes.status, 200, 'Served fetched poster URL must return 200 OK');
 
+    // 22c-4. Verify Replace-Inherited / Section-Fallback Mode vs Safe Default (missing_only)
+    //        Reproduces the exact real-world bug where "Agent Shaan Elite Pursuit (2026)" had a section/fallback poster
+    //        and showed missingCount=0 in safe mode, while genuine unique covers MUST stay protected!
+    const tmpInheritMedia22 = path.join(tmpDir22, 'media_inherited');
+    fs.mkdirSync(tmpInheritMedia22, { recursive: true });
+    const sectionFallbackJpgBuf = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]),
+      Buffer.alloc(160, 0x7a)
+    ]);
+    const uniqueOwnCoverJpgBuf = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]),
+      Buffer.alloc(180, 0x5c)
+    ]);
+    // Section root poster.jpg + item with byte-identical section poster + item with its own unique valid cover
+    fs.writeFileSync(path.join(tmpInheritMedia22, 'poster.jpg'), sectionFallbackJpgBuf);
+    const agentFile22 = path.join(tmpInheritMedia22, 'Agent Shaan Elite Pursuit (2026).mp4');
+    const agentInheritedPoster22 = path.join(tmpInheritMedia22, 'Agent Shaan Elite Pursuit (2026).jpg');
+    const uniqueMovieFile22 = path.join(tmpInheritMedia22, 'RealUniqueMovie (2025).mp4');
+    const uniqueMoviePoster22 = path.join(tmpInheritMedia22, 'RealUniqueMovie (2025).jpg');
+    fs.writeFileSync(agentFile22, Buffer.alloc(64, 11));
+    fs.writeFileSync(agentInheritedPoster22, sectionFallbackJpgBuf);
+    fs.writeFileSync(uniqueMovieFile22, Buffer.alloc(64, 12));
+    fs.writeFileSync(uniqueMoviePoster22, uniqueOwnCoverJpgBuf);
+
+    const secReplace22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'أفلام أجنبي اختبار استبدال الموروثة',
+        sectionType: 'movies',
+        autoScanEnabled: true,
+        scanPaths: [tmpInheritMedia22],
+        syncNow: true
+      })
+    });
+    assert.strictEqual(secReplace22.status, 201, `SecReplace22 create failed: ${secReplace22.body}`);
+    const secReplaceId22 = secReplace22.json.section.id;
+
+    // Default safe mode (missing_only): skips both items, but reports inheritedCount === 1 so Admin sees why!
+    const sumDefault22 = await httpRequest({
+      port: p22,
+      reqPath: `/api/admin/posters/missing-summary?scope=section&sectionId=${secReplaceId22}`,
+      headers: headers22Get
+    });
+    assert.strictEqual(sumDefault22.status, 200);
+    assert.strictEqual(Number(sumDefault22.json.missingCount), 0, `Safe default mode must skip existing posters, got ${sumDefault22.body}`);
+    assert.strictEqual(Number(sumDefault22.json.inheritedCount), 1, `Safe mode must report 1 inherited section-poster item, got ${sumDefault22.body}`);
+    assert.strictEqual(Number(sumDefault22.json.validOwnCount), 1, `Safe mode must report 1 unique valid cover, got ${sumDefault22.body}`);
+    assert.ok(
+      Array.isArray(sumDefault22.json.inheritedSamples) &&
+      sumDefault22.json.inheritedSamples.some((x) => String(x.title || '').includes('Agent Shaan')),
+      `inheritedSamples must identify Agent Shaan, got ${sumDefault22.body}`
+    );
+
+    // Replace-inherited mode: targets ONLY Agent Shaan (1) and protects RealUniqueMovie (1)
+    const sumReplace22 = await httpRequest({
+      port: p22,
+      reqPath: `/api/admin/posters/missing-summary?scope=section&sectionId=${secReplaceId22}&fetchMode=replace_inherited`,
+      headers: headers22Get
+    });
+    assert.strictEqual(sumReplace22.status, 200);
+    assert.strictEqual(Number(sumReplace22.json.missingCount), 1, `replace_inherited must target 1 inherited item, got ${sumReplace22.body}`);
+    assert.strictEqual(Number(sumReplace22.json.existingCount), 1, `replace_inherited must skip 1 unique cover, got ${sumReplace22.body}`);
+
+    const cvBeforeReplace22 = Number((await httpRequest({ port: p22, reqPath: '/api/public/config' })).json?.cacheVersion || 0);
+    const startReplace22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/posters/auto-fetch',
+      headers: headers22Post,
+      body: JSON.stringify({
+        scope: 'section',
+        sectionId: secReplaceId22,
+        saveMode: 'both',
+        fetchMode: 'replace_inherited'
+      })
+    });
+    assert.strictEqual(startReplace22.status, 202, `Replace-inherited auto-fetch must start async: ${startReplace22.body}`);
+
+    let doneReplace22 = null;
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      const prog = await httpRequest({
+        port: p22,
+        reqPath: `/api/admin/posters/auto-fetch/progress/${encodeURIComponent(startReplace22.json.jobId)}`,
+        headers: headers22Get
+      });
+      assert.strictEqual(prog.status, 200);
+      if (prog.json?.done) {
+        doneReplace22 = prog.json;
+        break;
+      }
+    }
+    assert.ok(doneReplace22 && doneReplace22.done, 'Replace-inherited job must finish cleanly');
+    assert.strictEqual(Number(doneReplace22.fetched), 1, `Expected 1 replaced poster (Agent Shaan via Stage 3), got ${JSON.stringify(doneReplace22)}`);
+    assert.strictEqual(Number(doneReplace22.replacedInherited), 1, `Expected replacedInherited === 1, got ${JSON.stringify(doneReplace22)}`);
+    assert.strictEqual(Number(doneReplace22.skippedExisting), 1, `Unique cover movie must remain protected/skipped, got ${JSON.stringify(doneReplace22)}`);
+    assert.strictEqual(Number(doneReplace22.failed), 0, `Expected 0 failures, got ${JSON.stringify(doneReplace22)}`);
+    assert.ok(
+      Buffer.compare(fs.readFileSync(uniqueMoviePoster22), uniqueOwnCoverJpgBuf) === 0,
+      'RealUniqueMovie unique cover file MUST remain 100% untouched!'
+    );
+    assert.ok(
+      fs.existsSync(path.join(tmpInheritMedia22, 'Agent Shaan Elite Pursuit (2026).png')),
+      'Agent Shaan must have its new verified portrait PNG saved in the folder'
+    );
+    const cvAfterReplace22 = Number((await httpRequest({ port: p22, reqPath: '/api/public/config' })).json?.cacheVersion || 0);
+    assert.ok(cvAfterReplace22 > cvBeforeReplace22, 'Replacing inherited poster must bump cacheVersion');
+
+    const sumReplaceAfter22 = await httpRequest({
+      port: p22,
+      reqPath: `/api/admin/posters/missing-summary?scope=section&sectionId=${secReplaceId22}&fetchMode=replace_inherited`,
+      headers: headers22Get
+    });
+    assert.strictEqual(sumReplaceAfter22.status, 200);
+    assert.strictEqual(Number(sumReplaceAfter22.json.missingCount), 0, `After replacement, replace_inherited must show 0 remaining: ${sumReplaceAfter22.body}`);
+    assert.strictEqual(Number(sumReplaceAfter22.json.validOwnCount), 2, `After replacement, both items must be valid unique covers: ${sumReplaceAfter22.body}`);
+
     // 22d. Verify Admin UI & Theme 3 Auto-Refresh wiring
     const adminHtml22 = fs.readFileSync(path.join(repoRoot22, 'public', 'admin.html'), 'utf8');
     const prismJs22 = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'app.js'), 'utf8');
@@ -3758,6 +3883,10 @@ async function run() {
       adminHtml22.includes('id="posterFetchModal"') &&
       adminHtml22.includes('id="pfSectionSelect"') &&
       adminHtml22.includes('id="pfSectionsStatus"') &&
+      adminHtml22.includes('id="pfFetchMode"') &&
+      adminHtml22.includes('value="missing_only" selected') &&
+      adminHtml22.includes('value="replace_inherited"') &&
+      adminHtml22.includes('switchPosterFetchMode') &&
       adminHtml22.includes('id="pfSaveMode"') &&
       adminHtml22.includes('id="posterFetchProgressBanner"') &&
       adminHtml22.includes('/api/admin/sections/options') &&
@@ -3766,7 +3895,7 @@ async function run() {
       adminHtml22.includes('data-section-slug') &&
       adminHtml22.includes('data-section-path') &&
       adminHtml22.includes('startAutoPosterFetch'),
-      'admin.html must expose lightweight sections options, cache fallback, retry buttons, exact id/slug/path targeting, save-mode selector, and non-blocking progress banner'
+      'admin.html must expose lightweight sections options, safe default missing_only + replace_inherited mode selector, cache fallback, retry buttons, exact id/slug/path targeting, save-mode selector, and non-blocking progress banner'
     );
     assert.ok(
       prismJs22.includes('getItemPoster(it)') &&
