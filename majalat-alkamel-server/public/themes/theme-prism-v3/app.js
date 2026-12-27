@@ -71,12 +71,22 @@
     currentPlaylist: [],
     currentIndex: -1,
     currentItem: null,
+    isPlayerOpen: false,
+    player: {
+      isOpen: false,
+      userDismissed: false,
+      itemId: null,
+      item: null,
+      openedAt: 0,
+      pendingCatalogRefresh: false
+    },
     playerCleanup: null,
     browseAbort: null,
     capsuleAutoCleanup: null,
     homeShelves: [],
     cacheVersion: 0,
     lastCacheCheckAt: 0,
+    flushDeferredCatalogRefresh: null,
     renderSigs: {
       stories: '',
       sections: '',
@@ -640,22 +650,39 @@
     } catch (_e) {}
   }
 
+  function isAnyMediaPlayerOpen() {
+    const playerModal = $('prPlayerModal');
+    const liveModal = $('prLiveModal');
+    const playerDomOpen = Boolean(playerModal && !playerModal.classList.contains('pr-hidden'));
+    const liveDomOpen = Boolean(liveModal && !liveModal.classList.contains('pr-hidden'));
+    return Boolean(state.isPlayerOpen || state.player.isOpen || playerDomOpen || liveDomOpen);
+  }
+
   function popOverlay(id, fromPopstate = false) {
     const idx = state.overlayStack.findIndex((o) => o.id === id);
     if (idx !== -1) state.overlayStack.splice(idx, 1);
     if (!fromPopstate && history.state && history.state.prNav && history.state.kind === 'overlay' && history.state.overlayId === id) {
       state.suppressNextPop = true;
       if (state.suppressPopTimer) clearTimeout(state.suppressPopTimer);
-      state.suppressPopTimer = setTimeout(() => { state.suppressNextPop = false; }, 180);
+      state.suppressPopTimer = setTimeout(() => { state.suppressNextPop = false; }, 450);
       if (state.navDepth > 0) state.navDepth -= 1;
       try { history.back(); } catch (_e) { state.suppressNextPop = false; }
     }
   }
 
-  function closeAllOverlaysSilently() {
+  function closeAllOverlaysSilently({ includePlayer = false } = {}) {
+    const kept = [];
     while (state.overlayStack.length) {
       const top = state.overlayStack.pop();
-      try { top.closeFn(true); } catch (_e) {}
+      if (!top) continue;
+      if (!includePlayer && (top.id === 'player' || top.id === 'live')) {
+        kept.unshift(top);
+        continue;
+      }
+      try { top.closeFn(true, { userInitiated: Boolean(includePlayer), reason: 'silent-close' }); } catch (_e) {}
+    }
+    if (kept.length) {
+      state.overlayStack.push(...kept);
     }
   }
 
@@ -1437,7 +1464,7 @@
     bindFallbackImages(grid);
   }
 
-  async function openBrowse({ sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false, fromHistory = false, scrollY = 0, forceRefresh = false } = {}) {
+  async function openBrowse({ sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false, fromHistory = false, scrollY = 0, forceRefresh = false, backgroundRefresh = false } = {}) {
     if (state.browseAbort) {
       try { state.browseAbort.abort(); } catch (_e) {}
     }
@@ -1453,8 +1480,8 @@
     const reqUrl = `/api/library/browse?${queryParts.join('&')}`;
     const route = { view: 'browse', sectionId, itemId, filter, title: title || 'تصفح', q: '' };
 
-    if (!append) {
-      closeAllOverlaysSilently();
+    if (!append && !backgroundRefresh) {
+      closeAllOverlaysSilently({ includePlayer: false });
       showView('browse');
       setActiveBottomTab(filter === 'favorites' ? 'favorites' : (sectionId ? 'sections' : 'home'));
       if (!fromHistory) pushRouteHistory(route);
@@ -1920,15 +1947,48 @@
 
       renderPlayerEpisodeList();
 
-      $('prPlayerModal')?.classList.remove('pr-hidden');
-      pushOverlay('player', () => closePlayerModal(true));
+      const playerModalEl = $('prPlayerModal');
+      state.isPlayerOpen = true;
+      state.player.isOpen = true;
+      state.player.userDismissed = false;
+      state.player.itemId = String(item.id);
+      state.player.item = item;
+      state.player.openedAt = Date.now();
+      if (playerModalEl) {
+        playerModalEl.dataset.playerOpen = '1';
+        playerModalEl.classList.remove('pr-hidden');
+      }
+      pushOverlay('player', (fromPop = true, opts = {}) => {
+        closePlayerModal(Boolean(fromPop), {
+          userInitiated: opts && typeof opts.userInitiated === 'boolean' ? opts.userInitiated : Boolean(fromPop),
+          reason: opts?.reason || (fromPop ? 'history-back' : 'overlay-close')
+        });
+      });
       apiMutate(`/api/library/item/${encodeURIComponent(item.id)}/view`, 'POST', {}).catch(() => {});
     } catch (_e) {
       showToast('تعذر فتح هذا العنصر حالياً.');
     }
   }
 
-  function closePlayerModal(fromPopstate = false) {
+  function closePlayerModal(fromPopstate = false, { userInitiated = false, reason = '' } = {}) {
+    const modal = $('prPlayerModal');
+    const wasOpen = Boolean((modal && !modal.classList.contains('pr-hidden')) || state.isPlayerOpen || state.player.isOpen);
+
+    // Hard lock: refuse any non-user / background / automatic close while the player is open
+    if (wasOpen && !userInitiated) {
+      return false;
+    }
+
+    state.player.userDismissed = true;
+    state.player.isOpen = false;
+    state.isPlayerOpen = false;
+    state.player.itemId = null;
+    state.player.item = null;
+    if (modal) {
+      modal.dataset.playerOpen = '0';
+      modal.classList.add('pr-hidden');
+    }
+
     exitAllFullscreen();
     if (state.playerCleanup) {
       state.playerCleanup();
@@ -1940,13 +2000,23 @@
       $('prQualityBar').textContent = '';
       $('prQualityBar').classList.add('pr-hidden');
     }
-    const modal = $('prPlayerModal');
-    const wasOpen = modal && !modal.classList.contains('pr-hidden');
-    if (modal) modal.classList.add('pr-hidden');
+
     if (wasOpen) {
       popOverlay('player', fromPopstate);
       refreshCurrentBrowseMarkers();
+      if (state.player.pendingCatalogRefresh && typeof state.flushDeferredCatalogRefresh === 'function') {
+        state.player.pendingCatalogRefresh = false;
+        setTimeout(() => {
+          if (!isAnyMediaPlayerOpen()) state.flushDeferredCatalogRefresh();
+        }, 120);
+      }
+      if (state.announcementQueue.length > 0 && !fromPopstate) {
+        setTimeout(() => {
+          if (!isAnyMediaPlayerOpen()) showNextAnnouncement();
+        }, 350);
+      }
     }
+    return true;
   }
 
   // =========================================================================
@@ -2140,7 +2210,7 @@
   }
 
   function showNextAnnouncement() {
-    if (state.currentAnnouncement) return;
+    if (state.currentAnnouncement || isAnyMediaPlayerOpen()) return;
     while (state.announcementQueue.length > 0) {
       const next = state.announcementQueue.shift();
       if (canShowAnnouncement(next)) {
@@ -2382,10 +2452,10 @@
       else if (nav === 'live') openLiveModal();
     });
 
-    // Player Modal Controls & Multi-Quality Switcher
-    $('prPlayerCloseBtn')?.addEventListener('click', () => closePlayerModal(false));
+    // Player Modal Controls & Multi-Quality Switcher (explicit user dismissal only)
+    $('prPlayerCloseBtn')?.addEventListener('click', () => closePlayerModal(false, { userInitiated: true, reason: 'close-btn' }));
     $('prPlayerModal')?.addEventListener('click', (ev) => {
-      if (ev.target === $('prPlayerModal')) closePlayerModal(false);
+      if (ev.target === $('prPlayerModal')) closePlayerModal(false, { userInitiated: true, reason: 'backdrop' });
     });
     $('prFsBtn')?.addEventListener('click', () => toggleShellFullscreen($('prPlayerShell'), $('prPlayerFsExitBtn')));
     $('prPlayerFsExitBtn')?.addEventListener('click', exitAllFullscreen);
@@ -2587,7 +2657,7 @@
       if (ev.key === 'Escape') {
         if (state.overlayStack.length) {
           const top = state.overlayStack[state.overlayStack.length - 1];
-          if (top) top.closeFn(false);
+          if (top) top.closeFn(false, { userInitiated: true, reason: 'escape' });
         }
         setSearchBarOpen(false);
       }
@@ -2599,19 +2669,40 @@
         state.suppressNextPop = false;
         return;
       }
+      const isHashChange = Boolean(ev && ev.type === 'hashchange');
       if (ev && ev.type === 'popstate') {
         lastPopAt = Date.now();
-      } else if (ev && ev.type === 'hashchange' && Date.now() - lastPopAt < 120) {
+      } else if (isHashChange && Date.now() - lastPopAt < 120) {
         // Avoid duplicate navigation + duplicate fetch when popstate already handled this hash change
         return;
       }
-      if (state.navDepth > 0) state.navDepth -= 1;
 
       if (state.overlayStack.length) {
-        const top = state.overlayStack.pop();
-        try { top.closeFn(true); } catch (_e) {}
+        const top = state.overlayStack[state.overlayStack.length - 1];
+        // Guard the active player against stray/delayed hashchange events on mobile browsers:
+        // only close the player on genuine user Back navigation when the player overlay hash was actually popped.
+        if (top && top.id === 'player') {
+          const curHash = String(window.location.hash || '');
+          if (isHashChange || curHash.includes('__ov=player')) {
+            return;
+          }
+          if (state.navDepth > 0) state.navDepth -= 1;
+          state.overlayStack.pop();
+          try { top.closeFn(true, { userInitiated: true, reason: 'history-back' }); } catch (_e) {}
+          return;
+        }
+        if (state.navDepth > 0) state.navDepth -= 1;
+        state.overlayStack.pop();
+        try { top.closeFn(true, { userInitiated: true, reason: 'history-back' }); } catch (_e) {}
         return;
       }
+
+      if (isAnyMediaPlayerOpen()) {
+        // Never re-route the underlying view while media player is open
+        return;
+      }
+
+      if (state.navDepth > 0) state.navDepth -= 1;
 
       const st = ev && ev.state && ev.state.prNav ? ev.state : null;
       const route = (st && st.route) ? st.route : parseHash(window.location.hash);
@@ -2724,9 +2815,11 @@
     renderStoriesStrip();
     renderMainSections();
     renderPromoBanners();
-    if (initialRoute.view === 'sections') openSectionsDirectory({ fromHistory: true });
-    else if (initialRoute.view === 'search') openSearchView(initialRoute.q, { fromHistory: true });
-    else if (initialRoute.view === 'browse') openBrowse({ ...initialRoute, fromHistory: true });
+    if (!isAnyMediaPlayerOpen()) {
+      if (initialRoute.view === 'sections') openSectionsDirectory({ fromHistory: true });
+      else if (initialRoute.view === 'search') openSearchView(initialRoute.q, { fromHistory: true });
+      else if (initialRoute.view === 'browse') openBrowse({ ...initialRoute, fromHistory: true });
+    }
 
     // Start loading top 4 dynamic section shelves right away once sections are known
     const shelvesPromise = loadHomeShelves();
@@ -2793,14 +2886,22 @@
     }
 
     // Auto-refresh Home + Active Browse/Sections/Search views when server cacheVersion bumps
-    // (e.g. after Admin auto-fetches posters, edits sections, or adds new movies/series/episodes)
+    // Strictly isolated from any active media player: deferred automatically until user explicitly dismisses the player
     async function refreshHomeFeedsIfCacheBumped({ forceCheck = false } = {}) {
       if (document.hidden) return;
+      if (isAnyMediaPlayerOpen()) {
+        state.player.pendingCatalogRefresh = true;
+        return;
+      }
       const now = Date.now();
       if (!forceCheck && now - state.lastCacheCheckAt < 4000) return;
       state.lastCacheCheckAt = now;
       try {
         const freshCfg = await apiGet('/api/public/config', { useCache: false });
+        if (isAnyMediaPlayerOpen()) {
+          state.player.pendingCatalogRefresh = true;
+          return;
+        }
         const nextVer = Number(freshCfg?.cacheVersion || 0);
         if (nextVer > 0 && nextVer !== state.cacheVersion) {
           state.cacheVersion = nextVer;
@@ -2812,6 +2913,10 @@
             apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false }).catch(() => null),
             apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false }).catch(() => null)
           ]);
+          if (isAnyMediaPlayerOpen()) {
+            state.player.pendingCatalogRefresh = true;
+            return;
+          }
           if (Array.isArray(nextSec?.sections)) {
             state.sections = nextSec.sections;
             preloadSectionImages(state.sections);
@@ -2841,7 +2946,11 @@
             liveChannels: state.liveChannels,
             shelves: Array.isArray(updatedShelves) ? updatedShelves : state.homeShelves
           });
-          // Re-render currently open Browse or Search view in place so newly fetched posters appear immediately
+          // Re-render currently open Browse or Search view in place ONLY when player is closed (backgroundRefresh protects overlays)
+          if (isAnyMediaPlayerOpen()) {
+            state.player.pendingCatalogRefresh = true;
+            return;
+          }
           if (state.currentRoute.view === 'browse') {
             openBrowse({
               ...state.currentRoute,
@@ -2849,6 +2958,7 @@
               append: false,
               fromHistory: true,
               forceRefresh: true,
+              backgroundRefresh: true,
               scrollY: window.scrollY || 0
             });
           } else if (state.currentRoute.view === 'search' && state.currentRoute.q) {
@@ -2858,20 +2968,33 @@
       } catch (_e) {}
     }
 
+    state.flushDeferredCatalogRefresh = () => {
+      if (!isAnyMediaPlayerOpen()) {
+        refreshHomeFeedsIfCacheBumped({ forceCheck: true });
+      }
+    };
+
     document.addEventListener('visibilitychange', () => {
+      if (isAnyMediaPlayerOpen()) return;
       if (!document.hidden) refreshHomeFeedsIfCacheBumped({ forceCheck: true });
     });
 
+    window.addEventListener('pageshow', () => {
+      if (isAnyMediaPlayerOpen()) return;
+    });
+
     window.addEventListener('focus', () => {
+      if (isAnyMediaPlayerOpen()) return;
       refreshHomeFeedsIfCacheBumped();
     });
 
     state.cachePollTimer = setInterval(() => {
-      if (!document.hidden) refreshHomeFeedsIfCacheBumped();
+      if (document.hidden || isAnyMediaPlayerOpen()) return;
+      refreshHomeFeedsIfCacheBumped();
     }, 15000);
 
     state.annPollTimer = setInterval(async () => {
-      if (document.hidden) return;
+      if (document.hidden || isAnyMediaPlayerOpen()) return;
       try {
         const activeRes = await apiGet('/api/announcements/active');
         if (Array.isArray(activeRes?.announcements) && activeRes.announcements.length > 0) {

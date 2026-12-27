@@ -3315,22 +3315,69 @@ async function run() {
   const repoRoot22 = path.resolve(__dirname, '..');
   const posterFetcherLib = require(path.join(repoRoot22, 'lib', 'poster-fetcher'));
 
-  // 22a. Title cleaning unit verification
+  // 22a. Title cleaning & 3-stage progressive fallback unit verification
   const clean1 = posterFetcherLib.cleanMediaTitleForPosterSearch('مسلسل الصحراء الكبرى (2026) [1080p] WEB-DL مترجم كامل');
   assert.strictEqual(clean1.coreTitle, 'الصحراء الكبرى', `Unexpected cleaned Arabic title: ${JSON.stringify(clean1)}`);
   const clean2 = posterFetcherLib.cleanMediaTitleForPosterSearch('Inception.2010.1080p.BluRay.x264-YIFY.mp4');
   assert.strictEqual(clean2.coreTitle, 'Inception', `Unexpected cleaned English title: ${JSON.stringify(clean2)}`);
   assert.strictEqual(clean2.year, 2010, 'Year must be extracted cleanly');
 
-  // 22b. Image Magic Bytes validation (JPG / PNG / WEBP accepted; HTML / corrupt rejected)
+  const cleanAgent = posterFetcherLib.cleanMediaTitleForPosterSearch('Agent Shaan Elite Pursuit (2026)');
+  assert.strictEqual(cleanAgent.coreTitle, 'Agent Shaan Elite Pursuit', `Unexpected coreTitle: ${JSON.stringify(cleanAgent)}`);
+  assert.strictEqual(cleanAgent.year, 2026, 'Expected year 2026');
+  assert.ok(
+    Array.isArray(cleanAgent.shortQueries) && cleanAgent.shortQueries.includes('Agent Shaan'),
+    `Expected shortened fallback query "Agent Shaan", got ${JSON.stringify(cleanAgent.shortQueries)}`
+  );
+  const agentStages = posterFetcherLib.buildProgressiveSearchStages(cleanAgent);
+  assert.ok(
+    agentStages.some((s) => s.stage === 1 && s.kind === 'full_with_year' && s.query === 'Agent Shaan Elite Pursuit' && s.year === 2026),
+    `Stage 1 (full + year) missing: ${JSON.stringify(agentStages)}`
+  );
+  assert.ok(
+    agentStages.some((s) => s.stage === 2 && s.kind === 'full_no_year' && s.query === 'Agent Shaan Elite Pursuit' && s.year === null),
+    `Stage 2 (full without year) missing: ${JSON.stringify(agentStages)}`
+  );
+  assert.ok(
+    agentStages.some((s) => s.stage === 3 && s.kind === 'shortened_prefix' && s.query === 'Agent Shaan'),
+    `Stage 3 (shortened 2-word core title "Agent Shaan") missing: ${JSON.stringify(agentStages)}`
+  );
+  assert.ok(
+    posterFetcherLib.scoreTitleMatch('Agent Shaan Elite Pursuit', 'Agent Shaan') >= 85,
+    'Shorter official title "Agent Shaan" must score >= 85 against "Agent Shaan Elite Pursuit"'
+  );
+
+  // 22b. Image Magic Bytes & Dimension/Orientation validation (JPG / PNG / WEBP accepted; HTML / corrupt rejected)
+  const makeTestPngWithSize = (w, h) => {
+    const header = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ihdrLen = Buffer.alloc(4);
+    ihdrLen.writeUInt32BE(13, 0);
+    const ihdrType = Buffer.from('IHDR', 'ascii');
+    const ihdrData = Buffer.alloc(13);
+    ihdrData.writeUInt32BE(w, 0);
+    ihdrData.writeUInt32BE(h, 4);
+    ihdrData[8] = 8; // bit depth
+    ihdrData[9] = 2; // RGB
+    return Buffer.concat([header, ihdrLen, ihdrType, ihdrData, Buffer.alloc(96, 0x22)]);
+  };
   const validJpgBuf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]), Buffer.alloc(120, 0x11)]);
   const validPngBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(120, 0x22)]);
   const validWebpBuf = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4, 0x20), Buffer.from('WEBP'), Buffer.alloc(120, 0x33)]);
+  const primeLandscapePngBuf = makeTestPngWithSize(624, 351);
+  const portraitPosterPngBuf = makeTestPngWithSize(600, 900);
   const fakeHtmlBuf = Buffer.from('<html><body>Not an image at all — 404 error page with enough bytes to exceed 64 bytes</body></html>', 'utf8');
   assert.strictEqual(posterFetcherLib.detectValidPosterImage(validJpgBuf).ext, '.jpg');
   assert.strictEqual(posterFetcherLib.detectValidPosterImage(validPngBuf).ext, '.png');
   assert.strictEqual(posterFetcherLib.detectValidPosterImage(validWebpBuf).ext, '.webp');
   assert.strictEqual(posterFetcherLib.detectValidPosterImage(fakeHtmlBuf).ok, false, 'Fake HTML must be rejected');
+  const primeCheck = posterFetcherLib.detectValidPosterImage(primeLandscapePngBuf);
+  assert.strictEqual(primeCheck.ok, true, 'Landscape 624x351 cover (Prime Video aspect ratio) must be accepted');
+  assert.strictEqual(primeCheck.width, 624);
+  assert.strictEqual(primeCheck.height, 351);
+  assert.strictEqual(primeCheck.orientation, 'landscape');
+  const portraitCheck = posterFetcherLib.detectValidPosterImage(portraitPosterPngBuf);
+  assert.strictEqual(portraitCheck.ok, true);
+  assert.strictEqual(portraitCheck.orientation, 'portrait');
 
   // 22c. Full end-to-end auto-fetch test using local mock image server (100% deterministic & offline-safe)
   const mockImgServer = http.createServer((req, res) => {
@@ -3346,6 +3393,14 @@ async function run() {
       res.writeHead(200, { 'Content-Type': 'image/webp' });
       return res.end(validWebpBuf);
     }
+    if (req.url === '/prime-landscape-624x351.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      return res.end(primeLandscapePngBuf);
+    }
+    if (req.url === '/poster-portrait-600x900.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      return res.end(portraitPosterPngBuf);
+    }
     if (req.url === '/corrupt.html') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       return res.end(fakeHtmlBuf);
@@ -3355,6 +3410,93 @@ async function run() {
   });
   await new Promise((resolve) => mockImgServer.listen(0, '127.0.0.1', resolve));
   const mockImgPort = mockImgServer.address().port;
+
+  // 22c-1. Progressive 3-stage fallback (Stage 1 full+year -> Stage 2 full no year -> Stage 3 "Agent Shaan")
+  const seenAgentStages = [];
+  const agentFallbackRes = await posterFetcherLib.fetchPosterImageOnline(
+    { title: 'Agent Shaan Elite Pursuit (2026)', kind: 'file' },
+    {
+      allowLocalhost: true,
+      timeoutMs: 3000,
+      customProvider: async ({ stage, query, year }) => {
+        seenAgentStages.push({ stage, query, year });
+        if (stage === 3 && query === 'Agent Shaan') {
+          return {
+            url: `http://127.0.0.1:${mockImgPort}/prime-landscape-624x351.png`,
+            source: 'mock-tmdb-stage3',
+            title: 'Agent Shaan',
+            score: posterFetcherLib.scoreTitleMatch(query, 'Agent Shaan', 'Agent Shaan Elite Pursuit')
+          };
+        }
+        return null;
+      }
+    }
+  );
+  assert.strictEqual(agentFallbackRes.ok, true, `Progressive Stage 3 fallback failed: ${JSON.stringify(agentFallbackRes)}`);
+  assert.strictEqual(agentFallbackRes.matchedStage, 3, `Expected match on Stage 3, got ${agentFallbackRes.matchedStage}`);
+  assert.strictEqual(agentFallbackRes.matchedQuery, 'Agent Shaan');
+  assert.strictEqual(agentFallbackRes.width, 624);
+  assert.strictEqual(agentFallbackRes.height, 351);
+  assert.strictEqual(agentFallbackRes.orientation, 'landscape');
+  assert.ok(
+    seenAgentStages.some((s) => s.stage === 1 && s.year === 2026) &&
+    seenAgentStages.some((s) => s.stage === 2 && s.year === null) &&
+    seenAgentStages.some((s) => s.stage === 3 && s.query === 'Agent Shaan'),
+    `Expected sequential Stages 1->2->3 attempts, saw ${JSON.stringify(seenAgentStages)}`
+  );
+
+  // 22c-2. Portrait preference when both landscape (624x351) and portrait (600x900) candidates exist
+  const portraitPrefRes = await posterFetcherLib.fetchPosterImageOnline(
+    { title: 'Agent Shaan Elite Pursuit (2026)', kind: 'file' },
+    {
+      allowLocalhost: true,
+      timeoutMs: 3000,
+      customProvider: async ({ stage }) => {
+        if (stage !== 1) return null;
+        return [
+          {
+            url: `http://127.0.0.1:${mockImgPort}/prime-landscape-624x351.png`,
+            source: 'mock-prime-landscape',
+            title: 'Agent Shaan',
+            score: 90
+          },
+          {
+            url: `http://127.0.0.1:${mockImgPort}/poster-portrait-600x900.png`,
+            source: 'mock-tmdb-portrait',
+            title: 'Agent Shaan',
+            score: 90
+          }
+        ];
+      }
+    }
+  );
+  assert.strictEqual(portraitPrefRes.ok, true, `Portrait preference test failed: ${JSON.stringify(portraitPrefRes)}`);
+  assert.strictEqual(portraitPrefRes.orientation, 'portrait', `Expected portrait cover to win over landscape, got ${portraitPrefRes.orientation}`);
+  assert.strictEqual(portraitPrefRes.width, 600);
+  assert.strictEqual(portraitPrefRes.height, 900);
+
+  // 22c-3. Stage 4 Web Image Search Fallback with Magic-Bytes rejection of corrupt HTML
+  const webFallbackRes = await posterFetcherLib.fetchPosterImageOnline(
+    { title: 'Agent Shaan Elite Pursuit (2026)', kind: 'file' },
+    {
+      allowLocalhost: true,
+      timeoutMs: 3000,
+      allowWebFallback: true,
+      customProvider: async () => null,
+      webFallbackProvider: async ({ queries }) => {
+        assert.ok(Array.isArray(queries) && queries.includes('Agent Shaan'), `Web fallback queries missing shortened title: ${JSON.stringify(queries)}`);
+        return [
+          { url: `http://127.0.0.1:${mockImgPort}/corrupt.html`, source: 'web-bad', score: 95 },
+          { url: `http://127.0.0.1:${mockImgPort}/prime-landscape-624x351.png`, source: 'web-fallback', score: 70 }
+        ];
+      }
+    }
+  );
+  assert.strictEqual(webFallbackRes.ok, true, `Stage 4 web fallback failed: ${JSON.stringify(webFallbackRes)}`);
+  assert.strictEqual(webFallbackRes.matchedStage, 4, `Expected matchedStage 4, got ${webFallbackRes.matchedStage}`);
+  assert.strictEqual(webFallbackRes.ext, '.png');
+  assert.strictEqual(webFallbackRes.width, 624);
+  assert.strictEqual(webFallbackRes.height, 351);
 
   const tmpDir22 = createSafeTestTempDir('alkamel-phase16-posters-');
   const tmpDb22 = path.join(tmpDir22, 'magazine.db');
@@ -3634,7 +3776,44 @@ async function run() {
       'Theme 3 app.js must automatically refresh Home & open Browse/Sections views when posters are fetched without requiring navigation back/forth'
     );
 
-    console.log('✓ 22. Auto-Fetch Missing Posters Verified: Fast /sections/options, Nested Sub-Sections, Exact Section vs All Targeting, Title Cleaning, Dual Save & Theme 3 Auto-Refresh');
+    // 22e. Verify Theme 3 Player Isolation & Anti-Auto-Close Protection (while keeping Resume/Last-Watched intact)
+    const cvBeforePlay = Number((await httpRequest({ port: p22, reqPath: '/api/public/config' })).json?.cacheVersion || 0);
+    const viewRes22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: `/api/library/item/${fetchedMovieCard.id}/view`,
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: '{}'
+    });
+    assert.strictEqual(viewRes22.status, 200, `Item view POST failed: ${viewRes22.body}`);
+    const progSave22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/playback/progress',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({ itemId: fetchedMovieCard.id, positionSeconds: 42, durationSeconds: 600 })
+    });
+    assert.strictEqual(progSave22.status, 200, `Playback progress save failed: ${progSave22.body}`);
+    const cvAfterPlay = Number((await httpRequest({ port: p22, reqPath: '/api/public/config' })).json?.cacheVersion || 0);
+    assert.strictEqual(
+      cvAfterPlay,
+      cvBeforePlay,
+      `Playback view/progress POST must NOT bump global cacheVersion (was ${cvBeforePlay}, became ${cvAfterPlay})`
+    );
+    assert.ok(
+      prismJs22.includes('isPlayerOpen') &&
+      prismJs22.includes('userDismissed') &&
+      prismJs22.includes('isAnyMediaPlayerOpen') &&
+      prismJs22.includes('if (wasOpen && !userInitiated)') &&
+      prismJs22.includes('includePlayer = false') &&
+      prismJs22.includes('backgroundRefresh = false') &&
+      prismJs22.includes('pendingCatalogRefresh') &&
+      prismJs22.includes("window.addEventListener('pageshow'") &&
+      prismJs22.includes('savePlaybackProgress'),
+      'Theme 3 app.js must isolate active player with isPlayerOpen/userDismissed lock, defer background polling/visibility/pageshow refreshes, and preserve playback progress resume'
+    );
+
+    console.log('✓ 22. Auto-Fetch Posters & Theme 3 Isolated Player Lock Verified: Fast /sections/options, Exact Targeting, Zero Auto-Close During Playback & Preserved Resume');
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

@@ -3483,8 +3483,22 @@ app.use((req, res, next) => {
 });
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    const reqPath = String(req.path || '');
+    const isPerUserOrTelemetry =
+      reqPath.startsWith('/api/playback/progress') ||
+      reqPath.startsWith('/api/favorites') ||
+      reqPath.startsWith('/api/notifications/read') ||
+      /^\/api\/library\/item\/\d+\/view$/i.test(reqPath) ||
+      /^\/api\/live\/\d+\/view$/i.test(reqPath) ||
+      /^\/api\/announcements\/\d+\/track$/i.test(reqPath);
     res.on('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
+        if (isPerUserOrTelemetry) {
+          if (/^\/api\/(library\/item|live)\/\d+\/view$/i.test(reqPath)) {
+            queryCacheStore.delete('agg_views');
+          }
+          return;
+        }
         invalidateQueryCache();
       }
     });
@@ -9427,6 +9441,7 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
   activePosterFetchJobId = jobId;
   const actorName = req.adminUser.username;
   const tmdbApiKey = getSetting(db, 'tmdb_api_key', '') || process.env.TMDB_API_KEY || '';
+  const omdbApiKey = getSetting(db, 'omdb_api_key', '') || process.env.OMDB_API_KEY || '';
   const fetchHooks = serverRuntime.posterFetchOptions || {};
 
   setImmediate(async () => {
@@ -9483,8 +9498,11 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
           {
             timeoutMs: 6500,
             tmdbApiKey,
+            omdbApiKey,
             signal: abortController.signal,
             customProvider: fetchHooks.customProvider || null,
+            webFallbackProvider: fetchHooks.webFallbackProvider || null,
+            allowWebFallback: true,
             allowLocalhost: Boolean(fetchHooks.allowLocalhost)
           }
         );
@@ -11328,6 +11346,7 @@ async function startServer(options = {}) {
   serverRuntime.startedAtMs = Date.now();
   serverRuntime.posterFetchOptions = {
     customProvider: typeof options.posterFetchProvider === 'function' ? options.posterFetchProvider : null,
+    webFallbackProvider: typeof options.posterFetchWebFallback === 'function' ? options.posterFetchWebFallback : null,
     allowLocalhost: Boolean(options.posterFetchAllowLocalhost)
   };
 
