@@ -3307,6 +3307,222 @@ async function run() {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
+  // =========================================================================
+  // 22. Auto-Fetch & Download Missing Content Posters Tool
+  //     (Title Cleaning, JPG/PNG/WEBP Magic-Byte Check, Folder + Central Save,
+  //      Non-Blocking Progress, Skip Valid Posters, Auto Theme 3 Cache Refresh)
+  // =========================================================================
+  const repoRoot22 = path.resolve(__dirname, '..');
+  const posterFetcherLib = require(path.join(repoRoot22, 'lib', 'poster-fetcher'));
+
+  // 22a. Title cleaning unit verification
+  const clean1 = posterFetcherLib.cleanMediaTitleForPosterSearch('مسلسل الصحراء الكبرى (2026) [1080p] WEB-DL مترجم كامل');
+  assert.strictEqual(clean1.coreTitle, 'الصحراء الكبرى', `Unexpected cleaned Arabic title: ${JSON.stringify(clean1)}`);
+  const clean2 = posterFetcherLib.cleanMediaTitleForPosterSearch('Inception.2010.1080p.BluRay.x264-YIFY.mp4');
+  assert.strictEqual(clean2.coreTitle, 'Inception', `Unexpected cleaned English title: ${JSON.stringify(clean2)}`);
+  assert.strictEqual(clean2.year, 2010, 'Year must be extracted cleanly');
+
+  // 22b. Image Magic Bytes validation (JPG / PNG / WEBP accepted; HTML / corrupt rejected)
+  const validJpgBuf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]), Buffer.alloc(120, 0x11)]);
+  const validPngBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(120, 0x22)]);
+  const validWebpBuf = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4, 0x20), Buffer.from('WEBP'), Buffer.alloc(120, 0x33)]);
+  const fakeHtmlBuf = Buffer.from('<html><body>Not an image at all — 404 error page with enough bytes to exceed 64 bytes</body></html>', 'utf8');
+  assert.strictEqual(posterFetcherLib.detectValidPosterImage(validJpgBuf).ext, '.jpg');
+  assert.strictEqual(posterFetcherLib.detectValidPosterImage(validPngBuf).ext, '.png');
+  assert.strictEqual(posterFetcherLib.detectValidPosterImage(validWebpBuf).ext, '.webp');
+  assert.strictEqual(posterFetcherLib.detectValidPosterImage(fakeHtmlBuf).ok, false, 'Fake HTML must be rejected');
+
+  // 22c. Full end-to-end auto-fetch test using local mock image server (100% deterministic & offline-safe)
+  const mockImgServer = http.createServer((req, res) => {
+    if (req.url === '/poster.jpg') {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      return res.end(validJpgBuf);
+    }
+    if (req.url === '/poster.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      return res.end(validPngBuf);
+    }
+    if (req.url === '/poster.webp') {
+      res.writeHead(200, { 'Content-Type': 'image/webp' });
+      return res.end(validWebpBuf);
+    }
+    if (req.url === '/corrupt.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      return res.end(fakeHtmlBuf);
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  await new Promise((resolve) => mockImgServer.listen(0, '127.0.0.1', resolve));
+  const mockImgPort = mockImgServer.address().port;
+
+  const tmpDir22 = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase16-posters-'));
+  const tmpDb22 = path.join(tmpDir22, 'magazine.db');
+  const tmpMedia22 = path.join(tmpDir22, 'media');
+  const seriesFolder22 = path.join(tmpMedia22, 'مسلسل الصحراء الكبرى (2026) [1080p]');
+  const movieFile22 = path.join(tmpMedia22, 'Inception.2010.1080p.BluRay.mp4');
+  const badMovieFile22 = path.join(tmpMedia22, 'CorruptRemoteMovie.2026.mp4');
+  const existingMovieFile22 = path.join(tmpMedia22, 'AlreadyHasPoster.2025.mp4');
+  const existingPosterFile22 = path.join(tmpMedia22, 'AlreadyHasPoster.2025.jpg');
+
+  fs.mkdirSync(seriesFolder22, { recursive: true });
+  fs.writeFileSync(path.join(seriesFolder22, 'الحلقة 1.mp4'), Buffer.alloc(64, 5));
+  fs.writeFileSync(movieFile22, Buffer.alloc(64, 6));
+  fs.writeFileSync(badMovieFile22, Buffer.alloc(64, 7));
+  fs.writeFileSync(existingMovieFile22, Buffer.alloc(64, 8));
+  fs.writeFileSync(existingPosterFile22, validWebpBuf);
+
+  const serverModule22 = require(path.join(repoRoot22, 'server.js'));
+  const inst22 = await serverModule22.startServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath: tmpDb22,
+    backupsDir: path.join(tmpDir22, 'backups'),
+    postersDir: path.join(tmpDir22, 'posters'),
+    skipPidFile: true,
+    disableSignalHandlers: true,
+    quiet: true,
+    posterFetchAllowLocalhost: true,
+    posterFetchProvider: async ({ cleaned }) => {
+      const q = String(cleaned?.coreTitle || '').toLowerCase();
+      if (q.includes('الصحراء')) return { url: `http://127.0.0.1:${mockImgPort}/poster.jpg`, source: 'mock-jpg' };
+      if (q.includes('inception')) return { url: `http://127.0.0.1:${mockImgPort}/poster.png`, source: 'mock-png' };
+      if (q.includes('corrupt')) return { url: `http://127.0.0.1:${mockImgPort}/corrupt.html`, source: 'mock-bad' };
+      return null;
+    }
+  });
+
+  try {
+    const p22 = inst22.port;
+    const setup22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/auth/setup',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({ username: 'admin22', password: 'Password22@Strong' })
+    });
+    assert.strictEqual(setup22.status, 201, `Setup22 failed: ${setup22.body}`);
+    const login22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/auth/login',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({ username: 'admin22', password: 'Password22@Strong' })
+    });
+    assert.strictEqual(login22.status, 200);
+    const cookie22 = String(login22.headers['set-cookie']?.[0] || '').split(';')[0];
+    const headers22Get = { Cookie: cookie22 };
+    const headers22Post = { Cookie: cookie22, 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+
+    const sec22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'أفلام ومسلسلات اختبار الصور',
+        sectionType: 'mixed',
+        autoScanEnabled: true,
+        scanPaths: [tmpMedia22],
+        syncNow: true
+      })
+    });
+    assert.strictEqual(sec22.status, 201, `Sec22 create failed: ${sec22.body}`);
+    const sec22Id = sec22.json.section.id;
+
+    // Missing summary must detect 3 missing items and skip the 1 item with an existing valid poster
+    const sum22 = await httpRequest({
+      port: p22,
+      reqPath: `/api/admin/posters/missing-summary?sectionId=${sec22Id}`,
+      headers: headers22Get
+    });
+    assert.strictEqual(sum22.status, 200);
+    assert.strictEqual(Number(sum22.json.missingCount), 3, `Expected 3 missing items, got ${JSON.stringify(sum22.json)}`);
+    assert.strictEqual(Number(sum22.json.existingCount), 1, `Expected 1 existing valid poster, got ${JSON.stringify(sum22.json)}`);
+
+    const cfgBefore22 = await httpRequest({ port: p22, reqPath: '/api/public/config' });
+    const cvBefore22 = Number(cfgBefore22.json?.cacheVersion || 0);
+
+    // Start non-blocking auto-fetch job with saveMode: 'both'
+    const start22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/posters/auto-fetch',
+      headers: headers22Post,
+      body: JSON.stringify({ sectionId: sec22Id, saveMode: 'both' })
+    });
+    assert.strictEqual(start22.status, 202, `Expected 202 Accepted for async poster fetch, got ${start22.status}: ${start22.body}`);
+    assert.ok(start22.json?.jobId, 'Auto-fetch must return jobId');
+
+    let done22 = null;
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      const prog = await httpRequest({
+        port: p22,
+        reqPath: `/api/admin/posters/auto-fetch/progress/${encodeURIComponent(start22.json.jobId)}`,
+        headers: headers22Get
+      });
+      assert.strictEqual(prog.status, 200);
+      if (prog.json?.done) {
+        done22 = prog.json;
+        break;
+      }
+    }
+    assert.ok(done22 && done22.done, 'Auto-fetch job must finish cleanly');
+    assert.strictEqual(Number(done22.percent), 100);
+    assert.strictEqual(Number(done22.fetched), 2, `Expected 2 fetched valid posters, got ${JSON.stringify(done22)}`);
+    assert.strictEqual(Number(done22.folderSaved), 2, `Expected 2 folder-saved posters, got ${JSON.stringify(done22)}`);
+    assert.strictEqual(Number(done22.centralSaved), 2, `Expected 2 central-saved posters, got ${JSON.stringify(done22)}`);
+    assert.strictEqual(Number(done22.failed), 1, `Expected 1 failed (corrupt HTML rejected), got ${JSON.stringify(done22)}`);
+    assert.strictEqual(Number(done22.skippedExisting), 1, 'Item with valid existing poster must be skipped');
+
+    // Verify files physically written inside movie/series folders AND central posters dir
+    assert.ok(fs.existsSync(path.join(seriesFolder22, 'poster.jpg')), 'Series folder must have poster.jpg saved inside it');
+    assert.ok(fs.existsSync(path.join(tmpMedia22, 'Inception.2010.1080p.BluRay.png')), 'Movie file must have <filename>.png saved alongside it');
+    const centralFiles22 = fs.readdirSync(path.join(tmpDir22, 'posters')).filter((f) => f.startsWith('auto_item_'));
+    assert.strictEqual(centralFiles22.length, 2, `Expected 2 central poster files saved, got ${JSON.stringify(centralFiles22)}`);
+
+    // Verify cacheVersion bumped and browse API immediately serves live valid posters
+    const cfgAfter22 = await httpRequest({ port: p22, reqPath: '/api/public/config' });
+    assert.ok(Number(cfgAfter22.json?.cacheVersion || 0) > cvBefore22, 'Auto-fetch completion must bump cacheVersion for automatic Theme 3 refresh');
+
+    const browse22 = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${sec22Id}` });
+    assert.strictEqual(browse22.status, 200);
+    const fetchedSeriesCard = (browse22.json?.items || []).find((it) => String(it.title || '').includes('الصحراء'));
+    const fetchedMovieCard = (browse22.json?.items || []).find((it) => String(it.title || '').includes('Inception'));
+    assert.ok(fetchedSeriesCard && fetchedSeriesCard.hasPoster && fetchedSeriesCard.posterUrl, 'Fetched series poster must immediately appear in browse API');
+    assert.ok(fetchedMovieCard && fetchedMovieCard.hasPoster && fetchedMovieCard.posterUrl, 'Fetched movie poster must immediately appear in browse API');
+
+    const servedPosterRes = await httpRequest({ port: p22, reqPath: fetchedSeriesCard.posterUrl });
+    assert.strictEqual(servedPosterRes.status, 200, 'Served fetched poster URL must return 200 OK');
+
+    // 22d. Verify Admin UI & Theme 3 Auto-Refresh wiring
+    const adminHtml22 = fs.readFileSync(path.join(repoRoot22, 'public', 'admin.html'), 'utf8');
+    const prismJs22 = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'app.js'), 'utf8');
+    assert.ok(
+      adminHtml22.includes('جلب الصور المفقودة من الإنترنت') &&
+      adminHtml22.includes('id="posterFetchModal"') &&
+      adminHtml22.includes('id="pfSectionSelect"') &&
+      adminHtml22.includes('id="pfSaveMode"') &&
+      adminHtml22.includes('id="posterFetchProgressBanner"') &&
+      adminHtml22.includes('startAutoPosterFetch'),
+      'admin.html must expose auto-fetch button, section & save-mode modal, and non-blocking progress banner'
+    );
+    assert.ok(
+      prismJs22.includes('getItemPoster(it)') &&
+      prismJs22.includes('state.cachePollTimer') &&
+      prismJs22.includes("state.currentRoute.view === 'browse'") &&
+      prismJs22.includes('forceRefresh: true'),
+      'Theme 3 app.js must automatically refresh Home & open Browse/Sections views when posters are fetched without requiring navigation back/forth'
+    );
+
+    console.log('✓ 22. Auto-Fetch Missing Posters Verified: Title Cleaning, JPG/PNG/WEBP Validation, Dual Folder+Central Save, Non-Blocking Job, Skip Existing & Theme 3 Auto-Refresh');
+  } finally {
+    await inst22.close().catch(() => {});
+    await new Promise((resolve) => mockImgServer.close(resolve));
+    fs.rmSync(tmpDir22, { recursive: true, force: true });
+  }
+
   console.log('=== Phase 16 Final Comprehensive Project Audit PASSED 100% ===');
 }
 

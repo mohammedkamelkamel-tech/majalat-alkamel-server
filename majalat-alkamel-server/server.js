@@ -36,6 +36,16 @@ const {
 } = require('./lib/download-policy');
 
 const {
+  cleanMediaTitleForPosterSearch,
+  detectValidPosterImage,
+  fetchPosterImageOnline,
+  isValidImageFileOnDisk,
+  findLocalDiskPosterNearItem,
+  resolveFolderPosterTargetPath,
+  writeBufferAtomically
+} = require('./lib/poster-fetcher');
+
+const {
   ROLE_PERMISSIONS,
   ALL_PERMISSION_KEYS,
   isRootAdminRole,
@@ -8948,6 +8958,521 @@ app.post('/api/admin/posters/upload', requireAdminAuth, rawPosterUploadMiddlewar
   }
 });
 
+// =========================================================================
+// Admin Auto-Fetch Missing Content Posters (Non-Blocking Background Jobs)
+// =========================================================================
+const posterFetchJobs = new Map();
+let activePosterFetchJobId = '';
+
+function prunePosterFetchJobs() {
+  if (posterFetchJobs.size <= 25) return;
+  const keys = Array.from(posterFetchJobs.keys());
+  for (const k of keys.slice(0, keys.length - 25)) {
+    if (k !== activePosterFetchJobId) posterFetchJobs.delete(k);
+  }
+}
+
+function getDescendantSectionIds(rootSectionId) {
+  const allSecs = db.prepare('SELECT id, parent_id FROM sections').all();
+  const childrenByParent = new Map();
+  for (const s of allSecs) {
+    const pid = s.parent_id ? Number(s.parent_id) : 0;
+    if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+    childrenByParent.get(pid).push(Number(s.id));
+  }
+  const result = [];
+  const visited = new Set();
+  const queue = [Number(rootSectionId)];
+  while (queue.length) {
+    const cur = queue.shift();
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    result.push(cur);
+    const kids = childrenByParent.get(cur) || [];
+    for (const k of kids) queue.push(k);
+  }
+  return result;
+}
+
+function itemHasValidPosterNow(item) {
+  if (!item) return { hasPoster: false, relinkedPath: '' };
+  if (item.custom_poster_path) {
+    const safe = path.basename(String(item.custom_poster_path).replace(/\\/g, '/'));
+    const p1 = path.join(activePostersDir, safe);
+    const p2 = path.join(POSTERS_DIR, safe);
+    if (isValidImageFileOnDisk(p1) || isValidImageFileOnDisk(p2)) {
+      return { hasPoster: true, relinkedPath: '' };
+    }
+  }
+  const diskCand = String(item.selected_poster_path || item.disk_poster_path || '').trim();
+  if (diskCand && isValidImageFileOnDisk(diskCand)) {
+    return { hasPoster: true, relinkedPath: '' };
+  }
+  const localFound = findLocalDiskPosterNearItem(item);
+  if (localFound) {
+    return { hasPoster: true, relinkedPath: localFound };
+  }
+  return { hasPoster: false, relinkedPath: '' };
+}
+
+function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = false, relinkLocal = true } = {}) {
+  const secRows = db.prepare('SELECT * FROM sections').all();
+  const secMap = new Map(secRows.map((s) => [Number(s.id), s]));
+  const nonVisualTypes = new Set(['apps', 'downloads', 'articles', 'audio', 'gallery']);
+
+  let targetSectionIds = null;
+  if (sectionIdRaw !== null && sectionIdRaw !== undefined && String(sectionIdRaw).trim() !== '') {
+    const parsedId = Number.parseInt(sectionIdRaw, 10);
+    if (!Number.isInteger(parsedId) || !secMap.has(parsedId)) {
+      return { error: 'القسم المحدد غير موجود.' };
+    }
+    targetSectionIds = getDescendantSectionIds(parsedId);
+  } else {
+    targetSectionIds = secRows
+      .filter((s) => !nonVisualTypes.has(String(s.section_type || '').toLowerCase()))
+      .map((s) => Number(s.id));
+  }
+
+  if (!targetSectionIds.length) {
+    return { missing: [], existingCount: 0, relinkedLocalCount: 0, totalEligible: 0 };
+  }
+
+  const ph = targetSectionIds.map(() => '?').join(', ');
+  const rows = db.prepare(`
+    SELECT id, section_id, parent_item_id, item_type, title, custom_title, raw_name,
+           full_path, custom_poster_path, selected_poster_path, disk_poster_path, release_year
+    FROM library_items
+    WHERE is_hidden = 0
+      AND item_type IN ('folder', 'movie', 'video')
+      AND section_id IN (${ph})
+    ORDER BY latest_activity_ms DESC, id DESC
+  `).all(...targetSectionIds);
+
+  const missing = [];
+  let existingCount = 0;
+  let relinkedLocalCount = 0;
+  const relinkUpdates = [];
+
+  for (const row of rows) {
+    const isTopLevel = !row.parent_item_id;
+    // Target movies, top-level videos, and top-level series/movie folders by default
+    if (!includeEpisodes && !isTopLevel && row.item_type !== 'movie') {
+      continue;
+    }
+    const sec = secMap.get(Number(row.section_id)) || null;
+    const check = itemHasValidPosterNow(row);
+    if (check.hasPoster) {
+      existingCount += 1;
+      if (relinkLocal && check.relinkedPath && row.disk_poster_path !== check.relinkedPath) {
+        relinkUpdates.push({ id: row.id, path: check.relinkedPath });
+        relinkedLocalCount += 1;
+      }
+      continue;
+    }
+
+    const secType = String(sec?.section_type || '').toLowerCase();
+    const displayTitle = String(row.custom_title || row.title || row.raw_name || '').trim();
+    if (!displayTitle) continue;
+    const isSeries =
+      row.item_type === 'folder' &&
+      (secType === 'series' || /مسلسل|موسم|انمي|أنمي|رمضان|series|anime/i.test(`${displayTitle} ${sec?.name || ''}`));
+
+    missing.push({
+      id: Number(row.id),
+      sectionId: Number(row.section_id),
+      sectionRow: sec,
+      itemType: row.item_type,
+      title: displayTitle,
+      full_path: row.full_path || '',
+      selected_poster_path: row.selected_poster_path || '',
+      isSeries
+    });
+  }
+
+  if (relinkUpdates.length > 0) {
+    const updStmt = db.prepare('UPDATE library_items SET disk_poster_path = ? WHERE id = ?');
+    const tx = db.transaction((list) => {
+      for (const u of list) updStmt.run(u.path, u.id);
+    });
+    tx(relinkUpdates);
+    invalidatePortalDataCaches({ bumpAssets: true });
+  }
+
+  return {
+    missing,
+    existingCount,
+    relinkedLocalCount,
+    totalEligible: missing.length + existingCount
+  };
+}
+
+function canWritePosterInsideMediaFolder(targetFilePath, sectionRow) {
+  if (!targetFilePath) return false;
+  const normTarget = normalizeDiskPath(targetFilePath);
+  if (!normTarget || isBlockedSystemPath(normTarget) || !isWithinAllowedEnvRoots(normTarget)) return false;
+  const protectedDirs = getProtectedServerDirs();
+  if (isSensitiveServerFile(normTarget, protectedDirs)) return false;
+  const scanPaths = parseScanPaths(sectionRow?.scan_paths_json);
+  if (scanPaths.length > 0) {
+    const insideSection = scanPaths.some((root) => isPathInsideRoot(normTarget, root));
+    if (!insideSection) return false;
+  }
+  return true;
+}
+
+function serializePosterFetchJob(job) {
+  if (!job) return null;
+  return {
+    jobId: job.jobId,
+    status: job.status,
+    sectionId: job.sectionId,
+    sectionName: job.sectionName,
+    saveMode: job.saveMode,
+    percent: job.percent,
+    processed: job.processed,
+    total: job.total,
+    fetched: job.fetched,
+    skippedExisting: job.skippedExisting,
+    relinkedLocal: job.relinkedLocal,
+    failed: job.failed,
+    folderSaved: job.folderSaved,
+    centralSaved: job.centralSaved,
+    currentTitle: job.currentTitle,
+    message: job.message,
+    done: job.done,
+    cancelled: job.cancelled,
+    offlineDetected: job.offlineDetected,
+    error: job.error || '',
+    recentLogs: job.recentLogs.slice(-20),
+    cacheVersion: queryCacheVersion,
+    startedAt: job.startedAt,
+    updatedAt: job.updatedAt
+  };
+}
+
+app.get('/api/admin/posters/missing-summary', requireAdminAuth, (req, res) => {
+  if (!hasPermission(req.adminUser, 'sections') && !hasPermission(req.adminUser, 'items') && !hasPermission(req.adminUser, 'edit')) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية إدارة صور المحتوى.' });
+  }
+  const sectionId = req.query?.sectionId ? String(req.query.sectionId).trim() : '';
+  const summary = collectPosterFetchTargets(sectionId || null, { relinkLocal: false });
+  if (summary.error) return res.status(404).json({ error: summary.error });
+  const activeJob = activePosterFetchJobId ? posterFetchJobs.get(activePosterFetchJobId) : null;
+  return res.json({
+    ok: true,
+    missingCount: summary.missing.length,
+    existingCount: summary.existingCount,
+    totalEligible: summary.totalEligible,
+    sampleTitles: summary.missing.slice(0, 8).map((m) => ({
+      id: m.id,
+      title: m.title,
+      cleanedTitle: cleanMediaTitleForPosterSearch(m.title).coreTitle
+    })),
+    activeJob: activeJob && !activeJob.done ? serializePosterFetchJob(activeJob) : null
+  });
+});
+
+app.get('/api/admin/posters/auto-fetch/active', requireAdminAuth, (_req, res) => {
+  const activeJob = activePosterFetchJobId ? posterFetchJobs.get(activePosterFetchJobId) : null;
+  return res.json({
+    ok: true,
+    activeJob: activeJob ? serializePosterFetchJob(activeJob) : null
+  });
+});
+
+app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
+  if (!hasPermission(req.adminUser, 'sections') && !hasPermission(req.adminUser, 'items') && !hasPermission(req.adminUser, 'edit')) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية جلب وتحديث صور المحتوى.' });
+  }
+  if (serverRuntime.restoreInProgress) {
+    return res.status(409).json({ error: 'تتم حالياً استعادة نسخة احتياطية — يرجى الانتظار حتى انتهائها.' });
+  }
+
+  const running = activePosterFetchJobId ? posterFetchJobs.get(activePosterFetchJobId) : null;
+  if (running && !running.done) {
+    return res.status(409).json({
+      error: 'توجد عملية جلب صور نشطة حالياً.',
+      jobId: running.jobId,
+      job: serializePosterFetchJob(running)
+    });
+  }
+
+  const sectionIdRaw = req.body?.sectionId !== undefined && req.body?.sectionId !== null && String(req.body.sectionId).trim() !== ''
+    ? Number.parseInt(req.body.sectionId, 10)
+    : null;
+  const rawSaveMode = String(req.body?.saveMode || 'both').trim().toLowerCase();
+  const saveMode = ['central', 'folder', 'both'].includes(rawSaveMode) ? rawSaveMode : 'both';
+  const maxItems = Math.min(500, Math.max(1, Number.parseInt(req.body?.limit || '200', 10) || 200));
+
+  let sectionName = 'جميع الأقسام';
+  if (sectionIdRaw !== null) {
+    const sec = db.prepare('SELECT id, name FROM sections WHERE id = ?').get(sectionIdRaw);
+    if (!sec) return res.status(404).json({ error: 'القسم المحدد غير موجود.' });
+    sectionName = sec.name;
+  }
+
+  const targets = collectPosterFetchTargets(sectionIdRaw, { relinkLocal: true });
+  if (targets.error) return res.status(404).json({ error: targets.error });
+
+  const queue = targets.missing.slice(0, maxItems);
+  const jobId = `pfetch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const abortController = new AbortController();
+
+  const job = {
+    jobId,
+    status: queue.length === 0 ? 'done' : 'running',
+    sectionId: sectionIdRaw,
+    sectionName,
+    saveMode,
+    percent: queue.length === 0 ? 100 : 2,
+    processed: 0,
+    total: queue.length,
+    fetched: 0,
+    skippedExisting: targets.existingCount,
+    relinkedLocal: targets.relinkedLocalCount,
+    failed: 0,
+    folderSaved: 0,
+    centralSaved: 0,
+    currentTitle: '',
+    message: queue.length === 0
+      ? `جميع العناصر (${targets.existingCount}) تملك صوراً صالحة بالفعل — لا توجد صور مفقودة.`
+      : `بدء جلب الصور المفقودة (${queue.length} عنصر من «${sectionName}»)...`,
+    done: queue.length === 0,
+    cancelled: false,
+    offlineDetected: false,
+    error: '',
+    recentLogs: [],
+    abortController,
+    startedAt: Date.now(),
+    updatedAt: Date.now()
+  };
+
+  posterFetchJobs.set(jobId, job);
+  prunePosterFetchJobs();
+
+  if (queue.length === 0) {
+    return res.status(200).json({
+      ok: true,
+      async: false,
+      jobId,
+      job: serializePosterFetchJob(job)
+    });
+  }
+
+  activePosterFetchJobId = jobId;
+  const actorName = req.adminUser.username;
+  const tmdbApiKey = getSetting(db, 'tmdb_api_key', '') || process.env.TMDB_API_KEY || '';
+  const fetchHooks = serverRuntime.posterFetchOptions || {};
+
+  setImmediate(async () => {
+    let consecutiveOffline = 0;
+    let newlyFetchedSinceFlush = 0;
+    const updPosterStmt = db.prepare(`
+      UPDATE library_items
+      SET custom_poster_path = ?,
+          disk_poster_path = ?,
+          selected_poster_path = ?,
+          updated_at = datetime('now')
+      WHERE id = ?
+    `);
+
+    const pushLog = (entry) => {
+      job.recentLogs.push(entry);
+      if (job.recentLogs.length > 40) job.recentLogs.shift();
+    };
+
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        if (job.cancelled || abortController.signal.aborted || !db || serverRuntime.restoreInProgress) {
+          job.cancelled = true;
+          job.status = 'cancelled';
+          job.message = `تم إيقاف جلب الصور بعد معالجة ${job.processed} من ${job.total} عنصر (تم حفظ ${job.fetched} صورة).`;
+          break;
+        }
+
+        const item = queue[i];
+        const cleanedInfo = cleanMediaTitleForPosterSearch(item.title);
+        job.currentTitle = item.title;
+        job.updatedAt = Date.now();
+        job.message = `جاري البحث عن غلاف (${i + 1} / ${queue.length}): ${cleanedInfo.coreTitle || item.title}`;
+
+        const resFetch = await fetchPosterImageOnline(
+          { title: item.title, isSeries: item.isSeries, itemType: item.itemType },
+          {
+            timeoutMs: 6500,
+            tmdbApiKey,
+            signal: abortController.signal,
+            customProvider: fetchHooks.customProvider || null,
+            allowLocalhost: Boolean(fetchHooks.allowLocalhost)
+          }
+        );
+
+        job.processed = i + 1;
+        job.percent = Math.min(98, Math.max(4, Math.round((job.processed / queue.length) * 96)));
+        job.updatedAt = Date.now();
+
+        if (resFetch.reason === 'ABORTED') {
+          job.cancelled = true;
+          job.status = 'cancelled';
+          break;
+        }
+
+        if (resFetch.offline) {
+          consecutiveOffline += 1;
+          job.failed += 1;
+          pushLog({ title: item.title, status: 'offline', note: 'لا يوجد اتصال بالإنترنت' });
+          if (consecutiveOffline >= 2) {
+            job.offlineDetected = true;
+            job.status = 'offline';
+            job.message = 'تعذّر الاتصال بالإنترنت — تأكد من توفر اتصال بالإنترنت على جهاز السيرفر ثم أعد المحاولة.';
+            break;
+          }
+          continue;
+        }
+        consecutiveOffline = 0;
+
+        if (!resFetch.ok || !resFetch.buffer) {
+          job.failed += 1;
+          pushLog({ title: item.title, status: 'not_found', note: 'لم يُعثر على غلاف مطابق' });
+          await new Promise((r) => setTimeout(r, 80));
+          continue;
+        }
+
+        // Double-check image magic bytes before writing to disk
+        const checkImg = detectValidPosterImage(resFetch.buffer);
+        if (!checkImg.ok) {
+          job.failed += 1;
+          pushLog({ title: item.title, status: 'invalid', note: 'الملف المحمّل ليس صورة صالحة' });
+          continue;
+        }
+
+        // Fetch fresh DB row so we never clobber concurrent manual edits
+        const freshRow = db.prepare('SELECT id, custom_poster_path, disk_poster_path, selected_poster_path FROM library_items WHERE id = ?').get(item.id);
+        if (!freshRow) continue;
+
+        let savedCentralFile = freshRow.custom_poster_path || '';
+        let savedFolderPath = freshRow.disk_poster_path || '';
+        let savedSelectedPath = freshRow.selected_poster_path || '';
+        let wroteAny = false;
+        let folderFallbackNeeded = false;
+
+        // 1) Save inside movie/series folder if requested ('folder' or 'both')
+        if (saveMode === 'folder' || saveMode === 'both') {
+          const folderTarget = resolveFolderPosterTargetPath(item, checkImg.ext);
+          if (folderTarget && canWritePosterInsideMediaFolder(folderTarget, item.sectionRow)) {
+            try {
+              writeBufferAtomically(folderTarget, resFetch.buffer);
+              savedFolderPath = folderTarget;
+              if (!savedSelectedPath) savedSelectedPath = folderTarget;
+              job.folderSaved += 1;
+              wroteAny = true;
+            } catch (_writeErr) {
+              if (saveMode === 'folder') folderFallbackNeeded = true;
+            }
+          } else if (saveMode === 'folder') {
+            folderFallbackNeeded = true;
+          }
+        }
+
+        // 2) Save inside central server posters directory if requested ('central', 'both', or safe fallback)
+        if (saveMode === 'central' || saveMode === 'both' || folderFallbackNeeded) {
+          try {
+            const targetDir = getTargetPostersDir();
+            const safeName = `auto_item_${item.id}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}${checkImg.ext}`;
+            writeBufferAtomically(path.join(targetDir, safeName), resFetch.buffer);
+            savedCentralFile = safeName;
+            job.centralSaved += 1;
+            wroteAny = true;
+          } catch (_centralErr) {
+            /* handled below */
+          }
+        }
+
+        if (wroteAny) {
+          updPosterStmt.run(savedCentralFile, savedFolderPath, savedSelectedPath, item.id);
+          job.fetched += 1;
+          newlyFetchedSinceFlush += 1;
+          pushLog({
+            title: item.title,
+            status: 'ok',
+            source: resFetch.source || 'web',
+            note: folderFallbackNeeded ? 'تم الحفظ في البوسترات المركزية (المجلد للقراءة فقط)' : 'تم التحميل والحفظ بنجاح'
+          });
+          // Periodically bump portal cache & asset revision so Theme 3 updates progressively
+          if (newlyFetchedSinceFlush >= 3) {
+            newlyFetchedSinceFlush = 0;
+            invalidatePortalDataCaches({ bumpAssets: true });
+          }
+        } else {
+          job.failed += 1;
+          pushLog({ title: item.title, status: 'write_error', note: 'تعذّر حفظ ملف الصورة على القرص' });
+        }
+
+        // Brief yield so media streaming and portal browsing remain silky smooth
+        await new Promise((r) => setTimeout(r, 90));
+      }
+
+      if (job.fetched > 0 || job.relinkedLocal > 0) {
+        invalidatePortalDataCaches({ bumpAssets: true });
+      }
+
+      if (!job.cancelled && !job.offlineDetected) {
+        job.status = 'done';
+        job.message = `اكتمل جلب الصور — تم تنزيل ${job.fetched} صورة جديدة، تخطي ${job.skippedExisting} صورة صالحة، تعذر العثور على ${job.failed}.`;
+      }
+      job.percent = 100;
+      job.currentTitle = '';
+      job.done = true;
+      job.updatedAt = Date.now();
+
+      try {
+        logActivity(
+          db,
+          actorName,
+          'جلب صور المحتوى تلقائياً',
+          `القسم: ${sectionName} | وضع الحفظ: ${saveMode} | تم جلب: ${job.fetched} | داخل المجلد: ${job.folderSaved} | مركزي: ${job.centralSaved} | تخطي: ${job.skippedExisting} | لم يُعثر: ${job.failed}`
+        );
+      } catch (_logErr) { /* non-fatal */ }
+    } catch (err) {
+      job.status = 'error';
+      job.error = err && err.message ? err.message : 'حدث خطأ أثناء جلب الصور.';
+      job.message = `فشل جلب الصور: ${job.error}`;
+      job.done = true;
+      job.percent = 100;
+      job.updatedAt = Date.now();
+    } finally {
+      if (activePosterFetchJobId === jobId) {
+        activePosterFetchJobId = '';
+      }
+    }
+  });
+
+  return res.status(202).json({
+    ok: true,
+    async: true,
+    jobId,
+    job: serializePosterFetchJob(job)
+  });
+});
+
+app.get('/api/admin/posters/auto-fetch/progress/:jobId', requireAdminAuth, (req, res) => {
+  const job = posterFetchJobs.get(String(req.params.jobId || ''));
+  if (!job) return res.status(404).json({ error: 'لم يتم العثور على مهمة جلب الصور المطلوبة.' });
+  return res.json(serializePosterFetchJob(job));
+});
+
+app.post('/api/admin/posters/auto-fetch/cancel/:jobId', requireAdminAuth, (req, res) => {
+  const job = posterFetchJobs.get(String(req.params.jobId || ''));
+  if (!job) return res.status(404).json({ error: 'لم يتم العثور على مهمة جلب الصور المطلوبة.' });
+  if (!job.done) {
+    job.cancelled = true;
+    try { job.abortController.abort(); } catch (_e) {}
+    job.message = 'جاري إيقاف عملية جلب الصور...';
+    job.updatedAt = Date.now();
+  }
+  return res.json({ ok: true, job: serializePosterFetchJob(job) });
+});
+
 function sanitizeSectionScanPaths(rawInput) {
   const list = Array.isArray(rawInput)
     ? rawInput
@@ -10613,6 +11138,10 @@ async function startServer(options = {}) {
   serverRuntime.port = effectivePort;
   serverRuntime.bindHost = effectiveBind;
   serverRuntime.startedAtMs = Date.now();
+  serverRuntime.posterFetchOptions = {
+    customProvider: typeof options.posterFetchProvider === 'function' ? options.posterFetchProvider : null,
+    allowLocalhost: Boolean(options.posterFetchAllowLocalhost)
+  };
 
   const tryListen = (bindAddr) => new Promise((resolve, reject) => {
     const srv = app.listen(effectivePort, bindAddr, () => resolve(srv));

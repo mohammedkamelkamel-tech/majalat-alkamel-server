@@ -2141,6 +2141,21 @@
       </div>
     </div>
 
+    <div id="posterFetchProgressBanner" style="display:none; margin:10px 18px 0; padding:10px 14px; border-radius:12px; background:rgba(139,92,246,0.14); border:1px solid rgba(167,139,250,0.42);">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px; font-size:12.5px; flex-wrap:wrap;">
+        <span id="pfBannerLabel" style="font-weight:700; color:#ddd6fe;">🖼️ جاري جلب الصور المفقودة في الخلفية...</span>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <strong id="pfBannerStats" style="color:#f5f3ff; font-size:12px;">0 / 0</strong>
+          <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="openPosterFetchModal()">التفاصيل</button>
+          <button type="button" id="pfBannerCancelBtn" class="btn btn-sm btn-red" style="padding:2px 8px; font-size:11px;" onclick="cancelAutoPosterFetch()">إيقاف</button>
+          <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="hidePosterFetchBanner()">✕</button>
+        </div>
+      </div>
+      <div style="width:100%; height:7px; border-radius:999px; background:rgba(15,23,42,0.75); overflow:hidden;">
+        <div id="pfBannerFill" style="width:0%; height:100%; background:linear-gradient(90deg, #8b5cf6, #38bdf8, #10b981); transition:width 0.2s ease;"></div>
+      </div>
+    </div>
+
     <main id="viewContainer" class="content-wrap"></main>
   </div>
 </div>
@@ -2662,6 +2677,64 @@
     </div>
     <div id="pickerNavBar" style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;"></div>
     <div id="pickerList" style="max-height:340px; overflow-y:auto;"></div>
+  </div>
+</div>
+
+<!-- ==================== AUTO-FETCH MISSING POSTERS MODAL ==================== -->
+<div id="posterFetchModal" class="modal-backdrop">
+  <div class="modal-card" style="max-width:640px;">
+    <div class="modal-head">
+      <div class="modal-head-title">
+        <span class="modal-badge" style="background:linear-gradient(135deg,#7c3aed,#0ea5e9);">🖼️</span>
+        <span>جلب وتنزيل صور المحتوى تلقائياً</span>
+      </div>
+      <button type="button" class="modal-close" onclick="closeModal('posterFetchModal')" aria-label="إغلاق">✕</button>
+    </div>
+
+    <div style="font-size:12.5px; color:var(--muted); margin-bottom:14px; line-height:1.6;">
+      تقوم الأداة بتنظيف أسماء الأفلام والمسلسلات (إزالة السنوات مثل 2026 والأقواس والرموز) والبحث عن الغلاف عند توفر اتصال إنترنت على السيرفر، مع تخطي العناصر التي تملك صورة صالحة مسبقاً وتحديث الواجهة تلقائياً.
+    </div>
+
+    <div class="field">
+      <label for="pfSectionSelect">نطاق الجلب (القسم المستهدف)</label>
+      <select id="pfSectionSelect" class="select" onchange="refreshPosterFetchSummary()">
+        <option value="">جميع الأقسام (المكتبة بالكامل)</option>
+      </select>
+    </div>
+
+    <div id="pfSummaryBox" style="margin:10px 0 14px; padding:10px 12px; border-radius:10px; background:rgba(14,165,233,0.10); border:1px solid rgba(56,189,248,0.28); font-size:12.5px; color:#e2e8f0;">
+      جاري فحص العناصر التي تفتقر إلى صورة...
+    </div>
+
+    <div class="field">
+      <label for="pfSaveMode">مكان حفظ الصور المحمّلة محلياً</label>
+      <select id="pfSaveMode" class="select">
+        <option value="both" selected>كلاهما (داخل مجلد الفيلم/المسلسل + مجلد البوسترات المركزي للخادم) — الموصى به</option>
+        <option value="folder">داخل مجلد الفيلم/المسلسل نفسه (poster.jpg أو &lt;اسم-الملف&gt;.jpg)</option>
+        <option value="central">داخل مجلد البوسترات المركزي للخادم فقط (uploads/posters)</option>
+      </select>
+      <div style="font-size:11.5px; color:var(--dim); margin-top:4px;">
+        يتم التحقق من سلامة كل صورة (JPG / PNG / WEBP) قبل الحفظ، وإذا كان القرص للقراءة فقط يتم الحفظ تلقائياً في المجلد المركزي.
+      </div>
+    </div>
+
+    <div id="pfProgressWrap" style="display:none; margin:14px 0; padding:12px; border-radius:12px; background:rgba(15,23,42,0.55); border:1px solid rgba(167,139,250,0.35);">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; font-size:12.5px;">
+        <span id="pfModalStatusText" style="font-weight:700; color:#ddd6fe;">جاري التحضير...</span>
+        <strong id="pfModalPct" style="color:#f8fafc;">0%</strong>
+      </div>
+      <div style="width:100%; height:8px; border-radius:999px; background:rgba(15,23,42,0.85); overflow:hidden; margin-bottom:10px;">
+        <div id="pfModalProgressFill" style="width:0%; height:100%; background:linear-gradient(90deg, #8b5cf6, #38bdf8, #10b981); transition:width 0.2s ease;"></div>
+      </div>
+      <div id="pfModalCounters" style="display:flex; gap:10px; flex-wrap:wrap; font-size:12px; color:#cbd5e1; margin-bottom:8px;"></div>
+      <div id="pfLogsList" style="max-height:150px; overflow-y:auto; font-size:11.5px; display:flex; flex-direction:column; gap:4px;"></div>
+    </div>
+
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;">
+      <button type="button" id="pfStartBtn" class="btn btn-purple" style="flex:1;" onclick="startAutoPosterFetch()">🖼️ بدء جلب الصور المفقودة من الإنترنت</button>
+      <button type="button" id="pfCancelBtn" class="btn btn-red" style="display:none;" onclick="cancelAutoPosterFetch()">⏹ إيقاف الجلب</button>
+      <button type="button" class="btn btn-ghost" onclick="closeModal('posterFetchModal')">إغلاق (يعمل بالخلفية)</button>
+    </div>
   </div>
 </div>
 
@@ -3318,6 +3391,7 @@
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button class="btn btn-green" onclick="navigate('sections')">ترتيب الأقسام</button>
+          <button class="btn btn-purple" onclick="openPosterFetchModal()">🖼️ جلب الصور المفقودة من الإنترنت</button>
           <button class="btn btn-sky" onclick="triggerGlobalSync()">↻ تحديث المكتبة وإعادة الفحص</button>
         </div>
       </div>
@@ -3663,6 +3737,7 @@
         <div class="sections-footer-actions">
           <button class="btn btn-green" onclick="openSectionEditor(null)">+ إضافة قسم جديد</button>
           <button class="btn btn-purple" onclick="triggerGlobalSync()">↻ تحديث المكتبة وإعادة الفحص</button>
+          <button class="btn btn-sky" onclick="openPosterFetchModal(${currentSec ? currentSec.id : 'null'})">🖼️ جلب الصور المفقودة من الإنترنت</button>
           <button class="btn btn-amber" onclick="openDiscoverModal()">⚡ اكتشاف الأقسام تلقائياً</button>
         </div>
       </div>
@@ -4402,6 +4477,221 @@
   }
 
   // ==========================================================================
+  // 7b. Auto-Fetch Missing Content Posters (Non-Blocking Progress & Dual Save)
+  // ==========================================================================
+  let activePosterFetchJobId = '';
+  let activePosterFetchPollTimer = null;
+
+  function hidePosterFetchBanner() {
+    const b = document.getElementById('posterFetchProgressBanner');
+    if (b) b.style.display = 'none';
+  }
+
+  function renderPosterFetchProgressUi(job) {
+    if (!job) return;
+    const pct = Math.max(0, Math.min(100, Number(job.percent || 0)));
+    const processed = Number(job.processed || 0);
+    const total = Number(job.total || 0);
+    const fetched = Number(job.fetched || 0);
+    const skipped = Number(job.skippedExisting || 0);
+    const failed = Number(job.failed || 0);
+    const folderSaved = Number(job.folderSaved || 0);
+    const centralSaved = Number(job.centralSaved || 0);
+
+    // 1) Top non-blocking banner (stays visible across tabs while running)
+    const banner = document.getElementById('posterFetchProgressBanner');
+    const bLabel = document.getElementById('pfBannerLabel');
+    const bStats = document.getElementById('pfBannerStats');
+    const bFill = document.getElementById('pfBannerFill');
+    const bCancel = document.getElementById('pfBannerCancelBtn');
+    if (banner) {
+      banner.style.display = 'block';
+      banner.style.borderColor = job.offlineDetected || job.error ? 'rgba(239,68,68,0.45)' : 'rgba(167,139,250,0.42)';
+      if (bLabel) bLabel.textContent = `🖼️ ${job.message || 'جاري جلب الصور المفقودة...'}`;
+      if (bStats) bStats.textContent = `${processed} / ${total} • تم جلب ${fetched} (${pct}%)`;
+      if (bFill) {
+        bFill.style.width = `${pct}%`;
+        bFill.style.background = job.offlineDetected || job.error
+          ? '#ef4444'
+          : 'linear-gradient(90deg, #8b5cf6, #38bdf8, #10b981)';
+      }
+      if (bCancel) bCancel.style.display = job.done ? 'none' : 'inline-flex';
+    }
+
+    // 2) Modal live progress section
+    const wrap = document.getElementById('pfProgressWrap');
+    const stText = document.getElementById('pfModalStatusText');
+    const pctEl = document.getElementById('pfModalPct');
+    const fillEl = document.getElementById('pfModalProgressFill');
+    const countersEl = document.getElementById('pfModalCounters');
+    const logsEl = document.getElementById('pfLogsList');
+    const startBtn = document.getElementById('pfStartBtn');
+    const cancelBtn = document.getElementById('pfCancelBtn');
+
+    if (wrap) wrap.style.display = 'block';
+    if (stText) stText.textContent = job.message || '';
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (fillEl) {
+      fillEl.style.width = `${pct}%`;
+      fillEl.style.background = job.offlineDetected || job.error
+        ? '#ef4444'
+        : 'linear-gradient(90deg, #8b5cf6, #38bdf8, #10b981)';
+    }
+    if (countersEl) {
+      countersEl.innerHTML = `
+        <span>المعالجة: <strong>${processed} / ${total}</strong></span>
+        <span style="color:#4ade80;">تم التنزيل: <strong>${fetched}</strong></span>
+        <span style="color:#38bdf8;">داخل المجلد: <strong>${folderSaved}</strong></span>
+        <span style="color:#c4b5fd;">مركزي: <strong>${centralSaved}</strong></span>
+        <span style="color:#94a3b8;">تخطي (تملك صورة): <strong>${skipped}</strong></span>
+        <span style="color:#fbbf24;">لم يُعثر: <strong>${failed}</strong></span>
+      `;
+    }
+    if (logsEl && Array.isArray(job.recentLogs)) {
+      const iconMap = { ok: '✅', not_found: '⚠️', offline: '📡', invalid: '❌', write_error: '❌' };
+      logsEl.innerHTML = job.recentLogs.slice().reverse().map((l) => `
+        <div style="display:flex; justify-content:space-between; gap:8px; padding:4px 8px; border-radius:6px; background:rgba(30,41,59,0.65);">
+          <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${iconMap[l.status] || '•'} ${esc(l.title || '')}</span>
+          <span style="color:var(--muted); flex-shrink:0;">${esc(l.note || l.source || '')}</span>
+        </div>
+      `).join('');
+    }
+    if (startBtn) startBtn.disabled = !job.done;
+    if (cancelBtn) cancelBtn.style.display = job.done ? 'none' : 'inline-flex';
+  }
+
+  function pollPosterFetchJob(jobId) {
+    if (!jobId) return;
+    activePosterFetchJobId = jobId;
+    if (activePosterFetchPollTimer) {
+      clearTimeout(activePosterFetchPollTimer);
+      activePosterFetchPollTimer = null;
+    }
+
+    const tick = async () => {
+      try {
+        const job = await api(`/api/admin/posters/auto-fetch/progress/${encodeURIComponent(jobId)}`, { timeoutMs: 12000 });
+        renderPosterFetchProgressUi(job);
+        if (job.done) {
+          activePosterFetchPollTimer = null;
+          activePosterFetchJobId = '';
+          if (job.offlineDetected) {
+            toast(job.message || 'لا يوجد اتصال بالإنترنت حالياً.', 'err');
+          } else if (job.error) {
+            toast(job.message || 'فشل جلب الصور.', 'err');
+          } else if (Number(job.fetched || 0) > 0) {
+            toast(`تم تنزيل ${job.fetched} صورة جديدة وتحديث الواجهة تلقائياً.`);
+            state._allSectionsCacheAt = 0;
+            state.dashboardData = null;
+            renderCurrentView();
+          } else {
+            toast(job.message || 'اكتمل فحص الصور المفقودة.');
+          }
+          refreshPosterFetchSummary();
+          return;
+        }
+        activePosterFetchPollTimer = setTimeout(tick, 650);
+      } catch (_err) {
+        activePosterFetchPollTimer = setTimeout(tick, 1400);
+      }
+    };
+    activePosterFetchPollTimer = setTimeout(tick, 400);
+  }
+
+  async function refreshPosterFetchSummary() {
+    const sel = document.getElementById('pfSectionSelect');
+    const box = document.getElementById('pfSummaryBox');
+    if (!box) return;
+    const sectionId = sel ? String(sel.value || '').trim() : '';
+    box.innerHTML = 'جاري حساب العناصر التي تفتقر إلى صورة...';
+    try {
+      const qs = sectionId ? `?sectionId=${encodeURIComponent(sectionId)}` : '';
+      const res = await api(`/api/admin/posters/missing-summary${qs}`, { timeoutMs: 15000 });
+      const missing = Number(res.missingCount || 0);
+      const existing = Number(res.existingCount || 0);
+      const samples = Array.isArray(res.sampleTitles) && res.sampleTitles.length
+        ? `<div style="margin-top:6px; font-size:11.5px; color:#94a3b8;">أمثلة سيتم تنظيف اسمها والبحث عنها: ${res.sampleTitles.slice(0, 4).map((x) => `<strong>${esc(x.cleanedTitle || x.title)}</strong>`).join(' • ')}</div>`
+        : '';
+      box.innerHTML = `
+        <div>عناصر بدون صورة صالحة: <strong style="color:#fbbf24;">${missing}</strong> &nbsp;|&nbsp; عناصر تملك صورة صالحة (سيتم تخطيها): <strong style="color:#4ade80;">${existing}</strong></div>
+        ${samples}
+      `;
+      if (res.activeJob && !res.activeJob.done) {
+        renderPosterFetchProgressUi(res.activeJob);
+        pollPosterFetchJob(res.activeJob.jobId);
+      }
+    } catch (err) {
+      box.innerHTML = `<span style="color:#fca5a5;">${esc(err.message || 'تعذر قراءة ملخص الصور المفقودة.')}</span>`;
+    }
+  }
+
+  async function openPosterFetchModal(preselectSectionId = null) {
+    openModal('posterFetchModal');
+    const sel = document.getElementById('pfSectionSelect');
+    if (sel) {
+      try {
+        const secs = await loadAllSectionsForSelect();
+        sel.innerHTML = `<option value="">جميع الأقسام (المكتبة بالكامل)</option>` +
+          secs.map((s) => `<option value="${s.id}">${esc(s.title)}${s.parentId ? ' (فرعي)' : ''}</option>`).join('');
+        if (preselectSectionId !== null && preselectSectionId !== undefined && String(preselectSectionId) !== '') {
+          sel.value = String(preselectSectionId);
+        }
+      } catch (_e) {}
+    }
+    await refreshPosterFetchSummary();
+  }
+
+  async function startAutoPosterFetch() {
+    const startBtn = document.getElementById('pfStartBtn');
+    const sel = document.getElementById('pfSectionSelect');
+    const saveModeEl = document.getElementById('pfSaveMode');
+    const sectionId = sel && sel.value ? Number.parseInt(sel.value, 10) : null;
+    const saveMode = saveModeEl ? String(saveModeEl.value || 'both') : 'both';
+
+    if (startBtn) startBtn.disabled = true;
+    try {
+      const res = await api('/api/admin/posters/auto-fetch', {
+        method: 'POST',
+        body: { sectionId, saveMode },
+        timeoutMs: 20000
+      });
+      if (res.job) renderPosterFetchProgressUi(res.job);
+      if (res.async && res.jobId) {
+        toast('بدأ جلب الصور المفقودة في الخلفية — يمكنك متابعة العمل بحرية.');
+        pollPosterFetchJob(res.jobId);
+      } else {
+        if (startBtn) startBtn.disabled = false;
+        toast(res.job?.message || 'لا توجد صور مفقودة للتنزيل.');
+      }
+    } catch (err) {
+      if (startBtn) startBtn.disabled = false;
+      toast(err.message || 'تعذر بدء جلب الصور المفقودة.', 'err');
+      try {
+        const act = await api('/api/admin/posters/auto-fetch/active', { timeoutMs: 8000 });
+        if (act.activeJob && !act.activeJob.done) {
+          renderPosterFetchProgressUi(act.activeJob);
+          pollPosterFetchJob(act.activeJob.jobId);
+        }
+      } catch (_e) {}
+    }
+  }
+
+  async function cancelAutoPosterFetch() {
+    if (!activePosterFetchJobId) return;
+    try {
+      const res = await api(`/api/admin/posters/auto-fetch/cancel/${encodeURIComponent(activePosterFetchJobId)}`, {
+        method: 'POST',
+        body: {},
+        timeoutMs: 10000
+      });
+      if (res.job) renderPosterFetchProgressUi(res.job);
+      toast('جاري إيقاف جلب الصور...');
+    } catch (err) {
+      toast(err.message || 'تعذر إيقاف العملية.', 'err');
+    }
+  }
+
+  // ==========================================================================
   // 8. VIEW: Items, Exclusives & Featured (with 1-Click Home Pinning)
   // ==========================================================================
   window._itemsMap = {};
@@ -4529,6 +4819,7 @@
           <div class="page-desc">إدارة جميع العناصر المفهرسة تلقائياً أو المضافة يدوياً مع تعديل البوسترات والمقالات والوسوم</div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-purple" onclick="openPosterFetchModal()">🖼️ جلب الصور المفقودة من الإنترنت</button>
           <button class="btn btn-sky" onclick="triggerGlobalSync()">↻ تحديث المكتبة وإعادة الفحص</button>
           <button class="btn btn-green" onclick="openItemModal(null)">+ إضافة عنصر يدوي</button>
         </div>

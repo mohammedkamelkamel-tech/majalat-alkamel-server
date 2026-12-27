@@ -177,7 +177,7 @@
 
   function buildBrowseSignature(items) {
     if (!Array.isArray(items)) return '';
-    return items.map((it) => `${it.id}:${it.views || 0}:${it.isFavorite ? 1 : 0}`).join('|');
+    return items.map((it) => `${it.id}:${getItemPoster(it)}:${it.views || 0}:${it.isFavorite ? 1 : 0}`).join('|');
   }
 
   function preloadImageUrls(urls) {
@@ -2792,11 +2792,12 @@
       setTimeout(() => enqueueAnnouncements(notifRes.announcements), 700);
     }
 
-    // Auto-refresh home feeds if server cacheVersion bumped while user was in Admin or another tab
-    async function refreshHomeFeedsIfCacheBumped() {
+    // Auto-refresh Home + Active Browse/Sections/Search views when server cacheVersion bumps
+    // (e.g. after Admin auto-fetches posters, edits sections, or adds new movies/series/episodes)
+    async function refreshHomeFeedsIfCacheBumped({ forceCheck = false } = {}) {
       if (document.hidden) return;
       const now = Date.now();
-      if (now - state.lastCacheCheckAt < 4000) return;
+      if (!forceCheck && now - state.lastCacheCheckAt < 4000) return;
       state.lastCacheCheckAt = now;
       try {
         const freshCfg = await apiGet('/api/public/config', { useCache: false });
@@ -2813,8 +2814,10 @@
           ]);
           if (Array.isArray(nextSec?.sections)) {
             state.sections = nextSec.sections;
+            preloadSectionImages(state.sections);
             renderStoriesStrip();
             renderMainSections();
+            if (state.currentRoute.view === 'sections') renderSectionsDirectory();
           }
           if (Array.isArray(nextExSeries?.items)) {
             state.exclusiveSeries = nextExSeries.items.filter(isSeriesTitle);
@@ -2838,13 +2841,34 @@
             liveChannels: state.liveChannels,
             shelves: Array.isArray(updatedShelves) ? updatedShelves : state.homeShelves
           });
+          // Re-render currently open Browse or Search view in place so newly fetched posters appear immediately
+          if (state.currentRoute.view === 'browse') {
+            openBrowse({
+              ...state.currentRoute,
+              page: 1,
+              append: false,
+              fromHistory: true,
+              forceRefresh: true,
+              scrollY: window.scrollY || 0
+            });
+          } else if (state.currentRoute.view === 'search' && state.currentRoute.q) {
+            runSearch(state.currentRoute.q);
+          }
         }
       } catch (_e) {}
     }
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) refreshHomeFeedsIfCacheBumped();
+      if (!document.hidden) refreshHomeFeedsIfCacheBumped({ forceCheck: true });
     });
+
+    window.addEventListener('focus', () => {
+      refreshHomeFeedsIfCacheBumped();
+    });
+
+    state.cachePollTimer = setInterval(() => {
+      if (!document.hidden) refreshHomeFeedsIfCacheBumped();
+    }, 15000);
 
     state.annPollTimer = setInterval(async () => {
       if (document.hidden) return;
