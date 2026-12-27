@@ -2697,7 +2697,7 @@
 
     <div class="field">
       <label for="pfSectionSelect">نطاق الجلب (القسم المستهدف)</label>
-      <select id="pfSectionSelect" class="select" onchange="refreshPosterFetchSummary()">
+      <select id="pfSectionSelect" class="select" onchange="onPosterFetchSectionChanged()">
         <option value="all" data-section-id="all" data-section-slug="all" data-section-path="">جميع الأقسام (المكتبة بالكامل)</option>
       </select>
       <div id="pfSectionsStatus" style="display:none; margin-top:6px; font-size:11.5px; color:#94a3b8; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;"></div>
@@ -4866,6 +4866,13 @@
     return ['missing_only', 'replace_inherited', 'force_all'].includes(val) ? val : 'missing_only';
   }
 
+  function syncPosterFetchStartButtonState() {
+    const startBtn = document.getElementById('pfStartBtn');
+    if (!startBtn) return;
+    // Never disable Start button while preview/summary is loading or timed out — ONLY while a real background job is running!
+    startBtn.disabled = Boolean(activePosterFetchJobId);
+  }
+
   function updatePosterFetchModeUi() {
     const mode = getSelectedPosterFetchMode();
     const hint = document.getElementById('pfFetchModeHint');
@@ -4882,6 +4889,7 @@
         hint.textContent = '✅ تخطي العناصر التي تملك صورة صالحة مفعّل افتراضياً لحماية أغلفة الأفلام الصحيحة.';
       }
     }
+    syncPosterFetchStartButtonState();
     if (startBtn && !activePosterFetchJobId) {
       if (mode === 'replace_inherited') {
         startBtn.textContent = '🔄 بدء استبدال صور الأقسام والصور المفقودة';
@@ -4891,6 +4899,11 @@
         startBtn.textContent = '🖼️ بدء جلب الصور المفقودة من الإنترنت';
       }
     }
+  }
+
+  function onPosterFetchSectionChanged() {
+    syncPosterFetchStartButtonState();
+    refreshPosterFetchSummary();
   }
 
   function onPosterFetchModeChanged() {
@@ -4914,7 +4927,8 @@
     const target = getSelectedPosterSectionTarget();
     const fetchMode = getSelectedPosterFetchMode();
     updatePosterFetchModeUi();
-    box.innerHTML = 'جاري فحص العناصر وصورها الحالية...';
+    syncPosterFetchStartButtonState();
+    box.innerHTML = '<span style="color:#94a3b8;">جاري قراءة معاينة سريعة من فهرس القاعدة... (يمكنك الضغط على زر البدء مباشرةً)</span>';
     try {
       const params = new URLSearchParams();
       params.set('scope', target.scope);
@@ -4922,14 +4936,17 @@
       params.set('fetchMode', fetchMode);
       if (target.scope === 'section' && target.sectionSlug) params.set('sectionSlug', target.sectionSlug);
       if (target.scope === 'section' && target.sectionPath) params.set('sectionPath', target.sectionPath);
-      const res = await api(`/api/admin/posters/missing-summary?${params.toString()}`, { timeoutMs: 30000 });
+      const res = await api(`/api/admin/posters/missing-summary?${params.toString()}`, { timeoutMs: 10000 });
       if (reqId !== posterFetchSummaryReqSeq) return;
       const missing = Number(res.missingCount || 0);
       const strictMissing = Number(res.strictMissingCount ?? missing);
       const inherited = Number(res.inheritedCount || 0);
       const validOwn = Number(res.validOwnCount ?? res.existingCount ?? 0);
       const existing = Number(res.existingCount || 0);
-      const scopeLabel = res.sectionName ? `<div style="margin-bottom:4px; font-size:11.5px; color:#7dd3fc;">النطاق المختار: <strong>${esc(res.sectionName)}</strong></div>` : '';
+      const estimateHint = res.fromIndexEstimate
+        ? ' <span style="color:#94a3b8; font-weight:400;">(معاينة سريعة من فهرس القاعدة — يتم الفحص الكامل في الخلفية عند البدء)</span>'
+        : '';
+      const scopeLabel = res.sectionName ? `<div style="margin-bottom:4px; font-size:11.5px; color:#7dd3fc;">النطاق المختار: <strong>${esc(res.sectionName)}</strong>${estimateHint}</div>` : '';
       const samples = Array.isArray(res.sampleTitles) && res.sampleTitles.length
         ? `<div style="margin-top:6px; font-size:11.5px; color:#94a3b8;">أمثلة سيتم تنظيف اسمها والبحث عنها: ${res.sampleTitles.slice(0, 4).map((x) => `<strong>${esc(x.cleanedTitle || x.title)}</strong>`).join(' • ')}</div>`
         : '';
@@ -4959,13 +4976,17 @@
       if (res.activeJob && !res.activeJob.done) {
         renderPosterFetchProgressUi(res.activeJob);
         pollPosterFetchJob(res.activeJob.jobId);
+      } else {
+        syncPosterFetchStartButtonState();
       }
     } catch (err) {
       if (reqId !== posterFetchSummaryReqSeq) return;
+      // Preview is optional — ALWAYS keep Start button enabled!
+      syncPosterFetchStartButtonState();
       box.innerHTML = `
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-          <span style="color:#fca5a5;">${esc(err.message || 'تعذر قراءة ملخص الصور المفقودة.')}</span>
-          <button type="button" class="btn btn-sm btn-ghost" style="padding:3px 10px; font-size:11.5px;" onclick="refreshPosterFetchSummary()">🔄 إعادة المحاولة</button>
+          <span style="color:#fbbf24;">تعذّر تحميل المعاينة السريعة (${esc(err.message || 'تأخر الرد')}) — يمكنك الضغط على زر البدء مباشرةً وسيتم الفحص والجلب في الخلفية.</span>
+          <button type="button" class="btn btn-sm btn-ghost" style="padding:3px 10px; font-size:11.5px;" onclick="refreshPosterFetchSummary()">🔄 تحديث المعاينة</button>
         </div>
       `;
     }
@@ -4978,6 +4999,7 @@
       modeEl.value = 'missing_only';
     }
     updatePosterFetchModeUi();
+    syncPosterFetchStartButtonState();
     const desired = preselectSectionId !== null && preselectSectionId !== undefined && String(preselectSectionId).trim() !== ''
       ? String(preselectSectionId).trim()
       : 'all';
@@ -4985,26 +5007,29 @@
     const cached = getCachedAdminSectionOptions();
     populatePosterFetchSectionSelect(cached, desired);
     const sectionsPromise = loadPosterFetchSections({ forceRefresh: false, preselectSectionId: desired });
-    const summaryPromise = refreshPosterFetchSummary();
+    // Fire optional lightweight preview without blocking user interaction
+    refreshPosterFetchSummary();
     const updatedSecs = await sectionsPromise;
     // If preselectSectionId wasn't in initial cache but arrived from server, select it and refresh summary
     const sel = document.getElementById('pfSectionSelect');
     if (desired !== 'all' && sel && sel.value !== desired && Array.isArray(updatedSecs) && updatedSecs.some((s) => String(s.id) === desired)) {
       sel.value = desired;
-      await refreshPosterFetchSummary();
-    } else {
-      await summaryPromise;
+      refreshPosterFetchSummary();
     }
   }
 
   async function startAutoPosterFetch() {
     const startBtn = document.getElementById('pfStartBtn');
     const saveModeEl = document.getElementById('pfSaveMode');
+    const wrap = document.getElementById('pfProgressWrap');
+    const stText = document.getElementById('pfModalStatusText');
     const target = getSelectedPosterSectionTarget();
     const saveMode = saveModeEl ? String(saveModeEl.value || 'both') : 'both';
     const fetchMode = getSelectedPosterFetchMode();
 
     if (startBtn) startBtn.disabled = true;
+    if (wrap) wrap.style.display = 'block';
+    if (stText) stText.textContent = 'جاري إطلاق مهمة الجلب في الخلفية...';
     try {
       const payload = target.scope === 'all'
         ? { scope: 'all', sectionId: 'all', saveMode, fetchMode }
@@ -5019,7 +5044,7 @@
       const res = await api('/api/admin/posters/auto-fetch', {
         method: 'POST',
         body: payload,
-        timeoutMs: 30000
+        timeoutMs: 15000
       });
       if (res.job) renderPosterFetchProgressUi(res.job);
       if (res.async && res.jobId) {
@@ -5030,14 +5055,16 @@
         );
         pollPosterFetchJob(res.jobId);
       } else {
-        if (startBtn) startBtn.disabled = false;
+        activePosterFetchJobId = '';
+        syncPosterFetchStartButtonState();
         toast(res.job?.message || 'لا توجد صور تحتاج جلباً حالياً.');
       }
     } catch (err) {
-      if (startBtn) startBtn.disabled = false;
+      activePosterFetchJobId = '';
+      syncPosterFetchStartButtonState();
       toast(err.message || 'تعذر بدء جلب الصور المفقودة.', 'err');
       try {
-        const act = await api('/api/admin/posters/auto-fetch/active', { timeoutMs: 12000 });
+        const act = await api('/api/admin/posters/auto-fetch/active', { timeoutMs: 8000 });
         if (act.activeJob && !act.activeJob.done) {
           renderPosterFetchProgressUi(act.activeJob);
           pollPosterFetchJob(act.activeJob.jobId);

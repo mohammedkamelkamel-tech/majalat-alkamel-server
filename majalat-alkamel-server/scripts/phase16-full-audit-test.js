@@ -4025,13 +4025,16 @@ async function run() {
     assert.strictEqual(sumAll22.json.scope, 'all');
     assert.ok(Number(sumAll22.json.missingCount) >= 4, `Expected >=4 missing items across all sections, got ${JSON.stringify(sumAll22.json)}`);
 
-    // Missing summary must detect 3 missing items (all 0-view, including the stale-poster item) and skip the 1 item with an existing valid poster
+    // Missing summary must detect 3 missing items (all 0-view, including the stale-poster item) fast (<1500ms) and skip the 1 item with an existing valid poster
+    const tSumStart22 = Date.now();
     const sum22 = await httpRequest({
       port: p22,
       reqPath: `/api/admin/posters/missing-summary?scope=section&sectionId=${sec22Id}&sectionSlug=${encodeURIComponent(mainOpt22.slug)}&sectionPath=${encodeURIComponent(mainOpt22.path)}`,
       headers: headers22Get
     });
+    const tSumMs22 = Date.now() - tSumStart22;
     assert.strictEqual(sum22.status, 200);
+    assert.ok(tSumMs22 < 1500, `missing-summary must stay fast and never block for 30s, took ${tSumMs22}ms`);
     assert.strictEqual(sum22.json.scope, 'section');
     assert.strictEqual(Number(sum22.json.sectionId), Number(sec22Id));
     assert.strictEqual(Number(sum22.json.missingCount), 3, `Expected 3 missing items (excluding generic folder "2025 عربي"), got ${JSON.stringify(sum22.json)}`);
@@ -4041,7 +4044,8 @@ async function run() {
     const cfgBefore22 = await httpRequest({ port: p22, reqPath: '/api/public/config' });
     const cvBefore22 = Number(cfgBefore22.json?.cacheVersion || 0);
 
-    // Start non-blocking auto-fetch job targeting ONLY sec22 (with id/slug/path & saveMode: 'both')
+    // Start non-blocking auto-fetch job targeting ONLY sec22 (must return 202 in <1500ms immediately!)
+    const tStart22 = Date.now();
     const start22 = await httpRequest({
       port: p22,
       method: 'POST',
@@ -4055,7 +4059,9 @@ async function run() {
         saveMode: 'both'
       })
     });
+    const tStartMs22 = Date.now() - tStart22;
     assert.strictEqual(start22.status, 202, `Expected 202 Accepted for async poster fetch, got ${start22.status}: ${start22.body}`);
+    assert.ok(tStartMs22 < 1500, `POST /api/admin/posters/auto-fetch must return 202 immediately (<1500ms), took ${tStartMs22}ms`);
     assert.ok(start22.json?.jobId, 'Auto-fetch must return jobId');
 
     let done22 = null;
@@ -4256,10 +4262,12 @@ async function run() {
       adminHtml22.includes('data-section-slug') &&
       adminHtml22.includes('data-section-path') &&
       adminHtml22.includes('startAutoPosterFetch') &&
+      adminHtml22.includes('syncPosterFetchStartButtonState') &&
+      adminHtml22.includes('onPosterFetchSectionChanged') &&
       adminHtml22.includes('l.cleanedQuery') &&
       adminHtml22.includes('الاستعلام:') &&
       adminHtml22.includes('المصدر:'),
-      'admin.html must expose lightweight sections options, safe default missing_only + replace_inherited mode selector, cache fallback, retry buttons, exact id/slug/path targeting, save-mode selector, non-blocking progress banner, and cleanedQuery/source diagnostics'
+      'admin.html must expose lightweight sections options, decoupled Start button, safe default missing_only + replace_inherited mode selector, cache fallback, retry buttons, exact id/slug/path targeting, save-mode selector, non-blocking progress banner, and cleanedQuery/source diagnostics'
     );
     assert.ok(
       prismJs22.includes('getItemPoster(it)') &&

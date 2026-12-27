@@ -17,7 +17,8 @@ const {
   lookupArabicSeriesAliases
 } = require('./poster-aliases');
 
-const DEFAULT_TIMEOUT_MS = 6500;
+const DEFAULT_TIMEOUT_MS = 4500;
+const DEFAULT_ITEM_TIMEOUT_MS = 14000;
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_JSON_BYTES = 1.5 * 1024 * 1024;
 const MAX_HTML_BYTES = 512 * 1024;
@@ -138,6 +139,7 @@ const REJECT_REASON_AR = {
   OFFLINE: 'لا يوجد اتصال بالإنترنت',
   LOW_CONFIDENCE_NO_MATCH: 'لم يُعثر على غلاف مطابق موثوق (ثقة منخفضة أو خارج سياق القسم)',
   DOWNLOAD_VALIDATION_FAILED: 'تعذّر التحقق من سلامة ملف الصورة أو أبعادها',
+  ITEM_TIMEOUT: 'تجاوز المهلة المحددة للمصادر الخارجية — تم التخطي تلقائياً',
   ABORTED: 'تم إيقاف العملية بواسطة المستخدم'
 };
 
@@ -1745,7 +1747,11 @@ function buildProviderExecutionPlan({
  * with clear diagnostics (`cleanedQuery`, `contentKind`, `source`, `rejectReason`).
  */
 async function fetchPosterImageOnline(itemInfo, opts = {}) {
-  const timeoutMs = Number(opts.timeoutMs || DEFAULT_TIMEOUT_MS);
+  const timeoutMs = Math.max(1500, Math.min(8000, Number(opts.timeoutMs || DEFAULT_TIMEOUT_MS)));
+  const itemTimeoutMs = Math.max(timeoutMs + 1000, Number(opts.itemTimeoutMs || DEFAULT_ITEM_TIMEOUT_MS));
+  const itemDeadline = Date.now() + itemTimeoutMs;
+  const remainingMs = () => itemDeadline - Date.now();
+  const isItemTimedOut = () => remainingMs() <= 350;
   const allowLocalhost = Boolean(opts.allowLocalhost);
   const signal = opts.signal || null;
   const tmdbApiKey = String(opts.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
@@ -1803,6 +1809,7 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
   let networkFailures = 0;
   let totalAttempts = 0;
   let lowConfidenceSeen = false;
+  let timedOutSkip = false;
   let lastSourceTried = '';
   let lastQueryTried = primaryQueryUsed;
 
@@ -1811,6 +1818,10 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
     for (const st of stages) {
       if (signal && signal.aborted) {
         return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: lastQueryTried, contentKind, cleaned };
+      }
+      if (isItemTimedOut()) {
+        timedOutSkip = true;
+        break;
       }
       totalAttempts += 1;
       lastQueryTried = st.query;
@@ -1867,6 +1878,15 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
       if (signal && signal.aborted) {
         return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: lastQueryTried, contentKind, cleaned };
       }
+      if (isItemTimedOut()) {
+        timedOutSkip = true;
+        break;
+      }
+      const stageHttpOpts = {
+        timeoutMs: Math.min(timeoutMs, Math.max(1200, remainingMs())),
+        allowLocalhost,
+        signal
+      };
       const q = st.query;
       const qLow = q.toLowerCase();
       const yKey = st.year || '';
@@ -1888,45 +1908,45 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
       for (const provId of plan) {
         if (provId === 'tmdb-tv' || provId === 'tmdb') {
           enqueueProvider(providers, `${provId}:${qLow}:${yKey}`, provId, () =>
-            searchTmdbCandidates(q, isSeries, tmdbApiKey, httpOpts, st.year, cleaned.coreTitle, aliasQueries)
+            searchTmdbCandidates(q, isSeries, tmdbApiKey, stageHttpOpts, st.year, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'tmdb-tv-eg' || provId === 'tmdb-eg') {
           enqueueProvider(providers, `${provId}:${qLow}:${yKey}`, provId, () =>
-            searchTmdbCandidates(q, isSeries, tmdbApiKey, httpOpts, st.year, cleaned.coreTitle, aliasQueries, 'ar-EG')
+            searchTmdbCandidates(q, isSeries, tmdbApiKey, stageHttpOpts, st.year, cleaned.coreTitle, aliasQueries, 'ar-EG')
           );
         } else if (provId === 'anilist') {
           enqueueProvider(providers, `anilist:${qLow}`, 'anilist', () =>
-            searchAniListCandidates(q, httpOpts, cleaned.coreTitle, aliasQueries)
+            searchAniListCandidates(q, stageHttpOpts, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'jikan-mal') {
           enqueueProvider(providers, `jikan:${qLow}`, 'jikan-mal', () =>
-            searchJikanAnimeCandidates(q, httpOpts, cleaned.coreTitle, aliasQueries)
+            searchJikanAnimeCandidates(q, stageHttpOpts, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'tvmaze') {
           enqueueProvider(providers, `tvmaze:${qLow}`, 'tvmaze', () =>
-            searchTvMazeCandidates(q, httpOpts, cleaned.coreTitle, aliasQueries, isAnime)
+            searchTvMazeCandidates(q, stageHttpOpts, cleaned.coreTitle, aliasQueries, isAnime)
           );
         } else if (provId === 'omdb-series' || provId === 'omdb') {
           enqueueProvider(providers, `${provId}:${qLow}:${yKey}`, provId, () =>
-            searchOmdbCandidates(q, isSeries, omdbApiKey, httpOpts, st.year, cleaned.coreTitle, aliasQueries)
+            searchOmdbCandidates(q, isSeries, omdbApiKey, stageHttpOpts, st.year, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'imdb-tv' || provId === 'imdb') {
           enqueueProvider(providers, `${provId}:${qLow}`, provId, () =>
-            searchImdbSuggestionCandidates(q, isSeries, httpOpts, cleaned.coreTitle, aliasQueries)
+            searchImdbSuggestionCandidates(q, isSeries, stageHttpOpts, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'itunes-eg') {
           const itq = st.year ? st.queryWithYear : q;
           enqueueProvider(providers, `itunes-eg:${itq.toLowerCase()}`, 'itunes-eg', () =>
-            searchItunesCandidates(itq, isSeries, httpOpts, cleaned.coreTitle, aliasQueries, 'eg')
+            searchItunesCandidates(itq, isSeries, stageHttpOpts, cleaned.coreTitle, aliasQueries, 'eg')
           );
         } else if (provId === 'itunes-tv' || provId === 'itunes') {
           const itq = st.year ? st.queryWithYear : q;
           enqueueProvider(providers, `${provId}:${itq.toLowerCase()}`, provId, () =>
-            searchItunesCandidates(itq, isSeries, httpOpts, cleaned.coreTitle, aliasQueries)
+            searchItunesCandidates(itq, isSeries, stageHttpOpts, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'wikipedia') {
           enqueueProvider(providers, `wiki:${qLow}`, 'wikipedia', () =>
-            searchWikipediaCandidates(q, isSeries, httpOpts, cleaned.coreTitle, aliasQueries, { isAnime, isProgram })
+            searchWikipediaCandidates(q, isSeries, stageHttpOpts, cleaned.coreTitle, aliasQueries, { isAnime, isProgram })
           );
         }
       }
@@ -1935,6 +1955,10 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
       for (const { provName, fn } of providers) {
         if (signal && signal.aborted) {
           return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: lastQueryTried, contentKind, cleaned };
+        }
+        if (isItemTimedOut()) {
+          timedOutSkip = true;
+          break;
         }
         totalAttempts += 1;
         lastSourceTried = provName;
@@ -1993,8 +2017,8 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
     if (dlRes.lowConfidenceRejected) lowConfidenceSeen = true;
   }
 
-  // 2) Strictly Filtered Web Image Search Fallback (only when structured APIs found no usable poster)
-  if (allowWebFallback && !(totalAttempts > 0 && networkFailures >= totalAttempts && candidateUrls.length === 0)) {
+  // 2) Strictly Filtered Web Image Search Fallback (only when structured APIs found no usable poster and time budget allows)
+  if (allowWebFallback && !isItemTimedOut() && !(totalAttempts > 0 && networkFailures >= totalAttempts && candidateUrls.length === 0)) {
     const fallbackQueries = [];
     if (isSeries || isAnime || isProgram) {
       for (const aq of cleaned.aliasQueries || []) fallbackQueries.push(aq);
@@ -2069,7 +2093,7 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
         webCandidates = (await searchWebImageFallbackCandidates(
           fallbackQueries.slice(0, 3),
           isSeries,
-          { timeoutMs, allowLocalhost, signal },
+          { timeoutMs: Math.min(timeoutMs, Math.max(1500, remainingMs())), allowLocalhost, signal },
           cleaned.coreTitle,
           { aliasQueries: cleaned.aliasQueries || [], isAnime, isProgram, contentKind }
         )).map((c) => ({
@@ -2086,7 +2110,7 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
 
     if (webCandidates.length > 0) {
       const webDl = await downloadBestVerifiedCandidate(webCandidates, {
-        timeoutMs,
+        timeoutMs: Math.min(timeoutMs, Math.max(1500, remainingMs())),
         allowLocalhost,
         signal,
         cleaned,
@@ -2118,7 +2142,7 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
   }
   if (candidateUrls.length === 0) {
     const offline = totalAttempts > 0 && networkFailures >= totalAttempts;
-    const code = offline ? 'OFFLINE' : 'LOW_CONFIDENCE_NO_MATCH';
+    const code = offline ? 'OFFLINE' : (timedOutSkip ? 'ITEM_TIMEOUT' : 'LOW_CONFIDENCE_NO_MATCH');
     return {
       ok: false,
       reason: code,
