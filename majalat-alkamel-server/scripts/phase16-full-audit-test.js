@@ -977,7 +977,11 @@ async function run() {
 
     const prismJsRes = await httpRequest({ port, reqPath: '/themes/theme-prism-v3/app.js?v=20261224-7' });
     assert.strictEqual(prismJsRes.status, 200);
-    assert.ok(!/vlc:\/\/|intent:\/\/|mx\s*player|window\.close\s*\(/i.test(prismJsRes.body), 'theme-prism-v3 JS must contain zero VLC/MX Player or window.close calls');
+    assert.ok(!/window\.close\s*\(/i.test(prismJsRes.body), 'theme-prism-v3 JS must contain zero window.close calls');
+    assert.ok(
+      prismJsRes.body.includes('attachVideoCodecMonitor') && prismJsRes.body.includes('buildExternalPlayerUrls'),
+      'theme-prism-v3 JS must keep built-in HTML5 player primary while providing external player fallback (Intent/VLC/MX) for unsupported browser codecs'
+    );
     assert.ok(
       !prismJsRes.body.includes('بطاقة معاينة جاهزة') &&
       !prismJsRes.body.includes('مباشر الآن •') &&
@@ -1072,8 +1076,10 @@ async function run() {
       livePrismRoot.body.includes('id="prNavFavorites"') &&
       livePrismRoot.body.includes('id="prNavSearch"') &&
       livePrismRoot.body.includes('id="prNavLive"') &&
-      !/vlc:\/\/|intent:\/\/|mx\s*player/i.test(livePrismRoot.body),
-      'Root / must serve theme-prism-v3 with الأقسام الرئيسية, Last-Watched Banner, المفضلة ❤️ button, compact Hero, larger Promo Banner, حصري المسلسلات, حصري الأفلام, Quick Live & 5-Tab Bottom Nav'
+      livePrismRoot.body.includes('id="prCodecFallback"') &&
+      livePrismRoot.body.includes('id="prExtPlayerIntentBtn"') &&
+      livePrismRoot.body.includes('id="prExternalBtn"'),
+      'Root / must serve theme-prism-v3 with الأقسام الرئيسية, Last-Watched Banner, المفضلة ❤️ button, compact Hero, larger Promo Banner, حصري المسلسلات, حصري الأفلام, Quick Live, Codec Fallback & 5-Tab Bottom Nav'
     );
 
     const restoreDefaultAfterPrism = await httpRequest({
@@ -3942,7 +3948,103 @@ async function run() {
       'Theme 3 app.js must isolate active player with isPlayerOpen/userDismissed lock, defer background polling/visibility/pageshow refreshes, and preserve playback progress resume'
     );
 
-    console.log('✓ 22. Auto-Fetch Posters & Theme 3 Isolated Player Lock Verified: Fast /sections/options, Exact Targeting, Zero Auto-Close During Playback & Preserved Resume');
+    // 22f. Browser Video Codec Compatibility, Accurate Extension MIME/Range Streaming & Theme 3 Fallback UX
+    const mediaFilesLib22 = require(path.join(repoRoot22, 'lib', 'media-files'));
+    const tmpCodecDir22 = path.join(tmpDir22, 'media_codec_test');
+    fs.mkdirSync(tmpCodecDir22, { recursive: true });
+    const h264Mp4Path = path.join(tmpCodecDir22, 'الحلقة 1.mp4');
+    const hevcMp4Path = path.join(tmpCodecDir22, 'الحلقة 2.mp4');
+    const hevcMkvPath = path.join(tmpCodecDir22, 'الحلقة 3.mkv');
+    fs.writeFileSync(h264Mp4Path, Buffer.concat([Buffer.from('00000018ftypmp4200000000mp42isom', 'ascii'), Buffer.from('moovtrakstsdavc1', 'ascii'), Buffer.alloc(64, 0x01)]));
+    fs.writeFileSync(hevcMp4Path, Buffer.concat([Buffer.from('00000018ftypisom00000200isomiso2', 'ascii'), Buffer.from('moovtrakstsdhvc1', 'ascii'), Buffer.alloc(64, 0x02)]));
+    fs.writeFileSync(hevcMkvPath, Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.from('matroskaV_MPEGH/ISO/HEVC', 'ascii'), Buffer.alloc(64, 0x03)]));
+
+    const h264Compat = mediaFilesLib22.inspectVideoCompatibility(h264Mp4Path);
+    assert.strictEqual(h264Compat.browserCompatible, true, `H.264 MP4 must be browser-compatible: ${JSON.stringify(h264Compat)}`);
+    assert.strictEqual(h264Compat.mimeType, 'video/mp4');
+    assert.strictEqual(h264Compat.videoCodec, 'H.264 (AVC)');
+
+    const hevcMp4Compat = mediaFilesLib22.inspectVideoCompatibility(hevcMp4Path);
+    assert.strictEqual(hevcMp4Compat.browserCompatible, false, `HEVC MP4 must be flagged incompatible: ${JSON.stringify(hevcMp4Compat)}`);
+    assert.strictEqual(hevcMp4Compat.mimeType, 'video/mp4');
+    assert.strictEqual(hevcMp4Compat.videoCodec, 'H.265 (HEVC)');
+    assert.strictEqual(hevcMp4Compat.reasonCode, 'hevc_codec');
+
+    const hevcMkvCompat = mediaFilesLib22.inspectVideoCompatibility(hevcMkvPath);
+    assert.strictEqual(hevcMkvCompat.browserCompatible, false, `HEVC MKV must be flagged incompatible: ${JSON.stringify(hevcMkvCompat)}`);
+    assert.strictEqual(hevcMkvCompat.mimeType, 'video/x-matroska');
+    assert.strictEqual(hevcMkvCompat.videoCodec, 'H.265 (HEVC)');
+
+    const secCodec22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'مسلسل اختبار الترميز',
+        sectionType: 'series',
+        autoScanEnabled: true,
+        scanPaths: [tmpCodecDir22],
+        syncNow: true
+      })
+    });
+    assert.strictEqual(secCodec22.status, 201, `SecCodec22 create failed: ${secCodec22.body}`);
+    const codecBrowse22 = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${secCodec22.json.section.id}` });
+    assert.strictEqual(codecBrowse22.status, 200);
+    const ep2Item = (codecBrowse22.json?.items || []).find((it) => String(it.title || '').includes('الحلقة 2'));
+    const ep3Item = (codecBrowse22.json?.items || []).find((it) => String(it.title || '').includes('الحلقة 3'));
+    assert.ok(ep2Item && ep3Item, `Expected episodes 2 & 3 indexed, got ${JSON.stringify((codecBrowse22.json?.items || []).map((x) => x.title))}`);
+    assert.strictEqual(ep2Item.browserCompatible, false, 'HEVC MP4 item API must report browserCompatible: false');
+    assert.strictEqual(ep3Item.browserCompatible, false, 'HEVC MKV item API must report browserCompatible: false');
+    assert.strictEqual(ep3Item.mimeType, 'video/x-matroska', 'MKV item API must preserve video/x-matroska MIME');
+
+    // Verify /stream/item/:id serves exact Content-Type (video/x-matroska for MKV, NEVER forced to video/mp4) + 206 Range + compatibility headers
+    const mkvRangeRes = await httpRequest({
+      port: p22,
+      reqPath: `/stream/item/${ep3Item.id}`,
+      headers: { Range: 'bytes=0-31' }
+    });
+    assert.strictEqual(mkvRangeRes.status, 206, `MKV Range stream must return 206, got ${mkvRangeRes.status}`);
+    assert.strictEqual(mkvRangeRes.headers['content-type'], 'video/x-matroska', `MKV Content-Type must be video/x-matroska, got ${mkvRangeRes.headers['content-type']}`);
+    assert.strictEqual(mkvRangeRes.headers['accept-ranges'], 'bytes');
+    assert.strictEqual(mkvRangeRes.headers['x-browser-compatible'], '0');
+    assert.strictEqual(mkvRangeRes.headers['x-video-codec'], 'H.265 (HEVC)');
+
+    const prismHtml22 = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'index.html'), 'utf8');
+    const prismCss22 = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'style.css'), 'utf8');
+    assert.ok(
+      prismHtml22.includes('id="prCodecFallback"') &&
+      prismHtml22.includes('هذا الترميز غير مدعوم داخل المتصفح') &&
+      prismHtml22.includes('id="prExtPlayerIntentBtn"') &&
+      prismHtml22.includes('id="prExtVlcBtn"') &&
+      prismHtml22.includes('id="prExtMxBtn"') &&
+      prismHtml22.includes('id="prCodecDownloadBtn"') &&
+      prismHtml22.includes('id="prExternalBtn"') &&
+      prismHtml22.includes('id="prFavBtn"'),
+      'Theme 3 index.html must include codec incompatibility overlay with external player (Intent/VLC/MX), direct download, and preserved favorites button'
+    );
+    assert.ok(
+      prismJs22.includes('attachVideoCodecMonitor') &&
+      prismJs22.includes('buildExternalPlayerUrls') &&
+      prismJs22.includes('intent://') &&
+      prismJs22.includes('org.videolan.vlc') &&
+      prismJs22.includes('com.mxtech.videoplayer.ad') &&
+      prismJs22.includes('videoWidth') &&
+      prismJs22.includes('requestVideoFrameCallback') &&
+      prismJs22.includes('getVideoPlaybackQuality') &&
+      prismJs22.includes('toggleFavorite'),
+      'Theme 3 app.js must detect videoWidth===0 / frame-decode failure and offer external player intents + direct download without breaking favorites/resume/player lock'
+    );
+    assert.ok(
+      prismCss22.includes('.pr-codec-fallback') && prismCss22.includes('background: #070B14'),
+      'Theme 3 style.css must style dark video stage and codec fallback overlay'
+    );
+    assert.ok(
+      adminHtml22.includes('browserCompatible === false') && adminHtml22.includes('ترميز غير متوافق مع المتصفح'),
+      'admin.html must display incompatibility warning badge for browser-incompatible video files'
+    );
+
+    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock & Codec Incompatibility Fallback Verified (videoWidth===0 / Intent / VLC / MX / Exact MIME & Range 206)');
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

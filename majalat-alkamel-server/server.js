@@ -146,6 +146,7 @@ const {
   isSensitiveServerFile,
   evaluateDownloadPermission,
   getFilePreviewInfo,
+  inspectVideoCompatibility,
   buildStrongFileEtag,
   getCachedImageMeta,
   matchesIfNoneMatch,
@@ -1565,6 +1566,7 @@ function serializeMovieAssets(item, allowDownloads) {
     videos: parsed.videos.map((v, idx) => {
       const ext = (v.ext || path.extname(v.name || '')).toLowerCase();
       const sizeFormatted = v.sizeFormatted || formatFileSize(v.size);
+      const compat = inspectVideoCompatibility(v.path || v.name || '');
       return {
         index: idx,
         name: v.name,
@@ -1574,8 +1576,11 @@ function serializeMovieAssets(item, allowDownloads) {
         size: Number(v.size || 0),
         sizeFormatted,
         qualityLabel: inferVideoQualityLabel(v.name, ext, sizeFormatted),
-        browserFriendly: BROWSER_NATIVE_VIDEO_EXTS.has(ext),
-        mimeType: v.mimeType || getMimeType(v.path),
+        browserFriendly: Boolean(BROWSER_NATIVE_VIDEO_EXTS.has(ext) && compat.browserCompatible),
+        browserCompatible: compat.browserCompatible,
+        videoCodec: compat.videoCodec,
+        compatibilityNote: compat.compatibilityNote,
+        mimeType: getMimeType(v.path || v.name || '') || v.mimeType,
         isSelected: idx === selectedVideoIndex,
         selected: idx === selectedVideoIndex,
         streamUrl: `/api/movie/${item.id}/video/${idx}`,
@@ -1700,6 +1705,10 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
     : (hasDownloadSource && !hasExternalUrl && !dlPerm.allowed ? dlPerm.reason : '');
   const downloadPausedUntil = !allowDownloads ? dlPolicy.pausedUntil : null;
   const previewInfo = getFilePreviewInfo(effectiveFilePath || item.extension || '', item.item_type);
+  const isVideoLike = previewInfo.previewType === 'video' || item.item_type === 'movie' || item.item_type === 'video';
+  const videoCompat = isVideoLike
+    ? inspectVideoCompatibility(effectiveFilePath || (item.extension ? `file${item.extension}` : ''))
+    : { ext: previewInfo.ext || '', mimeType: getMimeType(effectiveFilePath || item.extension || ''), videoCodec: '', browserCompatible: true, compatibilityNote: '', reasonCode: 'ok' };
   const imageBust = encodeURIComponent(`${item.disk_mtime_ms || effectiveFileSize || 1}`);
 
   return {
@@ -1738,6 +1747,11 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
     fileSize: effectiveFileSize,
     fileSizeFormatted: formatFileSize(effectiveFileSize),
     extension: item.extension || previewInfo.ext || '',
+    mimeType: videoCompat.mimeType || getMimeType(effectiveFilePath || item.extension || ''),
+    videoCodec: videoCompat.videoCodec || '',
+    browserCompatible: videoCompat.browserCompatible !== false,
+    compatibilityNote: videoCompat.compatibilityNote || '',
+    compatibilityReason: videoCompat.reasonCode || 'ok',
     winPath: item.full_path || item.external_url || '',
     externalUrl: item.external_url || '',
     selectedVideoPath: item.selected_video_path || '',
@@ -1884,6 +1898,16 @@ function compactCardForBrowse(card) {
   if (card.previewType) out.previewType = card.previewType;
   if (card.previewUrl) out.previewUrl = card.previewUrl;
   if (card.fileInfoUrl) out.fileInfoUrl = card.fileInfoUrl;
+  if (card.mimeType) out.mimeType = card.mimeType;
+  if (card.browserCompatible === false) {
+    out.browserCompatible = false;
+    if (card.videoCodec) out.videoCodec = card.videoCodec;
+    if (card.compatibilityNote) out.compatibilityNote = card.compatibilityNote;
+    if (card.compatibilityReason) out.compatibilityReason = card.compatibilityReason;
+  } else if (card.videoCodec) {
+    out.browserCompatible = true;
+    out.videoCodec = card.videoCodec;
+  }
   return out;
 }
 
@@ -5429,7 +5453,10 @@ function handleItemStream(req, res, videoIndex = null) {
   }
 
   const totalSize = stat.size;
-  const contentType = mimeType || getMimeType(filePath);
+  // Always derive Content-Type strictly from the actual file extension on disk (never force MKV/HEVC to an incorrect MIME type)
+  const extMime = getMimeType(filePath);
+  const contentType = extMime && extMime !== 'application/octet-stream' ? extMime : (mimeType || 'application/octet-stream');
+  const videoCompat = inspectVideoCompatibility(filePath);
   const speedInfo = resolveEffectiveSpeedLimit(sec, 'view', item);
   const rateKbps = speedInfo.rateKbps;
   const readHwm = rateKbps > 0 ? Math.min(64 * 1024, Math.max(8 * 1024, rateKbps * 1024)) : 64 * 1024;
@@ -5443,6 +5470,9 @@ function handleItemStream(req, res, videoIndex = null) {
   res.setHeader('ETag', etag);
   res.setHeader('Last-Modified', lastModified);
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Media-Ext', videoCompat.ext || path.extname(filePath || '').toLowerCase());
+  res.setHeader('X-Video-Codec', videoCompat.videoCodec || 'unknown');
+  res.setHeader('X-Browser-Compatible', videoCompat.browserCompatible ? '1' : '0');
   res.setHeader('X-Download-Policy', dlPolicy.allowed ? 'allowed' : 'blocked');
   res.setHeader('X-Download-Allowed', dlPolicy.allowed ? '1' : '0');
   res.setHeader('X-Speed-Limit-Kbps', String(rateKbps));

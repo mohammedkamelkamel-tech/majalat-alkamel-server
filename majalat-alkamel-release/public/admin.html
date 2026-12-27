@@ -5077,6 +5077,7 @@
                     <div>
                       <div style="font-weight:800;">${esc(it.title)}</div>
                       <div style="font-size:11.5px; color:var(--muted);">${esc(it.sectionName || it.subtitle || '')}</div>
+                      ${it.browserCompatible === false ? `<div style="margin-top:4px; display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px; background:rgba(245,158,11,0.18); border:1px solid rgba(251,191,36,0.45); color:#fde68a; font-size:10.5px; font-weight:800;" title="${esc(it.compatibilityNote || 'ترميز الفيديو قد لا يعرض الصورة داخل المتصفح — يُنصح بمشغّل خارجي أو التحويل إلى H.264 MP4')}">⚠️ ترميز غير متوافق مع المتصفح (${esc(it.videoCodec || (it.extension || '').toUpperCase() || 'غير مدعوم')})</div>` : ''}
                       ${it.description ? `<div style="font-size:11px; color:var(--dim); max-width:340px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(it.description)}</div>` : ''}
                     </div>
                   </div>

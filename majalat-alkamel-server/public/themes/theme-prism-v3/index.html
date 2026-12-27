@@ -223,6 +223,25 @@
       </div>
       <div id="prPlayerShell" class="pr-player-shell">
         <div id="prPlayerStage" class="pr-player-stage"></div>
+        <div id="prCodecFallback" class="pr-codec-fallback pr-hidden" role="alert" aria-live="polite">
+          <div class="pr-codec-fallback-card">
+            <div class="pr-codec-icon" aria-hidden="true">⚠️</div>
+            <div class="pr-codec-title" id="prCodecFallbackTitle">هذا الترميز غير مدعوم داخل المتصفح</div>
+            <p class="pr-codec-desc" id="prCodecFallbackDesc">قد يعمل الصوت بدون صورة لأن ترميز هذا الفيديو غير مدعوم في متصفح الهاتف، بينما يعمل صوتاً وصورة في مشغّل خارجي أو بعد التنزيل.</p>
+            <div class="pr-codec-meta pr-hidden" id="prCodecFallbackMeta"></div>
+            <div class="pr-codec-actions">
+              <a class="pr-ctrl-btn pr-ctrl-gold pr-codec-action-btn" id="prExtPlayerIntentBtn" href="#" rel="noopener">▶ فتح في مشغّل خارجي (VLC / MX)</a>
+              <a class="pr-ctrl-btn pr-ctrl-purple pr-codec-action-btn" id="prCodecDownloadBtn" href="#" download>⬇ تحميل مباشر</a>
+              <span class="pr-dl-paused-badge pr-hidden" id="prCodecPausedBadge"></span>
+            </div>
+            <div class="pr-codec-alt-row">
+              <a class="pr-codec-mini-btn" id="prExtVlcBtn" href="#" rel="noopener">VLC</a>
+              <a class="pr-codec-mini-btn" id="prExtMxBtn" href="#" rel="noopener">MX Player</a>
+              <button type="button" class="pr-codec-mini-btn" id="prCopyStreamBtn">📋 نسخ رابط البث</button>
+              <button type="button" class="pr-codec-mini-btn pr-codec-dismiss-btn" id="prCodecDismissBtn">إخفاء التنبيه</button>
+            </div>
+          </div>
+        </div>
         <button type="button" class="pr-fs-exit-btn pr-hidden" id="prPlayerFsExitBtn" aria-label="إنهاء ملء الشاشة">✕ تصغير</button>
       </div>
       <div class="pr-player-controls">
@@ -230,6 +249,7 @@
         <button type="button" class="pr-ctrl-btn" id="prNextEpBtn">التالي</button>
         <button type="button" class="pr-ctrl-btn pr-ctrl-gold" id="prFsBtn">⛶ تكبير</button>
         <button type="button" class="pr-ctrl-btn pr-ctrl-dark" id="prFavBtn" aria-label="إضافة أو إزالة من المفضلة">المفضلة ❤️</button>
+        <a class="pr-ctrl-btn pr-ctrl-dark pr-hidden" id="prExternalBtn" href="#" rel="noopener" title="فتح الفيديو في مشغّل خارجي (VLC / MX)">📱 مشغّل خارجي</a>
         <a class="pr-ctrl-btn pr-ctrl-gold" id="prDownloadBtn" href="#" download>⬇ تحميل مباشر</a>
         <span class="pr-dl-paused-badge pr-hidden" id="prDownloadPausedBadge" role="status"></span>
         <button type="button" class="pr-ctrl-btn pr-ctrl-red" id="prReportBtn">⚠ إبلاغ</button>

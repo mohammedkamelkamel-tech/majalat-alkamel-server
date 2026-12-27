@@ -418,6 +418,186 @@ function readTextPreviewStreamSafe(filePath, maxBytes = 131072) {
   });
 }
 
+const VIDEO_COMPAT_CACHE_MAX = 1500;
+const videoCompatCache = new Map();
+
+const STRICT_VIDEO_MIME_MAP = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mkv': 'video/x-matroska',
+  '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.ts': 'video/mp2t',
+  '.m2ts': 'video/mp2t',
+  '.flv': 'video/x-flv',
+  '.wmv': 'video/x-ms-wmv',
+  '.mpg': 'video/mpeg',
+  '.mpeg': 'video/mpeg',
+  '.3gp': 'video/3gpp'
+};
+
+const UNSUPPORTED_WEB_VIDEO_EXTS = new Set(['.mkv', '.avi', '.wmv', '.flv', '.ts', '.m2ts', '.mpg', '.mpeg', '.3gp']);
+const HEVC_FILENAME_RE = /(?:^|[\s._\-\(\[])(?:hevc|h\.?265|x265|10bit|hi10p)(?=$|[\s._\-\)\]])/i;
+const LEGACY_CODEC_FILENAME_RE = /(?:^|[\s._\-\(\[])(?:xvid|divx|mpeg2|wmv)(?=$|[\s._\-\)\]])/i;
+
+function scanVideoHeaderForCodec(headBuf, tailBuf, ext) {
+  const combined = tailBuf && tailBuf.length > 0 ? Buffer.concat([headBuf, tailBuf]) : headBuf;
+  if (!combined || combined.length < 16) return { codec: '', incompatible: false, reasonCode: 'ok' };
+  const ascii = combined.toString('latin1');
+
+  // Matroska / WebM EBML header check (0x1A 0x45 0xDF 0xA3)
+  const isEbml = headBuf[0] === 0x1a && headBuf[1] === 0x45 && headBuf[2] === 0xdf && headBuf[3] === 0xa3;
+  if (isEbml || ext === '.mkv' || ext === '.webm') {
+    if (ascii.includes('V_MPEGH/ISO/HEVC')) {
+      return { codec: 'H.265 (HEVC)', incompatible: true, reasonCode: 'hevc_codec' };
+    }
+    if (ascii.includes('V_MS/VFW/FOURCC') || ascii.includes('V_MPEG4/ISO/ASP') || ascii.includes('V_MPEG2')) {
+      return { codec: 'MPEG-4 / Xvid', incompatible: true, reasonCode: 'unsupported_video_codec' };
+    }
+    if (ascii.includes('V_MPEG4/ISO/AVC')) {
+      return {
+        codec: 'H.264 (MKV)',
+        incompatible: ext === '.mkv',
+        reasonCode: ext === '.mkv' ? 'unsupported_container' : 'ok'
+      };
+    }
+    if (ascii.includes('V_VP9') || ascii.includes('V_VP8')) {
+      return { codec: ascii.includes('V_VP9') ? 'VP9' : 'VP8', incompatible: ext === '.mkv', reasonCode: ext === '.mkv' ? 'unsupported_container' : 'ok' };
+    }
+    if (ascii.includes('V_AV1')) {
+      return { codec: 'AV1', incompatible: ext === '.mkv', reasonCode: ext === '.mkv' ? 'unsupported_container' : 'ok' };
+    }
+  }
+
+  // ISO BMFF (MP4 / M4V / MOV) FourCC atom scan (hvc1, hev1, dvh1, dvhe, mp4v, avc1, av01)
+  if (ascii.includes('hvc1') || ascii.includes('hev1') || ascii.includes('dvh1') || ascii.includes('dvhe')) {
+    return { codec: 'H.265 (HEVC)', incompatible: true, reasonCode: 'hevc_codec' };
+  }
+  if (ascii.includes('mp4v') || ascii.includes('XVID') || ascii.includes('DX50') || ascii.includes('DIVX')) {
+    return { codec: 'MPEG-4 / Xvid', incompatible: true, reasonCode: 'unsupported_video_codec' };
+  }
+  if (ascii.includes('avc1') || ascii.includes('avc3')) {
+    return { codec: 'H.264 (AVC)', incompatible: false, reasonCode: 'ok' };
+  }
+  if (ascii.includes('av01')) {
+    return { codec: 'AV1', incompatible: false, reasonCode: 'ok' };
+  }
+  if (ascii.includes('vp09') || ascii.includes('vp08')) {
+    return { codec: 'VP9/VP8', incompatible: false, reasonCode: 'ok' };
+  }
+
+  return { codec: '', incompatible: false, reasonCode: 'ok' };
+}
+
+/**
+ * Lightweight zero-RAM browser video compatibility inspector.
+ * Reads at most 64KB from the file start and 64KB from the file end (for tail moov atoms).
+ */
+function inspectVideoCompatibility(filePath) {
+  const raw = String(filePath || '').trim();
+  const ext = path.extname(raw).toLowerCase();
+  const mimeType = STRICT_VIDEO_MIME_MAP[ext] || 'application/octet-stream';
+  const baseName = path.basename(raw);
+
+  if (!ext || !VIDEO_EXTENSIONS.has(ext)) {
+    return {
+      ext,
+      mimeType,
+      videoCodec: '',
+      browserCompatible: true,
+      compatibilityNote: '',
+      reasonCode: 'ok'
+    };
+  }
+
+  let st = null;
+  try {
+    if (raw && fs.existsSync(raw)) {
+      const s = fs.statSync(raw);
+      if (s.isFile()) st = s;
+    }
+  } catch (_e) { /* fallback to extension/filename heuristics */ }
+
+  const cacheKey = st ? `${raw}|${st.size}|${Math.round(st.mtimeMs || 0)}` : `name:${raw}`;
+  if (videoCompatCache.has(cacheKey)) {
+    return videoCompatCache.get(cacheKey);
+  }
+
+  let headerScan = { codec: '', incompatible: false, reasonCode: 'ok' };
+  if (st && st.size >= 16) {
+    let fd = null;
+    try {
+      fd = fs.openSync(raw, 'r');
+      const headLen = Math.min(st.size, 65536);
+      const headBuf = Buffer.alloc(headLen);
+      const headRead = fs.readSync(fd, headBuf, 0, headLen, 0);
+      let tailBuf = null;
+      if (st.size > 65536 && (ext === '.mp4' || ext === '.m4v' || ext === '.mov')) {
+        const tailLen = Math.min(st.size - headLen, 65536);
+        tailBuf = Buffer.alloc(tailLen);
+        const tailRead = fs.readSync(fd, tailBuf, 0, tailLen, st.size - tailLen);
+        if (tailRead < tailLen) tailBuf = tailBuf.subarray(0, Math.max(0, tailRead));
+      }
+      headerScan = scanVideoHeaderForCodec(headBuf.subarray(0, Math.max(0, headRead)), tailBuf, ext);
+    } catch (_e) {
+      /* non-fatal */
+    } finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch (_e) {}
+      }
+    }
+  }
+
+  let videoCodec = headerScan.codec;
+  let incompatible = headerScan.incompatible;
+  let reasonCode = headerScan.reasonCode;
+
+  if (!incompatible && HEVC_FILENAME_RE.test(baseName)) {
+    videoCodec = videoCodec || 'H.265 (HEVC)';
+    incompatible = true;
+    reasonCode = 'hevc_codec';
+  } else if (!incompatible && LEGACY_CODEC_FILENAME_RE.test(baseName)) {
+    videoCodec = videoCodec || 'Xvid / MPEG-4';
+    incompatible = true;
+    reasonCode = 'unsupported_video_codec';
+  }
+
+  if (UNSUPPORTED_WEB_VIDEO_EXTS.has(ext)) {
+    incompatible = true;
+    if (!videoCodec) videoCodec = ext.replace('.', '').toUpperCase();
+    if (reasonCode === 'ok') reasonCode = 'unsupported_container';
+  }
+
+  let compatibilityNote = '';
+  if (incompatible) {
+    if (reasonCode === 'hevc_codec') {
+      compatibilityNote = `ترميز ${videoCodec || 'H.265 / HEVC'} قد يعمل بالصوت فقط بدون صورة في بعض المتصفحات — يُنصح بالفتح في مشغّل خارجي (VLC / MX) أو التحويل إلى H.264 MP4.`;
+    } else if (reasonCode === 'unsupported_container') {
+      compatibilityNote = `صيغة ${ext.toUpperCase()} (${videoCodec || 'غير مدعومة بالكامل في المتصفح'}) قد لا تعرض الصورة في المتصفح — يُنصح بالمشغّل الخارجي أو التحويل إلى MP4 (H.264).`;
+    } else {
+      compatibilityNote = `ترميز الفيديو (${videoCodec || ext.toUpperCase()}) غير مدعوم داخل المتصفح — يُنصح بالفتح في مشغّل خارجي (VLC / MX).`;
+    }
+  }
+
+  const result = {
+    ext,
+    mimeType,
+    videoCodec,
+    browserCompatible: !incompatible,
+    compatibilityNote,
+    reasonCode
+  };
+
+  if (videoCompatCache.size >= VIDEO_COMPAT_CACHE_MAX) {
+    const oldestKey = videoCompatCache.keys().next().value;
+    if (oldestKey !== undefined) videoCompatCache.delete(oldestKey);
+  }
+  videoCompatCache.set(cacheKey, result);
+  return result;
+}
+
 function getImageCacheStats() {
   return {
     cachedEntries: imageMetaCache.size,
@@ -427,6 +607,7 @@ function getImageCacheStats() {
 
 function clearImageMetaCache() {
   imageMetaCache.clear();
+  videoCompatCache.clear();
 }
 
 module.exports = {
@@ -442,6 +623,7 @@ module.exports = {
   isSensitiveServerFile,
   evaluateDownloadPermission,
   getFilePreviewInfo,
+  inspectVideoCompatibility,
   readImageDimensionsSafe,
   buildStrongFileEtag,
   getCachedImageMeta,
