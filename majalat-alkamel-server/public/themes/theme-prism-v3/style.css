@@ -1686,6 +1686,22 @@ input {
   color: #CBD5E1;
 }
 
+.pr-ep-codec-badge,
+.pr-card-codec-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(91, 33, 182, 0.88);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  color: #FDE047;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
 .pr-fs-exit-btn {
   position: absolute;
   top: 12px;

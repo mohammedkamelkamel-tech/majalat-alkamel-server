@@ -1213,6 +1213,9 @@
             ${isLastWatched
               ? `<span class="pr-card-last-watched-tag">آخر مشاهدة ✓${lwTimeText ? ` • ${esc(lwTimeText)}` : ''}</span>`
               : (isNew ? '<span class="pr-card-new-tag"><span class="pr-dot-glow"></span>NEW</span>' : '<span></span>')}
+            ${item.browserCompatible === false
+              ? `<span class="pr-card-codec-tag" title="${esc(item.compatibilityNote || 'ترميز غير مدعوم داخل المتصفح — يُنصح بمشغّل خارجي')}">⚠️ ترميز خارجي</span>`
+              : ''}
           </div>
           ${typeLabel ? `<span class="pr-card-type-tag">${esc(typeLabel)}</span>` : ''}
           <span class="pr-card-views-tag">👁 ${esc(formatViews(views))}</span>
@@ -1745,11 +1748,13 @@
       const isCurrent = String(ep.id) === String(state.currentItem.id);
       const isLw = Boolean(lw && String(lw.episodeId) === String(ep.id));
       const lwTime = isLw && Number(lw?.positionSeconds || 0) > 3 ? ` ${formatTimeMMSS(lw.positionSeconds)}` : '';
+      const isIncompat = ep.browserCompatible === false;
       return `
         <div class="pr-ep-row">
           <button type="button" class="pr-ep-btn ${isCurrent ? 'is-current' : ''} ${isLw ? 'is-last-watched' : ''}" data-play-ep="${esc(ep.id)}">
             <span>${esc(ep.title || ep.name || 'حلقة')}</span>
-            <span style="display:inline-flex;align-items:center;gap:6px;">
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+              ${isIncompat ? `<span class="pr-ep-codec-badge" title="${esc(ep.compatibilityNote || 'ترميز غير مدعوم في المتصفح — يُنصح بمشغّل خارجي')}">⚠️ ترميز خارجي</span>` : ''}
               ${isLw ? `<span class="pr-ep-last-badge">آخر مشاهدة ✓${esc(lwTime)}</span>` : ''}
               <span>▶</span>
             </span>
@@ -1924,6 +1929,17 @@
         vid.addEventListener('pause', onPause);
         vid.addEventListener('ended', onEnded);
 
+        state.player.videoSources = videos;
+        state.player.activeVideoIdx = 0;
+        state.player.triedVideoIdxs = new Set([0]);
+        state.player.retryCount = 0;
+        state.player.activeStreamUrl = streamUrl;
+        state.player.activeDownloadUrl = downloadUrl;
+        state.player.activeMimeType = activeMimeType;
+        state.player.activeVideoCodec = activeVideoCodec;
+        state.player.activeCompatNote = activeCompatNote;
+        state.player.downloadAllowed = downloadAllowed;
+
         let codecMonitorCleanup = attachVideoCodecMonitor(vid, {
           item,
           streamUrl,
@@ -1939,6 +1955,14 @@
             codecMonitorCleanup = null;
           }
           hideCodecFallbackOverlay();
+          if (nextOpts) {
+            if (nextOpts.streamUrl) state.player.activeStreamUrl = nextOpts.streamUrl;
+            if (nextOpts.downloadUrl !== undefined) state.player.activeDownloadUrl = nextOpts.downloadUrl;
+            if (nextOpts.mimeType !== undefined) state.player.activeMimeType = nextOpts.mimeType;
+            if (nextOpts.videoCodec !== undefined) state.player.activeVideoCodec = nextOpts.videoCodec;
+            if (nextOpts.compatibilityNote !== undefined) state.player.activeCompatNote = nextOpts.compatibilityNote;
+            if (nextOpts.downloadAllowed !== undefined) state.player.downloadAllowed = nextOpts.downloadAllowed;
+          }
           codecMonitorCleanup = attachVideoCodecMonitor(vid, nextOpts);
         };
 
@@ -2119,9 +2143,9 @@
     const pausedBadge = $('prCodecPausedBadge');
 
     const links = buildExternalPlayerUrls(streamUrl, item?.title || '', mimeType);
-    if (titleEl) titleEl.textContent = 'هذا الترميز غير مدعوم داخل المتصفح';
+    if (titleEl) titleEl.textContent = 'هذا الترميز غير مدعوم داخل المتصفح — الصوت يعمل فقط';
     if (descEl) {
-      descEl.textContent = detailText || 'قد يعمل الصوت بدون صورة لأن ترميز هذا الفيديو غير مدعوم داخل متصفح الهاتف، بينما يعمل صوتاً وصورة في مشغّل خارجي (VLC / MX) أو بعد التنزيل.';
+      descEl.textContent = detailText || 'يعمل الصوت بدون صورة لأن ترميز هذا الفيديو غير مدعوم داخل متصفح الهاتف، بينما يعمل صوتاً وصورة في مشغّل خارجي (VLC / MX) أو بعد التنزيل.';
     }
     const metaParts = [];
     if (videoCodec) metaParts.push(`الترميز: ${videoCodec}`);
@@ -2289,6 +2313,101 @@
       vid.removeEventListener('playing', onPlaying);
       vid.removeEventListener('timeupdate', onTimeUpdate);
     };
+  }
+
+  /**
+   * Re-initialize the active <video> element or try an alternate video stream without ever closing the player.
+   */
+  function retryCurrentVideoPlayback() {
+    const vid = $('prActiveVideo');
+    const item = state.currentItem;
+    if (!vid || !item) return;
+
+    const curT = Number(vid.currentTime || 0);
+    const videos = Array.isArray(state.player.videoSources) ? state.player.videoSources : [];
+    const tried = state.player.triedVideoIdxs instanceof Set ? state.player.triedVideoIdxs : new Set([0]);
+    state.player.triedVideoIdxs = tried;
+
+    // 1) If an alternate untried video stream exists (preferring browser-friendly tracks), switch to it first
+    let nextAltIdx = -1;
+    if (videos.length > 1) {
+      nextAltIdx = videos.findIndex((v, idx) => !tried.has(idx) && v.streamUrl && v.browserFriendly !== false && v.browserCompatible !== false);
+      if (nextAltIdx < 0) {
+        nextAltIdx = videos.findIndex((v, idx) => !tried.has(idx) && v.streamUrl);
+      }
+    }
+
+    let nextStreamUrl = state.player.activeStreamUrl || item.streamUrl || '';
+    let nextDownloadUrl = state.player.activeDownloadUrl || item.downloadUrl || '';
+    let nextMime = state.player.activeMimeType || item.mimeType || '';
+    let nextCodec = state.player.activeVideoCodec || item.videoCodec || '';
+    let nextCompatNote = state.player.activeCompatNote || item.compatibilityNote || '';
+    const downloadAllowed = state.player.downloadAllowed !== false && item.downloadAllowed !== false;
+    let switchedAlternate = false;
+
+    if (nextAltIdx >= 0 && videos[nextAltIdx]) {
+      const alt = videos[nextAltIdx];
+      tried.add(nextAltIdx);
+      state.player.activeVideoIdx = nextAltIdx;
+      nextStreamUrl = alt.streamUrl;
+      nextDownloadUrl = downloadAllowed ? (alt.downloadUrl || nextDownloadUrl) : '';
+      nextMime = alt.mimeType || nextMime;
+      nextCodec = alt.videoCodec || nextCodec;
+      nextCompatNote = alt.compatibilityNote || '';
+      switchedAlternate = true;
+
+      const qualityBar = $('prQualityBar');
+      if (qualityBar) {
+        qualityBar.querySelectorAll('.pr-quality-chip').forEach((chip) => {
+          chip.classList.toggle('is-active', Number(chip.dataset.qualityIdx) === nextAltIdx);
+        });
+      }
+    } else {
+      state.player.retryCount = Number(state.player.retryCount || 0) + 1;
+      const baseNoRetry = String(nextStreamUrl || '').replace(/([?&])retry=\d+(&?)/g, (_m, sep, trail) => (trail ? sep : '')).replace(/[?&]$/, '');
+      const joiner = baseNoRetry.includes('?') ? '&' : '?';
+      nextStreamUrl = `${baseNoRetry}${joiner}retry=${state.player.retryCount}`;
+    }
+
+    if (typeof state.player.rebindCodecMonitor === 'function') {
+      state.player.rebindCodecMonitor({
+        item,
+        streamUrl: nextStreamUrl,
+        downloadUrl: downloadAllowed ? nextDownloadUrl : '',
+        downloadAllowed,
+        mimeType: nextMime,
+        videoCodec: nextCodec,
+        compatibilityNote: nextCompatNote
+      });
+    } else {
+      hideCodecFallbackOverlay();
+    }
+
+    const extBtn = $('prExternalBtn');
+    if (extBtn && nextStreamUrl) {
+      extBtn.href = buildExternalPlayerUrls(nextStreamUrl, item.title || '', nextMime).intentUrl;
+    }
+    const dlBtn = $('prDownloadBtn');
+    if (dlBtn) {
+      const canDl = downloadAllowed && Boolean(nextDownloadUrl);
+      dlBtn.href = canDl ? nextDownloadUrl : '#';
+      dlBtn.classList.toggle('pr-hidden', !canDl);
+    }
+
+    try {
+      vid.pause();
+      vid.src = nextStreamUrl;
+      vid.load();
+      vid.addEventListener('loadedmetadata', () => {
+        if (curT > 2 && Number(vid.duration || 0) > curT + 3) {
+          try { vid.currentTime = curT; } catch (_e) {}
+        }
+        vid.play().catch(() => {});
+      }, { once: true });
+      vid.play().catch(() => {});
+    } catch (_e) {}
+
+    showToast(switchedAlternate ? 'جاري تجربة مسار بديل للفيديو...' : 'جاري إعادة تهيئة المشغّل...');
   }
 
   // =========================================================================
@@ -2803,6 +2922,9 @@
       } catch (_e) {
         showToast('تعذّر نسخ الرابط تلقائياً.');
       }
+    });
+    $('prCodecRetryBtn')?.addEventListener('click', () => {
+      retryCurrentVideoPlayback();
     });
     $('prReportBtn')?.addEventListener('click', async () => {
       if (!state.currentItem) return;

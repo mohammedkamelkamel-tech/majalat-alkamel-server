@@ -4195,18 +4195,23 @@ async function run() {
     const prismCss22 = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'style.css'), 'utf8');
     assert.ok(
       prismHtml22.includes('id="prCodecFallback"') &&
-      prismHtml22.includes('هذا الترميز غير مدعوم داخل المتصفح') &&
+      prismHtml22.includes('هذا الترميز غير مدعوم داخل المتصفح — الصوت يعمل فقط') &&
       prismHtml22.includes('id="prExtPlayerIntentBtn"') &&
       prismHtml22.includes('id="prExtVlcBtn"') &&
       prismHtml22.includes('id="prExtMxBtn"') &&
       prismHtml22.includes('id="prCodecDownloadBtn"') &&
+      prismHtml22.includes('id="prCodecRetryBtn"') &&
+      prismHtml22.includes('إعادة المحاولة') &&
       prismHtml22.includes('id="prExternalBtn"') &&
       prismHtml22.includes('id="prFavBtn"'),
-      'Theme 3 index.html must include codec incompatibility overlay with external player (Intent/VLC/MX), direct download, and preserved favorites button'
+      'Theme 3 index.html must include codec incompatibility banner ("هذا الترميز غير مدعوم داخل المتصفح — الصوت يعمل فقط") with external player (Intent/VLC/MX), direct download, retry button, and preserved favorites button'
     );
     assert.ok(
       prismJs22.includes('attachVideoCodecMonitor') &&
+      prismJs22.includes('retryCurrentVideoPlayback') &&
       prismJs22.includes('buildExternalPlayerUrls') &&
+      prismJs22.includes('pr-ep-codec-badge') &&
+      prismJs22.includes('pr-card-codec-tag') &&
       prismJs22.includes('intent://') &&
       prismJs22.includes('org.videolan.vlc') &&
       prismJs22.includes('com.mxtech.videoplayer.ad') &&
@@ -4214,11 +4219,13 @@ async function run() {
       prismJs22.includes('requestVideoFrameCallback') &&
       prismJs22.includes('getVideoPlaybackQuality') &&
       prismJs22.includes('toggleFavorite'),
-      'Theme 3 app.js must detect videoWidth===0 / frame-decode failure and offer external player intents + direct download without breaking favorites/resume/player lock'
+      'Theme 3 app.js must detect videoWidth===0 / frame-decode failure, support in-player retry/alternate track, show episode codec badges, and offer external player intents + direct download without breaking favorites/resume/player lock'
     );
     assert.ok(
-      prismCss22.includes('.pr-codec-fallback') && prismCss22.includes('background: #070B14'),
-      'Theme 3 style.css must style dark video stage and codec fallback overlay'
+      prismCss22.includes('.pr-codec-fallback') &&
+      prismCss22.includes('.pr-ep-codec-badge') &&
+      prismCss22.includes('background: #070B14'),
+      'Theme 3 style.css must style dark video stage, episode codec badge, and codec fallback overlay'
     );
     assert.ok(
       adminHtml22.includes('browserCompatible === false') && adminHtml22.includes('ترميز غير متوافق مع المتصفح'),
