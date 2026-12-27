@@ -221,7 +221,7 @@ async function run() {
   console.log('✓ 2. Clean release DB verified (0 dummy items, 0 hardcoded admins, H:\\افلام linked in sections & library_paths)');
 
   // 3. Live End-to-End Integration Audit on /majalat-alkamel-release/server.js
-  const { createSafeTestTempDir } = require('./test-tmp');
+  const { createSafeTestTempDir, removeSafeTestTempDir } = require('./test-tmp');
   const tmpDir = createSafeTestTempDir('alkamel-phase16-audit-');
   const tmpDb = path.join(tmpDir, 'magazine.db');
   const tmpBackups = path.join(tmpDir, 'backups');
@@ -3356,7 +3356,7 @@ async function run() {
   await new Promise((resolve) => mockImgServer.listen(0, '127.0.0.1', resolve));
   const mockImgPort = mockImgServer.address().port;
 
-  const tmpDir22 = fs.mkdtempSync(path.join(os.tmpdir(), 'alkamel-phase16-posters-'));
+  const tmpDir22 = createSafeTestTempDir('alkamel-phase16-posters-');
   const tmpDb22 = path.join(tmpDir22, 'magazine.db');
   const tmpMedia22 = path.join(tmpDir22, 'media');
   const seriesFolder22 = path.join(tmpMedia22, 'مسلسل الصحراء الكبرى (2026) [1080p]');
@@ -3428,9 +3428,38 @@ async function run() {
       })
     });
     assert.strictEqual(sec22.status, 201, `Sec22 create failed: ${sec22.body}`);
+    assert.strictEqual(
+      Array.isArray(sec22.json?.section?.scanPaths) ? sec22.json.section.scanPaths.length : 0,
+      1,
+      `Sec22 scanPaths must not be stripped by system-path guard: ${sec22.body}`
+    );
     const sec22Id = sec22.json.section.id;
 
-    // Missing summary must detect 3 missing items and skip the 1 item with an existing valid poster
+    // Verify 4 top-level seeded items exist (all with 0 views), then attach a custom poster to Inception
+    // and delete that poster file on disk to prove missing-summary does NOT exclude 0-view items or stale/broken DB poster paths
+    const initialBrowse22 = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${sec22Id}` });
+    assert.strictEqual(initialBrowse22.status, 200);
+    const seededItems22 = initialBrowse22.json?.items || [];
+    assert.strictEqual(seededItems22.length, 4, `Expected 4 top-level seeded items in magazine.db, got ${JSON.stringify(seededItems22.map((x) => x.title))}`);
+    assert.ok(seededItems22.every((r) => Number(r.views || 0) === 0), 'Newly seeded items should have 0 views');
+    const inceptionItem22 = seededItems22.find((r) => String(r.title || '').toLowerCase().includes('inception'));
+    assert.ok(inceptionItem22, 'Expected Inception row in seeded browse response');
+
+    const attachStale22 = await httpRequest({
+      port: p22,
+      method: 'PUT',
+      reqPath: `/api/admin/items/${inceptionItem22.id}`,
+      headers: headers22Post,
+      body: JSON.stringify({ posterDataUrl: `data:image/png;base64,${validPngBuf.toString('base64')}` })
+    });
+    assert.strictEqual(attachStale22.status, 200, `Attach temporary poster failed: ${attachStale22.body}`);
+    const uploadedPosterFiles22 = fs.readdirSync(path.join(tmpDir22, 'posters'));
+    assert.ok(uploadedPosterFiles22.length >= 1, 'Expected uploaded custom poster file on disk before simulating deletion');
+    for (const f of uploadedPosterFiles22) {
+      fs.unlinkSync(path.join(tmpDir22, 'posters', f));
+    }
+
+    // Missing summary must detect 3 missing items (all 0-view, including the stale-poster item) and skip the 1 item with an existing valid poster
     const sum22 = await httpRequest({
       port: p22,
       reqPath: `/api/admin/posters/missing-summary?sectionId=${sec22Id}`,
@@ -3520,7 +3549,7 @@ async function run() {
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));
-    fs.rmSync(tmpDir22, { recursive: true, force: true });
+    removeSafeTestTempDir(tmpDir22);
   }
 
   console.log('=== Phase 16 Final Comprehensive Project Audit PASSED 100% ===');

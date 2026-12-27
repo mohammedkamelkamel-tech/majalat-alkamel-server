@@ -18,13 +18,14 @@ function createSafeTestTempDir(prefix = 'alkamel-test-') {
     if (process.env.RUNNER_TEMP) {
       candidates.push(path.resolve(process.env.RUNNER_TEMP));
     }
-    candidates.push(path.resolve(__dirname, '..', 'runtime', '.test-tmp'));
     try {
       const rootDrive = path.parse(process.cwd()).root;
       if (rootDrive) {
         candidates.push(path.join(rootDrive, 'alkamel-test-tmp'));
       }
     } catch (_e) { /* ignore */ }
+    candidates.push(path.resolve(__dirname, '..', '..', '.alkamel-test-tmp'));
+    candidates.push(path.resolve(__dirname, '..', 'runtime', '.test-tmp'));
   }
 
   candidates.push(os.tmpdir());

@@ -1267,8 +1267,10 @@ function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
       return { hasPoster: true, posterUrl: item.external_url, source: 'external' };
     }
   }
-  const activeDiskPoster = item.selected_poster_path || item.disk_poster_path;
-  if (activeDiskPoster && cachedFileExists(activeDiskPoster)) {
+  const activeDiskPoster =
+    (item.selected_poster_path && cachedFileExists(item.selected_poster_path) ? item.selected_poster_path : '') ||
+    (item.disk_poster_path && cachedFileExists(item.disk_poster_path) ? item.disk_poster_path : '');
+  if (activeDiskPoster) {
     const cacheBust = `${item.disk_mtime_ms || 1}_${path.basename(activeDiskPoster).length}_${rev}`;
     return { hasPoster: true, posterUrl: `/api/item-poster/${item.id}?v=${encodeURIComponent(cacheBust)}`, source: 'disk' };
   }
@@ -9004,8 +9006,12 @@ function itemHasValidPosterNow(item) {
       return { hasPoster: true, relinkedPath: '' };
     }
   }
-  const diskCand = String(item.selected_poster_path || item.disk_poster_path || '').trim();
-  if (diskCand && isValidImageFileOnDisk(diskCand)) {
+  const selectedCand = String(item.selected_poster_path || '').trim();
+  if (selectedCand && isValidImageFileOnDisk(selectedCand)) {
+    return { hasPoster: true, relinkedPath: '' };
+  }
+  const diskCand = String(item.disk_poster_path || '').trim();
+  if (diskCand && diskCand !== selectedCand && isValidImageFileOnDisk(diskCand)) {
     return { hasPoster: true, relinkedPath: '' };
   }
   const localFound = findLocalDiskPosterNearItem(item);
@@ -9351,8 +9357,14 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
         if (!freshRow) continue;
 
         let savedCentralFile = freshRow.custom_poster_path || '';
-        let savedFolderPath = freshRow.disk_poster_path || '';
-        let savedSelectedPath = freshRow.selected_poster_path || '';
+        if (savedCentralFile) {
+          const safeOld = path.basename(String(savedCentralFile).replace(/\\/g, '/'));
+          if (!isValidImageFileOnDisk(path.join(activePostersDir, safeOld)) && !isValidImageFileOnDisk(path.join(POSTERS_DIR, safeOld))) {
+            savedCentralFile = '';
+          }
+        }
+        let savedFolderPath = freshRow.disk_poster_path && isValidImageFileOnDisk(freshRow.disk_poster_path) ? freshRow.disk_poster_path : '';
+        let savedSelectedPath = freshRow.selected_poster_path && isValidImageFileOnDisk(freshRow.selected_poster_path) ? freshRow.selected_poster_path : '';
         let wroteAny = false;
         let folderFallbackNeeded = false;
 
