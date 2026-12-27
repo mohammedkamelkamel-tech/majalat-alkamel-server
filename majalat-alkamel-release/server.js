@@ -37,6 +37,9 @@ const {
 
 const {
   cleanMediaTitleForPosterSearch,
+  resolvePosterContentKind,
+  isGenericCategoryFolderTitle,
+  formatRejectReasonAr,
   detectValidPosterImage,
   fetchPosterImageOnline,
   isValidImageFileOnDisk,
@@ -44,6 +47,7 @@ const {
   resolveFolderPosterTargetPath,
   writeBufferAtomically,
   ANIME_SECTION_OR_TITLE_RE,
+  PROGRAM_SECTION_OR_TITLE_RE,
   SERIES_SECTION_OR_TITLE_RE
 } = require('./lib/poster-fetcher');
 
@@ -9516,7 +9520,7 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
 
   const ph = targetSectionIds.map(() => '?').join(', ');
   const rows = db.prepare(`
-    SELECT id, section_id, parent_item_id, item_type, title, custom_title, raw_name,
+    SELECT id, section_id, parent_item_id, item_type, title, custom_title, raw_name, alt_titles,
            full_path, custom_poster_path, selected_poster_path, disk_poster_path, release_year
     FROM library_items
     WHERE is_hidden = 0
@@ -9527,6 +9531,7 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
 
   const rowById = new Map(rows.map((r) => [Number(r.id), r]));
   const eligibleRows = [];
+  let skippedGenericCount = 0;
   for (const row of rows) {
     const sec = secMap.get(Number(row.section_id)) || null;
     if (!includeEpisodes && isSkippedEpisodeOrSeasonItem(row, sec, rowById)) {
@@ -9534,6 +9539,16 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
     }
     const displayTitle = String(row.custom_title || row.title || row.raw_name || '').trim();
     if (!displayTitle) continue;
+    if (row.item_type === 'folder') {
+      const genericCheck = isGenericCategoryFolderTitle(displayTitle, {
+        sectionName: String(sec?.name || ''),
+        itemType: 'folder'
+      });
+      if (genericCheck.isGeneric) {
+        skippedGenericCount += 1;
+        continue;
+      }
+    }
     eligibleRows.push({ row, sec, displayTitle });
   }
 
@@ -9617,16 +9632,36 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
 
     const secType = String(sec?.section_type || '').toLowerCase();
     const secName = String(sec?.name || '');
+    const parentRow = row.parent_item_id ? rowById.get(Number(row.parent_item_id)) : null;
+    const parentTitle = parentRow
+      ? String(parentRow.custom_title || parentRow.title || parentRow.raw_name || '').trim()
+      : '';
+    const altTitles = parseAltTitles(row.alt_titles || '');
+    const contextBlob = `${displayTitle} ${secName} ${secType} ${parentTitle}`;
     const isExplicitMovieSection = secType === 'movies' || secType === 'movie';
-    const isAnime = Boolean(
-      ANIME_SECTION_OR_TITLE_RE.test(`${displayTitle} ${secName} ${secType}`)
+    const isAnime = Boolean(ANIME_SECTION_OR_TITLE_RE.test(contextBlob));
+    const isProgram = Boolean(
+      !isAnime &&
+      !isExplicitMovieSection &&
+      PROGRAM_SECTION_OR_TITLE_RE.test(`${secName} ${secType} ${parentTitle} ${displayTitle}`)
     );
     const isSeries = Boolean(
       secType === 'series' ||
       isAnime ||
-      (!isExplicitMovieSection && SERIES_SECTION_OR_TITLE_RE.test(`${displayTitle} ${secName}`)) ||
-      (row.item_type === 'folder' && /مسلسل|موسم|انمي|أنمي|كرتون|كارتون|رمضان|series|anime/i.test(`${displayTitle} ${secName}`))
+      isProgram ||
+      (!isExplicitMovieSection && SERIES_SECTION_OR_TITLE_RE.test(`${displayTitle} ${secName} ${parentTitle}`)) ||
+      (row.item_type === 'folder' && /مسلسل|موسم|انمي|أنمي|كرتون|كارتون|رمضان|برامج|برنامج|series|anime|program/i.test(`${displayTitle} ${secName} ${parentTitle}`))
     );
+    const contentKind = resolvePosterContentKind({
+      title: displayTitle,
+      isSeries,
+      isAnime,
+      isProgram,
+      sectionName: secName,
+      sectionType: secType,
+      parentTitle,
+      itemType: row.item_type
+    });
 
     targets.push({
       id: Number(row.id),
@@ -9634,6 +9669,8 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
       sectionRow: sec,
       sectionName: secName,
       sectionType: secType,
+      parentTitle,
+      altTitles,
       itemType: row.item_type,
       title: displayTitle,
       full_path: row.full_path || '',
@@ -9644,7 +9681,9 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
       posterReason: cls.reason,
       isReplacingExisting: cls.status !== 'missing',
       isSeries,
-      isAnime
+      isAnime,
+      isProgram,
+      contentKind
     });
   }
 
@@ -9664,6 +9703,7 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
     inheritedCount,
     validOwnCount,
     existingCount,
+    skippedGenericCount,
     relinkedLocalCount,
     totalEligible: targets.length + existingCount,
     inheritedSamples,
@@ -9746,11 +9786,22 @@ app.get('/api/admin/posters/missing-summary', requireAdminAuth, (req, res) => {
     inheritedCount: summary.inheritedCount,
     validOwnCount: summary.validOwnCount,
     existingCount: summary.existingCount,
+    skippedGenericCount: summary.skippedGenericCount || 0,
     totalEligible: summary.totalEligible,
     sampleTitles: summary.missing.slice(0, 8).map((m) => ({
       id: m.id,
       title: m.title,
-      cleanedTitle: cleanMediaTitleForPosterSearch(m.title).coreTitle,
+      cleanedTitle: cleanMediaTitleForPosterSearch(m.title, {
+        isSeries: m.isSeries,
+        isAnime: m.isAnime,
+        isProgram: m.isProgram,
+        sectionName: m.sectionName,
+        sectionType: m.sectionType,
+        parentTitle: m.parentTitle,
+        altTitles: m.altTitles,
+        itemType: m.itemType
+      }).coreTitle,
+      contentKind: m.contentKind,
       posterStatus: m.posterStatus,
       posterReason: m.posterReason
     })),
@@ -9882,6 +9933,18 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
     const pushLog = (entry) => {
       job.recentLogs.push(entry);
       if (job.recentLogs.length > 40) job.recentLogs.shift();
+      try {
+        logger.info('جلب بوستر تلقائي', {
+          jobId,
+          title: entry.title || '',
+          contentKind: entry.contentKind || '',
+          cleanedQuery: entry.cleanedQuery || '',
+          source: entry.source || '',
+          status: entry.status || '',
+          reason: entry.reason || '',
+          note: entry.note || ''
+        });
+      } catch (_logErr) {}
     };
 
     try {
@@ -9921,7 +9984,13 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
 
         const cleanedInfo = cleanMediaTitleForPosterSearch(item.title, {
           isSeries: item.isSeries,
-          isAnime: item.isAnime
+          isAnime: item.isAnime,
+          isProgram: item.isProgram,
+          sectionName: item.sectionName || '',
+          sectionType: item.sectionType || '',
+          parentTitle: item.parentTitle || '',
+          altTitles: item.altTitles || [],
+          itemType: item.itemType
         });
         job.currentTitle = item.title;
         job.updatedAt = Date.now();
@@ -9932,8 +10001,12 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
             title: item.title,
             isSeries: item.isSeries,
             isAnime: item.isAnime,
+            isProgram: item.isProgram,
+            contentKind: item.contentKind,
             sectionName: item.sectionName || '',
             sectionType: item.sectionType || '',
+            parentTitle: item.parentTitle || '',
+            altTitles: item.altTitles || [],
             itemType: item.itemType
           },
           {
@@ -9959,10 +10032,21 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
           break;
         }
 
+        const logCleanedQuery = String(resFetch.cleanedQuery || resFetch.matchedQuery || cleanedInfo.coreTitle || '').trim();
+        const logContentKind = String(resFetch.contentKind || item.contentKind || '').trim();
+
         if (resFetch.offline) {
           consecutiveOffline += 1;
           job.failed += 1;
-          pushLog({ title: item.title, status: 'offline', note: 'لا يوجد اتصال بالإنترنت' });
+          pushLog({
+            title: item.title,
+            status: 'offline',
+            cleanedQuery: logCleanedQuery,
+            contentKind: logContentKind,
+            source: resFetch.source || '',
+            reason: resFetch.reason || 'OFFLINE',
+            note: resFetch.rejectReason || 'لا يوجد اتصال بالإنترنت'
+          });
           if (consecutiveOffline >= 2) {
             job.offlineDetected = true;
             job.status = 'offline';
@@ -9975,7 +10059,16 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
 
         if (!resFetch.ok || !resFetch.buffer) {
           job.failed += 1;
-          pushLog({ title: item.title, status: 'not_found', note: 'لم يُعثر على غلاف مطابق موثوق' });
+          const failNote = resFetch.rejectReason || formatRejectReasonAr(resFetch.reason);
+          pushLog({
+            title: item.title,
+            status: 'not_found',
+            cleanedQuery: logCleanedQuery,
+            contentKind: logContentKind,
+            source: resFetch.source || '',
+            reason: resFetch.reason || 'NOT_FOUND',
+            note: failNote
+          });
           await new Promise((r) => setTimeout(r, 80));
           continue;
         }
@@ -9984,7 +10077,15 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
         const checkImg = detectValidPosterImage(resFetch.buffer);
         if (!checkImg.ok) {
           job.failed += 1;
-          pushLog({ title: item.title, status: 'invalid', note: 'الملف المحمّل ليس صورة صالحة' });
+          pushLog({
+            title: item.title,
+            status: 'invalid',
+            cleanedQuery: logCleanedQuery,
+            contentKind: logContentKind,
+            source: resFetch.source || '',
+            reason: 'INVALID_IMAGE_MAGIC',
+            note: 'الملف المحمّل ليس صورة صالحة'
+          });
           continue;
         }
 
@@ -10059,7 +10160,10 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
           pushLog({
             title: item.title,
             status: 'ok',
+            cleanedQuery: logCleanedQuery,
+            contentKind: logContentKind,
             source: resFetch.source || 'web',
+            stage: resFetch.matchedStage || 1,
             note: `${baseNote}${stageHint}`
           });
           // Periodically bump portal cache & asset revision so Theme 3 updates progressively
@@ -10069,7 +10173,15 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
           }
         } else {
           job.failed += 1;
-          pushLog({ title: item.title, status: 'write_error', note: 'تعذّر حفظ ملف الصورة على القرص' });
+          pushLog({
+            title: item.title,
+            status: 'write_error',
+            cleanedQuery: logCleanedQuery,
+            contentKind: logContentKind,
+            source: resFetch.source || '',
+            reason: 'DISK_WRITE_ERROR',
+            note: 'تعذّر حفظ ملف الصورة على القرص'
+          });
         }
 
         // Brief yield so media streaming and portal browsing remain silky smooth

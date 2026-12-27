@@ -4565,12 +4565,24 @@
     }
     if (logsEl && Array.isArray(job.recentLogs)) {
       const iconMap = { ok: '✅', not_found: '⚠️', offline: '📡', invalid: '❌', write_error: '❌' };
-      logsEl.innerHTML = job.recentLogs.slice().reverse().map((l) => `
-        <div style="display:flex; justify-content:space-between; gap:8px; padding:4px 8px; border-radius:6px; background:rgba(30,41,59,0.65);">
-          <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${iconMap[l.status] || '•'} ${esc(l.title || '')}</span>
-          <span style="color:var(--muted); flex-shrink:0;">${esc(l.note || l.source || '')}</span>
-        </div>
-      `).join('');
+      const kindMap = { movie: 'فيلم', series: 'مسلسل', anime: 'أنمي', program: 'برنامج' };
+      logsEl.innerHTML = job.recentLogs.slice().reverse().map((l) => {
+        const metaParts = [];
+        if (l.contentKind && kindMap[l.contentKind]) metaParts.push(`النوع: ${kindMap[l.contentKind]}`);
+        if (l.cleanedQuery) metaParts.push(`الاستعلام: ${l.cleanedQuery}`);
+        if (l.source) metaParts.push(`المصدر: ${l.source}`);
+        const metaLine = metaParts.length
+          ? `<div style="font-size:11px; color:#94a3b8; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(metaParts.join(' • '))}</div>`
+          : '';
+        return `
+        <div style="display:flex; flex-direction:column; gap:2px; padding:5px 8px; border-radius:6px; background:rgba(30,41,59,0.65);">
+          <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${iconMap[l.status] || '•'} ${esc(l.title || '')}</span>
+            <span style="color:var(--muted); flex-shrink:0;">${esc(l.note || l.source || '')}</span>
+          </div>
+          ${metaLine}
+        </div>`;
+      }).join('');
     }
     if (startBtn) startBtn.disabled = !job.done;
     if (cancelBtn) cancelBtn.style.display = job.done ? 'none' : 'inline-flex';

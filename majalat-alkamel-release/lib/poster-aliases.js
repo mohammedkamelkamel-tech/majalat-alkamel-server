@@ -2,22 +2,17 @@
 
 const fs = require('fs');
 const path = require('path');
+const { normalizeArabicSearchText } = require('./smart-search');
 
 /**
- * Normalize Arabic/Latin title into a compact canonical lookup key:
- * - Unifies Alef/Hamza variants (أ/إ/آ -> ا), Teh Marbuta (ة -> ه), Alef Maksura (ى -> ي)
- * - Strips Arabic diacritics, tatweel, and punctuation
+ * Unified Arabic/Latin canonical lookup key shared with Smart Search:
+ * - Converts Arabic-Indic numerals (٠-٩ / ۰-۹ -> 0-9)
+ * - Strips Tashkeel/diacritics & Tatweel
+ * - Unifies Alef/Hamza (أ إ آ ٱ -> ا), Teh Marbuta (ة ۀ -> ه), Alef Maksura (ى ی -> ي), (ؤ -> و), (ئ -> ي)
+ * - Unifies Persian/regional variants & strips punctuation
  */
 function normalizeAliasKey(raw) {
-  return String(raw || '')
-    .toLowerCase()
-    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .replace(/[^\u0600-\u06FFa-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeArabicSearchText(raw);
 }
 
 /**
@@ -51,12 +46,95 @@ function applyCommonArabicSpellingFixes(title) {
 }
 
 /**
- * Extensible dictionary of classic Arabic-dubbed anime, cartoons, and TV series.
+ * Pure category / language / genre / container folder words.
+ * If stripping years, punctuation, and these words leaves nothing meaningful,
+ * the folder is a generic category container (e.g. "2025 عربي", "افلام عربي", "مسلسلات رمضان 2026")
+ * and MUST NOT be sent as an online poster search query!
+ */
+const GENERIC_CATEGORY_TOKENS = new Set([
+  // Arabic section / media / container words (normalized via normalizeArabicSearchText)
+  'افلام', 'فيلم', 'فلم', 'مسلسلات', 'مسلسل', 'انمي', 'انميات', 'كرتون', 'كارتون',
+  'رسوم', 'متحركه', 'برامج', 'برنامج', 'تلفزيونيه', 'تلفزيوني', 'تلفزيون',
+  'وثائقي', 'وثائقيات', 'مسرحيات', 'مسرحيه', 'منوعات', 'مكتبه', 'قسم', 'اقسام',
+  'مجلد', 'مجلدات', 'قائمه', 'مجموعه', 'سلسله', 'سلاسل', 'حلقات', 'حلقه',
+  'موسم', 'الموسم', 'مواسم', 'جزء', 'الجزء', 'اجزاء', 'احدث', 'جديد', 'جديده',
+  'الاضافات', 'اضافات', 'حصري', 'حصريات', 'مختارات', 'مختاره', 'مفضله', 'كامل', 'كامله',
+  'زمان', 'قديم', 'قديمه', 'كلاسيك', 'كلاسيكي', 'كلاسيكيه', 'الكل', 'جميع', 'متنوع', 'متنوعه',
+  // Arabic language / region / nationality / season qualifiers
+  'عربي', 'عربيه', 'العربي', 'العربيه', 'اجنبي', 'اجنبيه', 'الاجنبي', 'الاجنبيه',
+  'مصري', 'مصريه', 'هندي', 'هنديه', 'تركي', 'تركيه', 'كوري', 'كوريه', 'ياباني', 'يابانيه',
+  'صيني', 'صينيه', 'خليجي', 'خليجيه', 'شامي', 'شاميه', 'سوري', 'سوريه', 'لبناني', 'لبنانيه',
+  'اسيوي', 'اسيويه', 'اسباني', 'اسبانيه', 'فرنسي', 'فرنسيه', 'امريكي', 'امريكيه',
+  'مدبلج', 'مدبلجه', 'مترجم', 'مترجمه', 'رمضان', 'العيد', 'سبيستون', 'سبستون',
+  // Arabic genres
+  'اكشن', 'كوميدي', 'كوميديا', 'دراما', 'رعب', 'خيال', 'علمي', 'مغامرات', 'مغامره',
+  'رومانسي', 'رومانسيه', 'عائلي', 'عائليه', 'اطفال', 'الاطفال', 'تاريخي', 'تاريخيه',
+  'جريمه', 'غموض', 'اثاره', 'تشويق', 'حربي', 'حرب', 'رياضي', 'رياضه', 'موسيقي', 'ديني', 'دينيه',
+  // English category / container / language / genre words
+  'movie', 'movies', 'film', 'films', 'series', 'tv', 'show', 'shows', 'tvshow', 'tvshows',
+  'anime', 'animes', 'cartoon', 'cartoons', 'animation', 'animated', 'kids', 'family',
+  'program', 'programs', 'documentary', 'documentaries', 'doc', 'docs', 'talk', 'reality',
+  'arabic', 'arab', 'egyptian', 'english', 'foreign', 'hindi', 'bollywood', 'indian',
+  'turkish', 'korean', 'kdrama', 'japanese', 'chinese', 'asian', 'spanish', 'french',
+  'dubbed', 'subbed', 'sub', 'dub', 'hd', 'fhd', 'uhd', '4k', '1080p', '720p', '480p',
+  'action', 'comedy', 'drama', 'horror', 'thriller', 'scifi', 'sci', 'fi', 'fantasy',
+  'romance', 'crime', 'mystery', 'adventure', 'war', 'history', 'sport', 'sports',
+  'new', 'latest', 'recent', 'trending', 'popular', 'top', 'best', 'classic', 'classics',
+  'exclusive', 'featured', 'ramadan', 'all', 'misc', 'other', 'others', 'various',
+  'folder', 'folders', 'category', 'categories', 'section', 'sections', 'collection', 'collections',
+  'library', 'archive', 'season', 'part', 'vol', 'volume', 'cd', 'disc', 'extras', 'sample', 'samples',
+  'and', 'the', 'of', 'in', 'for', 'و', 'في', 'من'
+]);
+
+/**
+ * Detect whether a title/folder name is a generic category/container folder
+ * (e.g. "2025 عربي", "افلام عربي", "مسلسلات رمضان 2026", "Arabic Movies", "قسم الأفلام")
+ * rather than an actual movie/series/anime/program title.
+ */
+function isGenericCategoryFolderTitle(rawTitle, { sectionName = '', itemType = '' } = {}) {
+  const original = String(rawTitle || '').trim();
+  if (!original) return { isGeneric: true, reason: 'EMPTY_TITLE' };
+
+  const norm = normalizeAliasKey(original);
+  if (!norm) return { isGeneric: true, reason: 'EMPTY_TITLE' };
+
+  // Pure year or numeric-only folder (e.g. "2025", "2024-2026", "01")
+  if (/^(?:(?:19|20)\d{2}|\d{1,3})(?:\s+(?:(?:19|20)\d{2}|\d{1,3}))*$/.test(norm)) {
+    return { isGeneric: true, reason: 'GENERIC_YEAR_OR_NUMBER_FOLDER' };
+  }
+
+  // Exact match to parent section name when item is a folder
+  const normSec = normalizeAliasKey(sectionName);
+  if (itemType === 'folder' && normSec && norm === normSec) {
+    return { isGeneric: true, reason: 'SECTION_NAME_CONTAINER' };
+  }
+
+  // Check tokens after removing years and standalone small numbers (e.g. "1", "2")
+  const tokens = norm.split(' ').filter(Boolean);
+  const meaningful = tokens.filter((tok) => {
+    if (/^(?:19|20)\d{2}$/.test(tok)) return false;
+    if (/^\d{1,2}$/.test(tok)) return false;
+    if (/^[سجحمس]\d{1,2}$/.test(tok) || /^s\d{1,2}(?:e\d{1,3})?$/.test(tok)) return false;
+    if (GENERIC_CATEGORY_TOKENS.has(tok)) return false;
+    // Also strip definite article "ال" for checking generic Arabic category words like "الافلام", "العربي", "المدبلجه"
+    if (tok.startsWith('ال') && tok.length >= 4 && GENERIC_CATEGORY_TOKENS.has(tok.slice(2))) return false;
+    return true;
+  });
+
+  if (meaningful.length === 0) {
+    return { isGeneric: true, reason: 'GENERIC_CATEGORY_FOLDER' };
+  }
+
+  return { isGeneric: false, reason: 'OK' };
+}
+
+/**
+ * Extensible dictionary of classic Arabic-dubbed anime, cartoons, TV series, and notable Arabic/international titles.
  * Each entry:
  *   keys: normalized Arabic titles / common variants
  *   canonicalArabic: clean Arabic title for display/fallback
- *   aliases: ordered canonical English / Romaji titles for TV & Anime APIs (TMDB TV, AniList, Jikan, TVMaze)
- *   mediaHint: 'anime' | 'series'
+ *   aliases: ordered canonical English / Romaji titles for TV, Anime, or Cinema APIs
+ *   mediaHint: 'anime' | 'series' | 'movie' | 'program'
  *   year: optional original release year hint
  */
 const BUILTIN_ARABIC_SERIES_ALIASES = [
@@ -85,7 +163,7 @@ const BUILTIN_ARABIC_SERIES_ALIASES = [
   {
     keys: ['الفتى النبيل', 'الفتي النبيل', 'ريمي الفتى النبيل', 'دروب ريمي', 'ريمي'],
     canonicalArabic: 'الفتى النبيل',
-    aliases: ["Nobody's Boy: Remi", 'Ie Naki Ko', 'Remi, Nobody\'s Girl', 'Rémi Sans Famille'],
+    aliases: ["Nobody's Boy: Remi", 'Ie Naki Ko', "Remi, Nobody's Girl", 'Rémi Sans Famille'],
     mediaHint: 'anime',
     year: 1977
   },
@@ -627,6 +705,112 @@ const BUILTIN_ARABIC_SERIES_ALIASES = [
     aliases: ['Fullmetal Alchemist: Brotherhood', 'Fullmetal Alchemist'],
     mediaHint: 'anime',
     year: 2009
+  },
+  // Notable Arabic & International Cinema aliases (helping Arabic movie queries resolve international titles when Arabic API misses)
+  {
+    keys: ['الفيل الازرق', 'الفيل الأزرق'],
+    canonicalArabic: 'الفيل الأزرق',
+    aliases: ['The Blue Elephant', 'El Feel El Azraq'],
+    mediaHint: 'movie',
+    year: 2014
+  },
+  {
+    keys: ['ولاد رزق', 'اولاد رزق'],
+    canonicalArabic: 'ولاد رزق',
+    aliases: ['Sons of Rizk', 'Welad Rizk'],
+    mediaHint: 'movie',
+    year: 2015
+  },
+  {
+    keys: ['العارف'],
+    canonicalArabic: 'العارف',
+    aliases: ['El Aref', 'The Knower'],
+    mediaHint: 'movie',
+    year: 2021
+  },
+  {
+    keys: ['كيرة والجن', 'كيره والجن'],
+    canonicalArabic: 'كيرة والجن',
+    aliases: ['Kira & El Gin', 'Kira and El Gin'],
+    mediaHint: 'movie',
+    year: 2022
+  },
+  {
+    keys: ['بيت الروبي'],
+    canonicalArabic: 'بيت الروبي',
+    aliases: ['Beit El Ruby', 'The Ruby House'],
+    mediaHint: 'movie',
+    year: 2023
+  },
+  {
+    keys: ['الممر'],
+    canonicalArabic: 'الممر',
+    aliases: ['The Passage', 'El Mamar'],
+    mediaHint: 'movie',
+    year: 2019
+  },
+  {
+    keys: ['تراب الماس'],
+    canonicalArabic: 'تراب الماس',
+    aliases: ['Diamond Dust', 'Torab El Mas'],
+    mediaHint: 'movie',
+    year: 2018
+  },
+  {
+    keys: ['الاختيار', 'الاختيار'],
+    canonicalArabic: 'الاختيار',
+    aliases: ['The Choice', 'Al Ekhteyar'],
+    mediaHint: 'series',
+    year: 2020
+  },
+  {
+    keys: ['الحشاشين'],
+    canonicalArabic: 'الحشاشين',
+    aliases: ['The Assassins', 'Al-Hashashin'],
+    mediaHint: 'series',
+    year: 2024
+  },
+  {
+    keys: ['قيامة ارطغرل', 'قيامه ارطغرل', 'ارطغرل'],
+    canonicalArabic: 'قيامة أرطغرل',
+    aliases: ['Dirilis: Ertugrul', 'Resurrection: Ertugrul'],
+    mediaHint: 'series',
+    year: 2014
+  },
+  {
+    keys: ['المؤسس عثمان', 'قيامة عثمان', 'عثمان'],
+    canonicalArabic: 'المؤسس عثمان',
+    aliases: ['Kurulus: Osman', 'The Ottoman'],
+    mediaHint: 'series',
+    year: 2019
+  },
+  {
+    keys: ['باب الحارة', 'باب الحاره'],
+    canonicalArabic: 'باب الحارة',
+    aliases: ['Bab Al-Hara', 'The Neighborhood Gate'],
+    mediaHint: 'series',
+    year: 2006
+  },
+  {
+    keys: ['خواطر'],
+    canonicalArabic: 'خواطر',
+    aliases: ['Khawater'],
+    mediaHint: 'program',
+    year: 2005
+  },
+  {
+    keys: ['سين'],
+    canonicalArabic: 'سين',
+    aliases: ['Seen'],
+    mediaHint: 'program',
+    year: 2021
+  },
+  {
+    keys: ['رامز جلال', 'رامز'],
+    canonicalArabic: 'رامز',
+    aliases: ['Ramez'],
+    mediaHint: 'program',
+    year: null
   }
 ];
 
@@ -642,6 +826,10 @@ let cachedCustomFilePath = '';
 let cachedCustomFileMtime = 0;
 let cachedCustomEntries = new Map();
 
+let cachedSynonymsPath = '';
+let cachedSynonymsMtime = 0;
+let cachedSynonymGroups = [];
+
 function normalizeCustomEntry(key, val) {
   const normKey = normalizeAliasKey(key);
   if (!normKey) return null;
@@ -654,7 +842,7 @@ function normalizeCustomEntry(key, val) {
         keys: [key],
         canonicalArabic: key,
         aliases: [t],
-        mediaHint: 'series',
+        mediaHint: '',
         year: null
       }
     };
@@ -668,7 +856,7 @@ function normalizeCustomEntry(key, val) {
         keys: [key],
         canonicalArabic: key,
         aliases: list,
-        mediaHint: 'series',
+        mediaHint: '',
         year: null
       }
     };
@@ -678,13 +866,14 @@ function normalizeCustomEntry(key, val) {
       ? val.aliases.map((x) => String(x || '').trim()).filter(Boolean)
       : (typeof val.alias === 'string' && val.alias.trim() ? [val.alias.trim()] : []);
     if (!aliases.length) return null;
+    const hint = ['anime', 'series', 'movie', 'program'].includes(val.mediaHint) ? val.mediaHint : '';
     return {
       key: normKey,
       entry: {
         keys: [key],
         canonicalArabic: String(val.canonicalArabic || key).trim(),
         aliases,
-        mediaHint: val.mediaHint === 'anime' ? 'anime' : 'series',
+        mediaHint: hint,
         year: Number.isInteger(val.year) ? val.year : null
       }
     };
@@ -724,83 +913,164 @@ function loadCustomAliasesFromFile(aliasFilePath) {
 }
 
 /**
- * Resolve Arabic classic series/anime title to canonical English/Romaji aliases.
- * Supports optional runtime `customAliases` map and optional `config/poster-aliases.json`.
+ * Load shared search-synonyms.json groups so alternate English/Arabic titles
+ * configured for Smart Search automatically enrich Poster Auto-Fetch too!
  */
-function lookupArabicSeriesAliases(rawTitle, opts = {}) {
-  const norm = normalizeAliasKey(rawTitle);
-  if (!norm) {
-    return { matched: false, canonicalArabic: '', aliases: [], mediaHint: '', year: null };
+function loadSharedSearchSynonymGroups(synonymsFilePath) {
+  const target = synonymsFilePath || path.resolve(__dirname, '..', 'config', 'search-synonyms.json');
+  try {
+    if (!fs.existsSync(target)) {
+      if (cachedSynonymsPath === target) {
+        cachedSynonymGroups = [];
+        cachedSynonymsMtime = 0;
+      }
+      return cachedSynonymGroups;
+    }
+    const st = fs.statSync(target);
+    if (cachedSynonymsPath === target && cachedSynonymsMtime === st.mtimeMs) {
+      return cachedSynonymGroups;
+    }
+    const raw = JSON.parse(fs.readFileSync(target, 'utf8'));
+    const groups = Array.isArray(raw?.groups) ? raw.groups : [];
+    cachedSynonymsPath = target;
+    cachedSynonymsMtime = st.mtimeMs;
+    cachedSynonymGroups = groups.filter((g) => Array.isArray(g) && g.length >= 2);
+    return cachedSynonymGroups;
+  } catch (_e) {
+    return [];
   }
+}
 
-  // 1) Check caller-provided custom aliases first (highest priority)
-  if (opts.customAliases && typeof opts.customAliases === 'object') {
-    for (const [k, v] of Object.entries(opts.customAliases)) {
-      const parsed = normalizeCustomEntry(k, v);
-      if (parsed && parsed.key === norm) {
-        return {
-          matched: true,
-          canonicalArabic: parsed.entry.canonicalArabic,
-          aliases: [...parsed.entry.aliases],
-          mediaHint: parsed.entry.mediaHint,
-          year: parsed.entry.year || null
-        };
+function lookupSharedSynonyms(normTitle, opts = {}) {
+  const groups = loadSharedSearchSynonymGroups(opts.synonymsFilePath);
+  if (!normTitle || !groups.length) return [];
+  const out = [];
+  const seen = new Set([normTitle]);
+  for (const grp of groups) {
+    const normalizedItems = grp.map((item) => ({
+      raw: String(item || '').trim(),
+      norm: normalizeAliasKey(item)
+    })).filter((x) => x.norm);
+    if (normalizedItems.some((x) => x.norm === normTitle)) {
+      // Prefer Latin/international titles first, then other distinct Arabic variants
+      const ordered = [
+        ...normalizedItems.filter((x) => /[a-zA-Z]{2,}/.test(x.raw)),
+        ...normalizedItems.filter((x) => !/[a-zA-Z]{2,}/.test(x.raw))
+      ];
+      for (const cand of ordered) {
+        if (!seen.has(cand.norm)) {
+          seen.add(cand.norm);
+          out.push(cand.raw);
+        }
       }
     }
   }
+  return out.slice(0, 4);
+}
 
-  // 2) Check optional external config/poster-aliases.json
-  const fileMap = loadCustomAliasesFromFile(opts.aliasFilePath);
-  if (fileMap.has(norm)) {
-    const found = fileMap.get(norm);
-    return {
-      matched: true,
-      canonicalArabic: found.canonicalArabic,
-      aliases: [...found.aliases],
-      mediaHint: found.mediaHint,
-      year: found.year || null
-    };
+/**
+ * Resolve Arabic/multilingual title to canonical English/international/Romaji aliases
+ * across ALL content types (Movies, Series, Anime, TV Programs).
+ * Combines:
+ *   1) Per-item DB altTitles (when provided)
+ *   2) Caller customAliases & optional config/poster-aliases.json
+ *   3) Built-in Arabic classic dubbed series/anime & cinema dictionary
+ *   4) Shared Smart Search config/search-synonyms.json groups
+ */
+function lookupArabicSeriesAliases(rawTitle, opts = {}) {
+  const norm = normalizeAliasKey(rawTitle);
+  const mergedAliases = [];
+  const seenAliasNorms = new Set(norm ? [norm] : []);
+  const pushAlias = (val) => {
+    const t = String(val || '').replace(/\s+/g, ' ').trim();
+    if (t.length < 2) return;
+    const k = normalizeAliasKey(t);
+    if (!k || seenAliasNorms.has(k)) return;
+    seenAliasNorms.add(k);
+    mergedAliases.push(t);
+  };
+
+  let matched = false;
+  let canonicalArabic = '';
+  let mediaHint = '';
+  let year = null;
+
+  // 0) Per-item altTitles from DB (highest precision for any language!)
+  if (Array.isArray(opts.altTitles)) {
+    for (const alt of opts.altTitles) {
+      pushAlias(alt);
+    }
+    if (mergedAliases.length > 0) matched = true;
   }
 
-  // 3) Check built-in classic Arabic dubbed series/anime dictionary (exact normalized match)
-  if (BUILTIN_INDEX.has(norm)) {
-    const found = BUILTIN_INDEX.get(norm);
-    return {
-      matched: true,
-      canonicalArabic: found.canonicalArabic,
-      aliases: [...found.aliases],
-      mediaHint: found.mediaHint,
-      year: found.year || null
-    };
-  }
+  if (norm) {
+    // 1) Caller-provided custom aliases
+    if (opts.customAliases && typeof opts.customAliases === 'object') {
+      for (const [k, v] of Object.entries(opts.customAliases)) {
+        const parsed = normalizeCustomEntry(k, v);
+        if (parsed && parsed.key === norm) {
+          matched = true;
+          canonicalArabic = canonicalArabic || parsed.entry.canonicalArabic;
+          mediaHint = mediaHint || parsed.entry.mediaHint;
+          year = year || parsed.entry.year;
+          parsed.entry.aliases.forEach(pushAlias);
+        }
+      }
+    }
 
-  // 4) Safe prefix match ONLY when the title starts with a multi-word alias key (>= 2 words and >= 7 chars)
-  //    e.g. "النمر المقنع الجديد" -> "النمر المقنع"
-  let bestPrefix = null;
-  let bestLen = 0;
-  for (const [key, entry] of BUILTIN_INDEX.entries()) {
-    if (key.length < 7 || !key.includes(' ')) continue;
-    if (norm.startsWith(`${key} `) && key.length > bestLen) {
-      bestPrefix = entry;
-      bestLen = key.length;
+    // 2) Optional external config/poster-aliases.json
+    const fileMap = loadCustomAliasesFromFile(opts.aliasFilePath);
+    if (fileMap.has(norm)) {
+      const found = fileMap.get(norm);
+      matched = true;
+      canonicalArabic = canonicalArabic || found.canonicalArabic;
+      mediaHint = mediaHint || found.mediaHint;
+      year = year || found.year;
+      found.aliases.forEach(pushAlias);
+    }
+
+    // 3) Built-in dictionary (exact match, then safe multi-word prefix match)
+    let builtinFound = BUILTIN_INDEX.get(norm) || null;
+    if (!builtinFound) {
+      let bestLen = 0;
+      for (const [key, entry] of BUILTIN_INDEX.entries()) {
+        if (key.length < 7 || !key.includes(' ')) continue;
+        if (norm.startsWith(`${key} `) && key.length > bestLen) {
+          builtinFound = entry;
+          bestLen = key.length;
+        }
+      }
+    }
+    if (builtinFound) {
+      matched = true;
+      canonicalArabic = canonicalArabic || builtinFound.canonicalArabic;
+      mediaHint = mediaHint || builtinFound.mediaHint;
+      year = year || builtinFound.year;
+      builtinFound.aliases.forEach(pushAlias);
+    }
+
+    // 4) Shared Smart Search synonyms (config/search-synonyms.json)
+    const synList = lookupSharedSynonyms(norm, opts);
+    if (synList.length > 0) {
+      matched = true;
+      synList.forEach(pushAlias);
     }
   }
-  if (bestPrefix) {
-    return {
-      matched: true,
-      canonicalArabic: bestPrefix.canonicalArabic,
-      aliases: [...bestPrefix.aliases],
-      mediaHint: bestPrefix.mediaHint,
-      year: bestPrefix.year || null
-    };
-  }
 
-  return { matched: false, canonicalArabic: '', aliases: [], mediaHint: '', year: null };
+  return {
+    matched: matched && mergedAliases.length > 0,
+    canonicalArabic,
+    aliases: mergedAliases.slice(0, 6),
+    mediaHint,
+    year: year || null
+  };
 }
 
 module.exports = {
   normalizeAliasKey,
   applyCommonArabicSpellingFixes,
+  isGenericCategoryFolderTitle,
   lookupArabicSeriesAliases,
+  GENERIC_CATEGORY_TOKENS,
   BUILTIN_ARABIC_SERIES_ALIASES
 };

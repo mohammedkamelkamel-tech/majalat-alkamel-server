@@ -3684,17 +3684,184 @@ async function run() {
   );
   assert.strictEqual(rejectRandomRes.ok, false, `Random unrelated web images must NEVER be saved: ${JSON.stringify(rejectRandomRes)}`);
   assert.strictEqual(rejectRandomRes.reason, 'LOW_CONFIDENCE_NO_MATCH', `Expected LOW_CONFIDENCE_NO_MATCH, got ${rejectRandomRes.reason}`);
+  assert.ok(rejectRandomRes.rejectReason && rejectRandomRes.cleanedQuery, `Failure response must include explicit Arabic rejectReason and cleanedQuery: ${JSON.stringify(rejectRandomRes)}`);
+
+  // 22c-5. Unified Multi-Section Engine: Generic Category Folder Exclusion, Arabic Movies (ar-EG + altTitles/synonyms), TV Programs & Sub-Folder Context
+  assert.strictEqual(
+    posterFetcherLib.isGenericCategoryFolderTitle('2025 عربي', { sectionName: 'أفلام عربية', itemType: 'folder' }).isGeneric,
+    true,
+    '"2025 عربي" must be excluded as a generic category folder'
+  );
+  assert.strictEqual(
+    posterFetcherLib.isGenericCategoryFolderTitle('افلام عربي 2026', { sectionName: 'الأفلام', itemType: 'folder' }).isGeneric,
+    true,
+    '"افلام عربي 2026" must be excluded as a generic category folder'
+  );
+  assert.strictEqual(
+    posterFetcherLib.isGenericCategoryFolderTitle('مسلسلات رمضان 2025', { sectionName: 'المسلسلات', itemType: 'folder' }).isGeneric,
+    true,
+    '"مسلسلات رمضان 2025" must be excluded as a generic category folder'
+  );
+  assert.strictEqual(
+    posterFetcherLib.isGenericCategoryFolderTitle('أفلام أكشن', { sectionName: 'أفلام أكشن', itemType: 'folder' }).isGeneric,
+    true,
+    'Folder whose title matches section name must be excluded as generic'
+  );
+  assert.strictEqual(
+    posterFetcherLib.isGenericCategoryFolderTitle('فيلم العارف ٢٠٢١ عربي HD', { sectionName: 'أفلام عربية', itemType: 'movie' }).isGeneric,
+    false,
+    'Real Arabic movie title must NOT be classified as generic category folder'
+  );
+
+  // Generic folder must short-circuit with ZERO online provider calls
+  let genericProviderCalls = 0;
+  const genericSkipRes = await posterFetcherLib.fetchPosterImageOnline(
+    { title: '2025 عربي', sectionName: 'أفلام عربية', itemType: 'folder' },
+    {
+      allowLocalhost: true,
+      timeoutMs: 2500,
+      customProvider: async () => {
+        genericProviderCalls += 1;
+        return { url: `http://127.0.0.1:${mockImgPort}/poster.jpg`, source: 'should-not-run' };
+      }
+    }
+  );
+  assert.strictEqual(genericSkipRes.ok, false, `Generic folder must be skipped: ${JSON.stringify(genericSkipRes)}`);
+  assert.strictEqual(genericSkipRes.reason, 'GENERIC_CATEGORY_FOLDER', `Expected GENERIC_CATEGORY_FOLDER, got ${genericSkipRes.reason}`);
+  assert.strictEqual(genericProviderCalls, 0, 'Generic category folder must NEVER trigger external search requests');
+
+  // Arabic movie cleaning + Arabic-Indic year + region qualifier stripping + English/international alias Stage 4
+  const cleanArabicMovie = posterFetcherLib.cleanMediaTitleForPosterSearch('فيلم العارف ٢٠٢١ عربي WEB-DL 1080p', {
+    sectionName: 'أفلام عربية',
+    sectionType: 'movies'
+  });
+  assert.strictEqual(cleanArabicMovie.coreTitle, 'العارف', `Expected cleaned Arabic movie "العارف", got ${JSON.stringify(cleanArabicMovie)}`);
+  assert.strictEqual(cleanArabicMovie.year, 2021, `Expected Arabic-Indic year 2021, got ${JSON.stringify(cleanArabicMovie)}`);
+  assert.ok(
+    cleanArabicMovie.aliasQueries.some((a) => /el\s+aref/i.test(a)),
+    `Arabic movie "العارف" must include English alias "El Aref", got ${JSON.stringify(cleanArabicMovie.aliasQueries)}`
+  );
+
+  const arabicMoviePlan = posterFetcherLib.buildProviderExecutionPlan({
+    query: 'العارف',
+    contentKind: 'movie',
+    isSeries: false,
+    isAnime: false,
+    tmdbApiKey: 'test-tmdb-key'
+  });
+  assert.ok(
+    arabicMoviePlan.includes('tmdb') && arabicMoviePlan.includes('tmdb-eg') && arabicMoviePlan.includes('itunes-eg'),
+    `Arabic movies must query regional Arabic cinema providers (tmdb, tmdb-eg, itunes-eg): ${JSON.stringify(arabicMoviePlan)}`
+  );
+
+  const arabicMovieStages = posterFetcherLib.buildProgressiveSearchStages(cleanArabicMovie, {
+    contentKind: 'movie',
+    isSeries: false,
+    isAnime: false
+  });
+  assert.ok(
+    arabicMovieStages.some((st) => st.kind === 'synonym_alias' && /el\s+aref/i.test(st.query)),
+    `Arabic movies must include Stage 4 synonym_alias fallback with international title: ${JSON.stringify(arabicMovieStages)}`
+  );
+
+  // Per-item altTitles fallback for movies across languages
+  const altTitleHitRes = await posterFetcherLib.fetchPosterImageOnline(
+    {
+      title: 'فيلم عنوان مخصص عربي (2024)',
+      sectionName: 'أفلام عربية',
+      sectionType: 'movies',
+      altTitles: ['Custom International Film']
+    },
+    {
+      allowLocalhost: true,
+      timeoutMs: 2500,
+      customProvider: async ({ query, stageKind }) => {
+        if (stageKind === 'synonym_alias' && /custom international film/i.test(String(query || ''))) {
+          return { url: `http://127.0.0.1:${mockImgPort}/poster-portrait-600x900.png`, source: 'tmdb-alt-title' };
+        }
+        return null;
+      }
+    }
+  );
+  assert.strictEqual(altTitleHitRes.ok, true, `Per-item altTitles fallback must resolve movie poster: ${JSON.stringify(altTitleHitRes)}`);
+  assert.strictEqual(altTitleHitRes.source, 'tmdb-alt-title');
+  assert.strictEqual(altTitleHitRes.contentKind, 'movie');
+
+  // TV Program routing & parent sub-folder context inheritance
+  const programKind = posterFetcherLib.resolvePosterContentKind({
+    title: 'خواطر 11',
+    sectionName: 'برامج تلفزيونية',
+    sectionType: 'other',
+    itemType: 'folder'
+  });
+  assert.strictEqual(programKind, 'program', `Expected TV program contentKind='program', got ${programKind}`);
+  const programPlanAr = posterFetcherLib.buildProviderExecutionPlan({
+    query: 'خواطر',
+    contentKind: 'program',
+    isSeries: true,
+    isProgram: true,
+    tmdbApiKey: 'test-tmdb-key'
+  });
+  assert.ok(
+    programPlanAr[0] === 'tmdb-tv' && programPlanAr.includes('tmdb-tv-eg') && programPlanAr.includes('wikipedia') && !programPlanAr.includes('anilist'),
+    `Arabic TV programs must prioritize TV endpoints (tmdb-tv, tmdb-tv-eg, wikipedia) without anime-only pollution: ${JSON.stringify(programPlanAr)}`
+  );
+  const programPlanEn = posterFetcherLib.buildProviderExecutionPlan({
+    query: 'Khawater',
+    contentKind: 'program',
+    isSeries: true,
+    isProgram: true,
+    tmdbApiKey: 'test-tmdb-key'
+  });
+  assert.ok(
+    programPlanEn[0] === 'tmdb-tv' && programPlanEn.includes('tvmaze') && !programPlanEn.includes('anilist'),
+    `Latin TV programs must prioritize TV endpoints (tmdb-tv, tvmaze) without anime-only pollution: ${JSON.stringify(programPlanEn)}`
+  );
+  const subFolderAnimeKind = posterFetcherLib.resolvePosterContentKind({
+    title: 'القناع',
+    sectionName: 'مكتبة الفيديو',
+    parentTitle: 'مسلسلات أنمي كلاسيكية',
+    itemType: 'folder'
+  });
+  assert.strictEqual(subFolderAnimeKind, 'anime', `Sub-folder under anime parent must inherit contentKind='anime', got ${subFolderAnimeKind}`);
+
+  // Smart Search Engine unified media-noise cleaning & shared Arabic/English synonym resolution
+  const smartSearchLib22 = require(path.join(repoRoot22, 'lib', 'smart-search'));
+  assert.strictEqual(
+    smartSearchLib22.stripMediaNoiseForSearch('فيلم العارف ٢٠٢١ عربي HD WEB-DL'),
+    'العارف',
+    'Smart search stripMediaNoiseForSearch must clean Arabic movie prefixes/qualifiers/year/HD'
+  );
+  assert.strictEqual(
+    smartSearchLib22.stripMediaNoiseForSearch('مسلسل النمر المقنع مدبلج ج1 Season 1'),
+    'النمر المقنع',
+    'Smart search stripMediaNoiseForSearch must strip جX / مدبلج / Season X'
+  );
+  const qTigerNoisy = smartSearchLib22.buildSmartQueryProfile('مسلسل النمر المقنع مدبلج ج1 WEB-DL');
+  const dTigerEn = smartSearchLib22.buildSmartDocProfile({ title: 'Tiger Mask (1969)' });
+  assert.ok(
+    smartSearchLib22.scoreSmartDocument(qTigerNoisy, dTigerEn).score >= 120,
+    'Smart search must match noisy Arabic dubbed query "مسلسل النمر المقنع مدبلج ج1 WEB-DL" to "Tiger Mask"'
+  );
+  const qArefNoisy = smartSearchLib22.buildSmartQueryProfile('فيلم العارف ٢٠٢١ عربي HD');
+  const dArefEn = smartSearchLib22.buildSmartDocProfile({ title: 'El Aref (2021)' });
+  assert.ok(
+    smartSearchLib22.scoreSmartDocument(qArefNoisy, dArefEn).score >= 120,
+    'Smart search must match noisy Arabic movie query to international title via shared synonyms'
+  );
 
   const tmpDir22 = createSafeTestTempDir('alkamel-phase16-posters-');
   const tmpDb22 = path.join(tmpDir22, 'magazine.db');
   const tmpMedia22 = path.join(tmpDir22, 'media');
   const seriesFolder22 = path.join(tmpMedia22, 'مسلسل الصحراء الكبرى (2026) [1080p]');
+  const genericCategoryFolder22 = path.join(tmpMedia22, '2025 عربي');
   const movieFile22 = path.join(tmpMedia22, 'Inception.2010.1080p.BluRay.mp4');
   const badMovieFile22 = path.join(tmpMedia22, 'CorruptRemoteMovie.2026.mp4');
   const existingMovieFile22 = path.join(tmpMedia22, 'AlreadyHasPoster.2025.mp4');
   const existingPosterFile22 = path.join(tmpMedia22, 'AlreadyHasPoster.2025.jpg');
 
   fs.mkdirSync(seriesFolder22, { recursive: true });
+  fs.mkdirSync(genericCategoryFolder22, { recursive: true });
   fs.writeFileSync(path.join(seriesFolder22, 'الحلقة 1.mp4'), Buffer.alloc(64, 5));
   fs.writeFileSync(movieFile22, Buffer.alloc(64, 6));
   fs.writeFileSync(badMovieFile22, Buffer.alloc(64, 7));
@@ -3829,7 +3996,7 @@ async function run() {
     const initialBrowse22 = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${sec22Id}` });
     assert.strictEqual(initialBrowse22.status, 200);
     const seededItems22 = (initialBrowse22.json?.items || []).filter((x) => x.kind !== 'section');
-    assert.strictEqual(seededItems22.length, 4, `Expected 4 top-level seeded items in magazine.db, got ${JSON.stringify(seededItems22.map((x) => x.title))}`);
+    assert.strictEqual(seededItems22.length, 5, `Expected 5 top-level seeded items (4 media + 1 generic folder "2025 عربي") in magazine.db, got ${JSON.stringify(seededItems22.map((x) => x.title))}`);
     assert.ok(seededItems22.every((r) => Number(r.views || 0) === 0), 'Newly seeded items should have 0 views');
     const inceptionItem22 = seededItems22.find((r) => String(r.title || '').toLowerCase().includes('inception'));
     assert.ok(inceptionItem22, 'Expected Inception row in seeded browse response');
@@ -3867,8 +4034,9 @@ async function run() {
     assert.strictEqual(sum22.status, 200);
     assert.strictEqual(sum22.json.scope, 'section');
     assert.strictEqual(Number(sum22.json.sectionId), Number(sec22Id));
-    assert.strictEqual(Number(sum22.json.missingCount), 3, `Expected 3 missing items, got ${JSON.stringify(sum22.json)}`);
+    assert.strictEqual(Number(sum22.json.missingCount), 3, `Expected 3 missing items (excluding generic folder "2025 عربي"), got ${JSON.stringify(sum22.json)}`);
     assert.strictEqual(Number(sum22.json.existingCount), 1, `Expected 1 existing valid poster, got ${JSON.stringify(sum22.json)}`);
+    assert.ok(Number(sum22.json.skippedGenericCount || 0) >= 1, `Expected generic category folder "2025 عربي" to be excluded (skippedGenericCount >= 1), got ${JSON.stringify(sum22.json)}`);
 
     const cfgBefore22 = await httpRequest({ port: p22, reqPath: '/api/public/config' });
     const cvBefore22 = Number(cfgBefore22.json?.cacheVersion || 0);
@@ -3911,6 +4079,12 @@ async function run() {
     assert.strictEqual(Number(done22.centralSaved), 2, `Expected 2 central-saved posters, got ${JSON.stringify(done22)}`);
     assert.strictEqual(Number(done22.failed), 1, `Expected 1 failed (corrupt HTML rejected), got ${JSON.stringify(done22)}`);
     assert.strictEqual(Number(done22.skippedExisting), 1, 'Item with valid existing poster must be skipped');
+    assert.ok(
+      Array.isArray(done22.recentLogs) &&
+      done22.recentLogs.some((l) => l.status === 'ok' && l.cleanedQuery && l.source) &&
+      done22.recentLogs.some((l) => l.status === 'not_found' && l.cleanedQuery && l.note),
+      `recentLogs must include cleanedQuery, source, and explicit Arabic failure reason: ${JSON.stringify(done22.recentLogs)}`
+    );
 
     // Confirm unrelated section was NOT touched when targeting sec22 specifically
     const otherSumAfter22 = await httpRequest({
@@ -4081,8 +4255,11 @@ async function run() {
       adminHtml22.includes('retryPosterFetchSections') &&
       adminHtml22.includes('data-section-slug') &&
       adminHtml22.includes('data-section-path') &&
-      adminHtml22.includes('startAutoPosterFetch'),
-      'admin.html must expose lightweight sections options, safe default missing_only + replace_inherited mode selector, cache fallback, retry buttons, exact id/slug/path targeting, save-mode selector, and non-blocking progress banner'
+      adminHtml22.includes('startAutoPosterFetch') &&
+      adminHtml22.includes('l.cleanedQuery') &&
+      adminHtml22.includes('الاستعلام:') &&
+      adminHtml22.includes('المصدر:'),
+      'admin.html must expose lightweight sections options, safe default missing_only + replace_inherited mode selector, cache fallback, retry buttons, exact id/slug/path targeting, save-mode selector, non-blocking progress banner, and cleanedQuery/source diagnostics'
     );
     assert.ok(
       prismJs22.includes('getItemPoster(it)') &&

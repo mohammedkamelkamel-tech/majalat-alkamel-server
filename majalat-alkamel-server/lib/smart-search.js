@@ -91,6 +91,43 @@ function toCompactSearchText(input) {
   return norm.replace(/\s+/g, '');
 }
 
+const SMART_SEARCH_MEDIA_NOISE_RE = new RegExp(
+  '(?:^|\\s)(?:' +
+    [
+      '2160p', '1080p', '720p', '480p', '360p', '4k', '8k', 'uhd', 'fhd', 'hd', 'sd',
+      'web\\s*dl', 'webdl', 'web\\s*rip', 'webrip', 'blu\\s*ray', 'bluray', 'brrip', 'bdrip',
+      'hdrip', 'hdtv', 'dvdrip', 'hdcam', 'camrip', 'x264', 'x265', 'hevc', 'h264', 'h265',
+      'season\\s*\\d{1,2}', 'part\\s*\\d{1,2}', 's\\d{1,2}e\\d{1,3}', 's\\d{1,2}',
+      'مترجم(?:ه)?', 'مدبلج(?:ه)?', 'كامل(?:ه)?', 'بالعربي(?:ه)?', 'اون\\s*لاين', 'اونلاين',
+      'الموسم\\s*(?:الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\\d{1,2})',
+      'موسم\\s*(?:الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\\d{1,2})',
+      'الجزء\\s*(?:الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\\d{1,2})',
+      'جزء\\s*(?:الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\\d{1,2})',
+      'ج\\s*\\d{1,2}', 'م\\s*\\d{1,2}'
+    ].join('|') +
+    ')(?=$|\\s)',
+  'gi'
+);
+const SMART_SEARCH_LEADING_MEDIA_RE = /^(?:فيلم|فلم|افلام|مسلسل|مسلسلات|انمي|كرتون|كارتون|برنامج|برامج|movie|film|series|anime)\s+/i;
+const SMART_SEARCH_QUALIFIER_RE = /(?:^|\s)(?:عربي(?:ه)?|اجنبي(?:ه)?|مصري(?:ه)?|هندي(?:ه)?|تركي(?:ه)?|كوري(?:ه)?|رمضان)(?=$|\s)/gi;
+
+/**
+ * Strip noisy release/media qualifiers ("فيلم", "مسلسل", "عربي", "مدبلج", "الجزء X", "جX", "Season X", "HD", "WEB-DL")
+ * safely ONLY when at least 2 meaningful characters remain.
+ */
+function stripMediaNoiseForSearch(input) {
+  const base = normalizeArabicSearchText(input);
+  if (!base) return '';
+  let s = base.replace(SMART_SEARCH_MEDIA_NOISE_RE, ' ').replace(/\s{2,}/g, ' ').trim();
+  const withoutLead = s.replace(SMART_SEARCH_LEADING_MEDIA_RE, '').trim();
+  if (withoutLead.length >= 2) s = withoutLead;
+  const withoutYear = s.replace(/(?:^|\s)(?:19\d{2}|20\d{2})(?=$|\s)/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (withoutYear.length >= 2) s = withoutYear;
+  const withoutQual = s.replace(SMART_SEARCH_QUALIFIER_RE, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (withoutQual.length >= 2) s = withoutQual;
+  return s.length >= 2 ? s : base;
+}
+
 /**
  * Tokenize normalized text + include Arabic definite-article/preposition stems.
  */
@@ -567,23 +604,36 @@ function buildSmartQueryProfile(rawQuery) {
   const raw = String(rawQuery || '').trim().slice(0, 140);
   const strictOnly = isSyntaxOrInjectionProbe(raw);
   const norm = normalizeArabicSearchText(raw);
+  const cleanNorm = strictOnly ? norm : stripMediaNoiseForSearch(norm);
   const compact = toCompactSearchText(norm);
-  const tokens = tokenizeNormalizedText(norm);
-  const syn = strictOnly ? { norms: [], compacts: [], groupIds: [] } : findMatchingSynonymVariants(norm, compact);
-  const arTranslit = !strictOnly && LATIN_CHAR_RE.test(norm) ? transliterateEnglishToArabic(norm) : norm;
+  const cleanCompact = toCompactSearchText(cleanNorm);
+  const effectiveNorm = cleanNorm || norm;
+  const tokens = tokenizeNormalizedText(effectiveNorm);
+  const synPrimary = strictOnly ? { norms: [], compacts: [], groupIds: [] } : findMatchingSynonymVariants(norm, compact);
+  const synClean = (!strictOnly && cleanNorm && cleanNorm !== norm)
+    ? findMatchingSynonymVariants(cleanNorm, cleanCompact)
+    : { norms: [], compacts: [], groupIds: [] };
+  const syn = {
+    norms: Array.from(new Set([...synPrimary.norms, ...synClean.norms])),
+    compacts: Array.from(new Set([...synPrimary.compacts, ...synClean.compacts])),
+    groupIds: Array.from(new Set([...synPrimary.groupIds, ...synClean.groupIds]))
+  };
+  const arTranslit = !strictOnly && LATIN_CHAR_RE.test(effectiveNorm) ? transliterateEnglishToArabic(effectiveNorm) : effectiveNorm;
   const arTranslitCompact = toCompactSearchText(arTranslit);
-  const phoneticSkeleton = strictOnly ? '' : toPhoneticSkeleton(norm);
+  const phoneticSkeleton = strictOnly ? '' : toPhoneticSkeleton(effectiveNorm);
   const tokenPhonetics = strictOnly ? [] : tokens.map((t) => toPhoneticSkeleton(t)).filter((p) => p.length >= 2);
   const expandedTokens = strictOnly ? tokens : expandQueryTokens(tokens);
 
   const compactVariants = Array.from(new Set([
     compact,
+    cleanCompact,
     arTranslitCompact,
     ...syn.compacts
   ].filter(Boolean)));
 
   const normVariants = Array.from(new Set([
     norm,
+    cleanNorm,
     arTranslit,
     ...syn.norms
   ].filter(Boolean)));
@@ -597,7 +647,9 @@ function buildSmartQueryProfile(rawQuery) {
     raw,
     strictOnly,
     norm,
+    cleanNorm,
     compact,
+    cleanCompact,
     tokens,
     expandedTokens,
     normVariants,
@@ -606,9 +658,9 @@ function buildSmartQueryProfile(rawQuery) {
     phoneticVariants,
     tokenPhonetics,
     synonymGroupIds: new Set(syn.groupIds),
-    bigramsCompact: buildNgrams(compact, 2),
+    bigramsCompact: buildNgrams(cleanCompact || compact, 2),
     bigramsPhonetic: buildNgrams(phoneticSkeleton, 2),
-    trigramsCompact: buildNgrams(compact, 3)
+    trigramsCompact: buildNgrams(cleanCompact || compact, 3)
   };
 }
 
@@ -660,7 +712,10 @@ function buildSmartDocProfile({ title = '', rawName = '', altTitles = '', subtit
   };
 
   for (const cand of [title, rawName, ...parsedAlts, subtitle, sectionName]) {
-    if (cand) ingestCandidate(cand);
+    if (!cand) continue;
+    ingestCandidate(cand);
+    const stripped = stripMediaNoiseForSearch(cand);
+    if (stripped && stripped.length >= 2) ingestCandidate(stripped);
   }
 
   // Also check parent folder names in relativePath for series/season matching
@@ -745,15 +800,32 @@ function scoreSmartDocument(queryProfile, docProfile, { allowFuzzy = true } = {}
   }
 
   // 3. Space-insensitive compact matching ("أحمد وأحمد" <-> "احمدواحمد", "بن تن" <-> "بنتن")
+  //    Also check noise-cleaned query form ("فيلم العارف HD" -> "العارف")
+  const qCleanNorm = queryProfile.cleanNorm || '';
+  const qCleanCompact = queryProfile.cleanCompact || '';
+  if (qCleanNorm && qCleanNorm !== qNorm && bestDirect < 210) {
+    for (const form of docProfile.titleFormsNorm) {
+      if (form === qCleanNorm) {
+        bestDirect = Math.max(bestDirect, 212);
+        bestDirectType = 'exact';
+      } else if (form.startsWith(qCleanNorm)) {
+        bestDirect = Math.max(bestDirect, 172);
+        if (bestDirectType === 'none') bestDirectType = 'prefix';
+      } else if (qCleanNorm.length >= 3 && form.includes(qCleanNorm)) {
+        bestDirect = Math.max(bestDirect, 142);
+        if (bestDirectType === 'none') bestDirectType = 'substring';
+      }
+    }
+  }
   if (qCompact.length >= 2) {
     for (const cForm of docProfile.titleFormsCompact) {
-      if (cForm === qCompact) {
+      if (cForm === qCompact || (qCleanCompact && qCleanCompact.length >= 2 && cForm === qCleanCompact)) {
         bestDirect = Math.max(bestDirect, 210);
         bestDirectType = 'compact';
-      } else if (cForm.startsWith(qCompact)) {
+      } else if (cForm.startsWith(qCompact) || (qCleanCompact && qCleanCompact.length >= 2 && cForm.startsWith(qCleanCompact))) {
         bestDirect = Math.max(bestDirect, 170);
         if (bestDirectType === 'none') bestDirectType = 'compact';
-      } else if (qCompact.length >= 3 && cForm.includes(qCompact)) {
+      } else if ((qCompact.length >= 3 && cForm.includes(qCompact)) || (qCleanCompact && qCleanCompact.length >= 3 && cForm.includes(qCleanCompact))) {
         bestDirect = Math.max(bestDirect, 140);
         if (bestDirectType === 'none') bestDirectType = 'compact';
       }
@@ -1014,6 +1086,7 @@ function buildEnrichedIndexTokens(textFields = []) {
 module.exports = {
   normalizeArabicDigits,
   normalizeArabicSearchText,
+  stripMediaNoiseForSearch,
   toCompactSearchText,
   tokenizeNormalizedText,
   transliterateEnglishToArabic,

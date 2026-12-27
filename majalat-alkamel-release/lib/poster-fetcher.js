@@ -8,7 +8,12 @@ const dns = require('dns');
 const net = require('net');
 const { URL } = require('url');
 const {
+  normalizeArabicDigits,
+  normalizeArabicSearchText
+} = require('./smart-search');
+const {
   applyCommonArabicSpellingFixes,
+  isGenericCategoryFolderTitle,
   lookupArabicSeriesAliases
 } = require('./poster-aliases');
 
@@ -17,7 +22,7 @@ const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_JSON_BYTES = 1.5 * 1024 * 1024;
 const MAX_HTML_BYTES = 512 * 1024;
 const MAX_REDIRECTS = 3;
-const USER_AGENT = 'AlkamelStrahaPosterFetcher/2.2 (Local LAN Media Server)';
+const USER_AGENT = 'AlkamelStrahaPosterFetcher/2.3 (Local LAN Media Server)';
 
 const MIN_API_CONFIDENCE = 45;
 const MIN_WIKI_CONFIDENCE = 52;
@@ -70,6 +75,9 @@ const ARABIC_NOISE_RE = new RegExp(
   'gi'
 );
 
+// Trailing/wrapping Arabic language/category qualifiers stripped ONLY when a real title remains
+const ARABIC_QUALIFIER_TAIL_RE = /(?:^|\s)(?:عربي(?:ة|ه)?|اجنبي(?:ة|ه)?|أجنبي(?:ة|ه)?|مصري(?:ة|ه)?|هندي(?:ة|ه)?|تركي(?:ة|ه)?|كوري(?:ة|ه)?|خليجي(?:ة|ه)?|شامي(?:ة|ه)?|رمضان)(?=$|\s)/gi;
+
 const SEASON_PART_ONLY_RE = new RegExp(
   '^(?:' +
     `الجزء[\\s._\\-]*${ARABIC_ORDINAL_OR_NUM}|` +
@@ -83,7 +91,7 @@ const SEASON_PART_ONLY_RE = new RegExp(
   'i'
 );
 
-const MEDIA_PREFIX_RE = /^(?:فيلم|فلم|افلام|أفلام|مسلسل|مسلسلات|انمي|أنمي|كرتون|كارتون|رسوم\s*متحركة|برنامج|برامج|وثائقي|movie|film|series|anime)\s+/i;
+const MEDIA_PREFIX_RE = /^(?:فيلم|فلم|افلام|أفلام|مسلسل|مسلسلات|انمي|أنمي|كرتون|كارتون|رسوم\s*متحركة|برنامج|برامج|وثائقي|وثائقيات|مسرحية|مسرحيه|movie|film|series|anime|program|show)\s+/i;
 const VIDEO_EXT_RE = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|mpg|mpeg|3gp|ogv)$/i;
 const TRAILING_WEAK_TOKENS = new Set([
   'the', 'of', 'and', 'in', 'on', 'at', 'to', 'for', 'a', 'an', 'part', 'vol', 'vs', 'with',
@@ -91,21 +99,22 @@ const TRAILING_WEAK_TOKENS = new Set([
 ]);
 
 const ANIME_SECTION_OR_TITLE_RE = /(?:انمي|أنمي|كرتون|كارتون|رسوم\s*متحرك|سبيستون|سبستون|anime|cartoon|animation|manga)/i;
+const PROGRAM_SECTION_OR_TITLE_RE = /(?:برامج|برنامج|تلفزيوني(?:ة|ه)?|وثائقي(?:ات)?|حواري|بودكاست|مقابلات|program|programs|documentary|documentaries|talk\s*show|reality\s*tv)/i;
 const SERIES_SECTION_OR_TITLE_RE = /(?:مسلسل|مسلسلات|موسم|انمي|أنمي|كرتون|كارتون|رسوم|اطفال|أطفال|مدبلج|رمضان|برامج|تلفزيون|series|anime|cartoon|tv|shows|season)/i;
 
 // Context & anti-junk filters for web image fallback & Wikipedia verification
 const MEDIA_CONTEXT_RE = new RegExp(
   '(?:' +
-    '\\b(?:poster|posters|anime|series|tv|tvshow|tv\\s*series|show|cover|box\\s*art|key\\s*art|mal|myanimelist|anilist|imdb|tmdb|themoviedb|tvmaze|thetvdb|fanart|fandom|wikia|crunchyroll|netflix|shahid|spacetoon|cartoon|season|episode|animated|animation|manga|dvd|bluray|blu-ray|movie|film|cinema|watch|streaming)\\b' +
-    '|(?:بوستر|غلاف|مسلسل|مسلسلات|أنمي|انمي|كرتون|كارتون|رسوم\\s*متحركة|حلقات|الموسم|الجزء|فيلم|سبيستون|سبستون|الزهرة|مدبلج|مترجم|شاهد|سينما)' +
+    '\\b(?:poster|posters|anime|series|tv|tvshow|tv\\s*series|show|program|documentary|cover|box\\s*art|key\\s*art|mal|myanimelist|anilist|imdb|tmdb|themoviedb|tvmaze|thetvdb|fanart|fandom|wikia|crunchyroll|netflix|shahid|spacetoon|cartoon|season|episode|animated|animation|manga|dvd|bluray|blu-ray|movie|film|cinema|watch|streaming)\\b' +
+    '|(?:بوستر|غلاف|مسلسل|مسلسلات|أنمي|انمي|كرتون|كارتون|رسوم\\s*متحركة|حلقات|الموسم|الجزء|فيلم|أفلام|برنامج|برامج|وثائقي|تلفزيوني|سبيستون|سبستون|الزهرة|مدبلج|مترجم|شاهد|سينما|السينما)' +
   ')',
   'i'
 );
 
 const WIKI_MEDIA_CONTEXT_RE = new RegExp(
   '(?:' +
-    '\\b(?:television|tv\\s*series|animated|animation|anime|manga|cartoon|series|film|movie|episodes|broadcast|studio|sitcom|miniseries|show|aired|directed\\s+by)\\b' +
-    '|(?:مسلسل|أنمي|انمي|رسوم\\s*متحركة|كرتون|مانغا|مانجا|تلفزيوني|تلفزيونية|حلقات|فيلم|أفلام|عرض\\s*لأول\\s*مرة|إنتاج|استوديو|دبلج|الزهرة|سبيستون)' +
+    '\\b(?:television|tv\\s*series|animated|animation|anime|manga|cartoon|series|film|movie|episodes|broadcast|studio|sitcom|miniseries|show|program|documentary|aired|directed\\s+by|starring|cinema|box\\s*office)\\b' +
+    '|(?:مسلسل|أنمي|انمي|رسوم\\s*متحركة|كرتون|مانغا|مانجا|تلفزيوني|تلفزيونية|حلقات|فيلم|أفلام|برنامج|برامج|وثائقي|عرض\\s*لأول\\s*مرة|إنتاج|استوديو|بطولة|إخراج|سينما|دبلج|الزهرة|سبيستون)' +
   ')',
   'i'
 );
@@ -121,23 +130,46 @@ const JUNK_WEB_IMAGE_RE = new RegExp(
   'i'
 );
 
+const REJECT_REASON_AR = {
+  GENERIC_CATEGORY_FOLDER: 'مجلد تصنيفي عام وليس عنوان عمل فني — تم استبعاده من البحث',
+  GENERIC_YEAR_OR_NUMBER_FOLDER: 'مجلد سنة/رقم تصنيفي عام — تم استبعاده من البحث',
+  SECTION_NAME_CONTAINER: 'مجلد باسم القسم نفسه — تم استبعاده من البحث',
+  EMPTY_CLEAN_TITLE: 'العنوان فارغ بعد التنظيف',
+  OFFLINE: 'لا يوجد اتصال بالإنترنت',
+  LOW_CONFIDENCE_NO_MATCH: 'لم يُعثر على غلاف مطابق موثوق (ثقة منخفضة أو خارج سياق القسم)',
+  DOWNLOAD_VALIDATION_FAILED: 'تعذّر التحقق من سلامة ملف الصورة أو أبعادها',
+  ABORTED: 'تم إيقاف العملية بواسطة المستخدم'
+};
+
+function formatRejectReasonAr(code, fallback = '') {
+  return REJECT_REASON_AR[code] || fallback || 'لم يُعثر على غلاف مطابق موثوق';
+}
+
 function normalizeSpaces(str) {
   return String(str || '').replace(/\s+/g, ' ').trim();
 }
 
+function stripOptionalArabicQualifiers(str) {
+  const s = normalizeSpaces(str);
+  if (!s || !/[\u0600-\u06FF]/.test(s)) return s;
+  const candidate = normalizeSpaces(s.replace(ARABIC_QUALIFIER_TAIL_RE, ' '));
+  return candidate.length >= 2 ? candidate : s;
+}
+
 function cleanSingleSegment(raw) {
-  let s = String(raw || '').replace(VIDEO_EXT_RE, '');
+  let s = normalizeArabicDigits(String(raw || '')).replace(VIDEO_EXT_RE, '');
   const withoutBrackets = s.replace(/[\(\[\{【《][^)\]\}】》]{0,80}[\)\]\}】》]/g, ' ');
   s = normalizeSpaces(withoutBrackets).length >= 2 ? withoutBrackets : s.replace(/[\(\[\{【《\)\]\}】》]/g, ' ');
   s = s.replace(/(?:^|[\s._\-])(?:19\d{2}|20\d{2})(?=$|[\s._\-])/g, ' ');
   s = s.replace(RELEASE_NOISE_RE, ' ');
   s = s.replace(ARABIC_NOISE_RE, ' ');
-  s = s.replace(/[_\.\-\|\/\\:;~!?*#@+=,"'`«»•·]+/g, ' ');
+  s = s.replace(/[_\.\-\|\/\\:;~!?*#@+=,"'`«»•·–—،]+/g, ' ');
   s = normalizeSpaces(s);
   s = s.replace(RELEASE_NOISE_RE, ' ');
   s = s.replace(ARABIC_NOISE_RE, ' ');
   s = normalizeSpaces(s);
   s = normalizeSpaces(s.replace(MEDIA_PREFIX_RE, ''));
+  s = stripOptionalArabicQualifiers(s);
   return applyCommonArabicSpellingFixes(s);
 }
 
@@ -150,17 +182,59 @@ function trimWeakTrailingWords(words) {
 }
 
 /**
+ * Determine canonical content kind across ALL portal sections:
+ * 'anime' | 'series' | 'program' | 'movie'
+ */
+function resolvePosterContentKind(itemInfo = {}, cleaned = null) {
+  const secType = String(itemInfo?.sectionType || '').toLowerCase();
+  const secName = String(itemInfo?.sectionName || '');
+  const parentTitle = String(itemInfo?.parentTitle || '');
+  const title = String(itemInfo?.title || '');
+  const combinedHint = `${secName} ${parentTitle} ${title}`;
+  const isExplicitMovieSection = secType === 'movies' || secType === 'movie';
+
+  if (
+    itemInfo?.isAnime ||
+    ANIME_SECTION_OR_TITLE_RE.test(`${secType} ${combinedHint}`) ||
+    cleaned?.mediaHint === 'anime'
+  ) {
+    return 'anime';
+  }
+  if (
+    itemInfo?.isProgram ||
+    secType === 'programs' ||
+    secType === 'program' ||
+    secType === 'tv_programs' ||
+    (!isExplicitMovieSection && PROGRAM_SECTION_OR_TITLE_RE.test(`${secType} ${secName} ${parentTitle}`)) ||
+    cleaned?.mediaHint === 'program'
+  ) {
+    return 'program';
+  }
+  if (
+    itemInfo?.isSeries ||
+    secType === 'series' ||
+    (!isExplicitMovieSection && SERIES_SECTION_OR_TITLE_RE.test(`${secName} ${parentTitle}`)) ||
+    cleaned?.mediaHint === 'series'
+  ) {
+    return 'series';
+  }
+  return 'movie';
+}
+
+/**
  * Build ordered multi-stage fallback search plan:
- * - For Arabic dubbed classic series/anime with canonical aliases:
- *   Prioritizes canonical English/Romaji alias queries first (Stage 1), then Arabic cleaned title (Stage 2).
- * - For standard movies & non-aliased titles:
- *   - Stage 1: Full cleaned title + year (if year exists)
- *   - Stage 2: Full cleaned title without year (+ distinct Latin/Arabic extract)
- *   - Stage 3: Progressively shortened core prefix (subtitle prefix, first 3 words, first 2 words)
- *     for long titles (> 2 words), e.g. "Agent Shaan Elite Pursuit (2026)" -> "Agent Shaan"
+ * - Stage 1: Full cleaned title + year (if year exists)
+ *   (+ canonical aliases prioritized first for Arabic dubbed classic anime/series!)
+ * - Stage 2: Full cleaned title without year (+ distinct Latin/Arabic script extract)
+ * - Stage 3: Progressively shortened core prefix (subtitle prefix, first 3 words, first 2 words)
+ *   for long titles (> 2 words), e.g. "Agent Shaan Elite Pursuit (2026)" -> "Agent Shaan"
+ * - Stage 4 (synonyms/altTitles): International / English / alternate titles for Arabic movies,
+ *   programs, series, or items with DB altTitles / search-synonyms.json entries.
  */
 function buildProgressiveSearchStages(cleaned, opts = {}) {
   const stages = [];
+  if (!cleaned || cleaned.isGenericCategory) return stages;
+
   const seen = new Set();
   const pushStage = (stageNum, kind, query, year = null) => {
     const q = normalizeSpaces(query);
@@ -182,16 +256,18 @@ function buildProgressiveSearchStages(cleaned, opts = {}) {
   if (!primary) return stages;
 
   const aliasQueries = Array.isArray(cleaned.aliasQueries) ? cleaned.aliasQueries : [];
-  const useAliases = aliasQueries.length > 0 && (
-    opts.isSeries ||
-    opts.isAnime ||
-    cleaned.mediaHint === 'anime' ||
-    cleaned.mediaHint === 'series'
+  const isAnimeOrDubbedSeries = Boolean(
+    aliasQueries.length > 0 && (
+      opts.isAnime ||
+      opts.isSeries ||
+      cleaned.mediaHint === 'anime' ||
+      cleaned.mediaHint === 'series'
+    )
   );
 
-  // When a series/anime matches our canonical Arabic dubbed alias dictionary,
-  // try canonical English/Romaji titles FIRST so TV/Anime APIs (TMDB TV, AniList, Jikan, TVMaze) hit accurately!
-  if (useAliases) {
+  // For Arabic dubbed classic anime/series, prioritize canonical English/Romaji aliases first
+  // so AniList / Jikan / TMDB TV hit accurately on Stage 1.
+  if (isAnimeOrDubbedSeries) {
     for (const aq of aliasQueries.slice(0, 3)) {
       pushStage(1, 'alias_canonical', aq, cleaned.year || null);
     }
@@ -221,17 +297,26 @@ function buildProgressiveSearchStages(cleaned, opts = {}) {
     pushStage(3, 'shortened_prefix', sq, null);
   }
 
+  // Stage 4: Synonyms & alternate/international titles (for movies, programs, non-prioritized aliases)
+  if (!isAnimeOrDubbedSeries && aliasQueries.length > 0) {
+    for (const aq of aliasQueries.slice(0, 4)) {
+      if (aq.toLowerCase() === primary.toLowerCase()) continue;
+      if (cleaned.year) {
+        pushStage(4, 'synonym_alias', aq, cleaned.year);
+      }
+      pushStage(4, 'synonym_alias', aq, null);
+    }
+  }
+
   return stages;
 }
 
 /**
- * Clean movie/series/anime title for accurate online poster search:
- * - Removes file extensions, years (e.g. 2026), brackets, symbols, quality/rip tags,
- *   hyphenated/spaced Arabic & English season/part/episode suffixes ("الجزء-1", "ج1", "Season 1", "مدبلج", "HD").
- * - Applies common Arabic hamza/spelling fixes ("حكايات ان" -> "حكايات آن").
- * - Resolves classic Arabic dubbed series/anime aliases ("النمر المقنع" -> "Tiger Mask", etc.).
- * - Generates short prefix fallbacks ("Agent Shaan Elite Pursuit" -> ["Agent Shaan Elite", "Agent Shaan"])
- *   and a complete multi-stage search plan.
+ * Clean movie/series/anime/program title for accurate online poster search:
+ * - Normalizes Arabic-Indic digits, hamza/alef/teh marbuta, and strips release/season/part/language noise.
+ * - Detects generic category folders ("2025 عربي", "افلام عربي", "مسلسلات رمضان 2026") so they are skipped.
+ * - Resolves aliases & alternate titles from DB altTitles, poster-aliases.js, and search-synonyms.json.
+ * - Generates progressive multi-stage search queries.
  */
 function cleanMediaTitleForPosterSearch(rawTitle, opts = {}) {
   const original = String(rawTitle || '').trim();
@@ -240,11 +325,14 @@ function cleanMediaTitleForPosterSearch(rawTitle, opts = {}) {
       original: '',
       cleanTitle: '',
       coreTitle: '',
+      normalizedKey: '',
       latinTitle: '',
       arabicTitle: '',
       subtitlePrefix: '',
       year: null,
       mediaHint: '',
+      isGenericCategory: true,
+      genericReason: 'EMPTY_TITLE',
       aliasMatch: null,
       aliasQueries: [],
       queries: [],
@@ -253,7 +341,33 @@ function cleanMediaTitleForPosterSearch(rawTitle, opts = {}) {
     };
   }
 
-  let s = original.replace(VIDEO_EXT_RE, '');
+  // Check generic category/container folder BEFORE stripping everything away
+  const genericCheck = isGenericCategoryFolderTitle(original, {
+    sectionName: opts.sectionName || '',
+    itemType: opts.itemType || ''
+  });
+  if (genericCheck.isGeneric) {
+    return {
+      original,
+      cleanTitle: '',
+      coreTitle: '',
+      normalizedKey: normalizeArabicSearchText(original),
+      latinTitle: '',
+      arabicTitle: '',
+      subtitlePrefix: '',
+      year: null,
+      mediaHint: '',
+      isGenericCategory: true,
+      genericReason: genericCheck.reason,
+      aliasMatch: null,
+      aliasQueries: [],
+      queries: [],
+      shortQueries: [],
+      stages: []
+    };
+  }
+
+  let s = normalizeArabicDigits(original).replace(VIDEO_EXT_RE, '');
 
   const yearMatch = s.match(/(?:^|[\s._\-\(\[\{])((?:19|20)\d{2})(?=$|[\s._\-\)\]\}])/);
   const year = yearMatch ? Number.parseInt(yearMatch[1], 10) : null;
@@ -291,11 +405,15 @@ function cleanMediaTitleForPosterSearch(rawTitle, opts = {}) {
   s = s.replace(/\s+(?:الجزء|جزء|الموسم|موسم|الحلقة|الحلقه|حلقة|حلقه)$/i, '').trim();
 
   if (s.length < 2) {
-    s = normalizeSpaces(original.replace(VIDEO_EXT_RE, '').replace(/[_\.\-\|\/\\:;~!?*#@+=,\(\)\[\]\{\}]+/g, ' '));
+    s = normalizeSpaces(normalizeArabicDigits(original).replace(VIDEO_EXT_RE, '').replace(/[_\.\-\|\/\\:;~!?*#@+=,\(\)\[\]\{\}]+/g, ' '));
   }
 
   let coreTitle = normalizeSpaces(s.replace(MEDIA_PREFIX_RE, '')) || s;
   let cleanTitle = s;
+
+  // Strip redundant trailing Arabic language/region qualifiers ("فيلم العارف عربي HD" -> "العارف")
+  coreTitle = stripOptionalArabicQualifiers(coreTitle);
+  cleanTitle = stripOptionalArabicQualifiers(cleanTitle);
 
   // Apply safe Arabic hamza/spelling fixes ("حكايات ان" -> "حكايات آن", "الليث الابيض" -> "الليث الأبيض")
   coreTitle = applyCommonArabicSpellingFixes(coreTitle);
@@ -304,21 +422,16 @@ function cleanMediaTitleForPosterSearch(rawTitle, opts = {}) {
   const latinPart = normalizeSpaces(coreTitle.replace(/[^a-zA-Z0-9\s']/g, ' '));
   const arabicPart = normalizeSpaces(coreTitle.replace(/[^\u0600-\u06FF\s]/g, ' '));
 
-  // Lookup classic Arabic dubbed series/anime aliases
-  const hasArabic = /[\u0600-\u06FF]/.test(coreTitle);
-  const aliasRes = hasArabic
-    ? lookupArabicSeriesAliases(coreTitle, {
-        customAliases: opts.customAliases,
-        aliasFilePath: opts.aliasFilePath
-      })
-    : { matched: false, canonicalArabic: '', aliases: [], mediaHint: '', year: null };
+  // Lookup aliases & shared synonyms across ALL content types (Movies, Series, Anime, Programs)
+  const aliasRes = lookupArabicSeriesAliases(coreTitle, {
+    altTitles: opts.altTitles,
+    customAliases: opts.customAliases,
+    aliasFilePath: opts.aliasFilePath,
+    synonymsFilePath: opts.synonymsFilePath
+  });
 
-  // Only activate series/anime alias mapping when explicitly series/anime OR the matched work is an iconic dubbed anime/series
-  const allowAliasUse = aliasRes.matched && (
-    opts.isSeries !== false || aliasRes.mediaHint === 'anime'
-  );
-  const aliasMatch = allowAliasUse ? aliasRes : null;
-  const aliasQueries = aliasMatch ? aliasMatch.aliases.slice(0, 4) : [];
+  const aliasMatch = aliasRes.matched ? aliasRes : null;
+  const aliasQueries = aliasMatch ? aliasMatch.aliases.slice(0, 5) : [];
 
   const candidates = [];
   const pushUnique = (targetArr, q) => {
@@ -362,11 +475,14 @@ function cleanMediaTitleForPosterSearch(rawTitle, opts = {}) {
     original,
     cleanTitle,
     coreTitle,
+    normalizedKey: normalizeArabicSearchText(coreTitle),
     latinTitle: latinPart,
     arabicTitle: arabicPart,
     subtitlePrefix,
     year,
     mediaHint: aliasMatch ? aliasMatch.mediaHint : '',
+    isGenericCategory: false,
+    genericReason: '',
     aliasMatch,
     aliasQueries,
     queries: candidates.slice(0, 4),
@@ -379,7 +495,7 @@ function cleanMediaTitleForPosterSearch(rawTitle, opts = {}) {
 
 /**
  * Parse pixel width & height from PNG, WEBP, or JPEG buffer headers without external libraries.
- * Returns { width: 0, height: 0, aspectRatio: 0, orientation: 'unknown' } if headers are minimal/synthetic.
+ * Returns { width: 0, height: 0, orientation: 'unknown' } if headers are minimal/synthetic.
  */
 function parseImageDimensions(buffer, ext) {
   const empty = { width: 0, height: 0, aspectRatio: 0, orientation: 'unknown' };
@@ -420,14 +536,12 @@ function parseImageDimensions(buffer, ext) {
         if (offset >= buffer.length) break;
         const marker = buffer[offset];
         offset += 1;
-        // Standalone markers without length
         if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
           continue;
         }
         if (offset + 2 > buffer.length) break;
         const segLen = buffer.readUInt16BE(offset);
         if (segLen < 2) break;
-        // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
         const isSof =
           (marker >= 0xc0 && marker <= 0xc3) ||
           (marker >= 0xc5 && marker <= 0xc7) ||
@@ -457,8 +571,6 @@ function parseImageDimensions(buffer, ext) {
 
 /**
  * Validate downloaded bytes are a genuine JPG, PNG, or WEBP image via Magic Bytes.
- * Accepts both portrait posters AND valid streaming covers (such as Prime Video 624x351),
- * returning parsed dimensions & orientation so callers can validate aspect ratio and prefer portrait.
  */
 function detectValidPosterImage(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 64) {
@@ -469,19 +581,16 @@ function detectValidPosterImage(buffer) {
   }
   let ext = '';
   let mime = '';
-  // JPEG: FF D8 FF
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     ext = '.jpg';
     mime = 'image/jpeg';
   } else if (
-    // PNG: 89 50 4E 47 0D 0A 1A 0A
     buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 &&
     buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
   ) {
     ext = '.png';
     mime = 'image/png';
   } else if (
-    // WEBP: RIFF....WEBP
     buffer.length >= 12 &&
     buffer.slice(0, 4).toString('ascii') === 'RIFF' &&
     buffer.slice(8, 12).toString('ascii') === 'WEBP'
@@ -506,13 +615,12 @@ function detectValidPosterImage(buffer) {
 
 /**
  * Check whether reported or parsed image dimensions are acceptable for a poster/cover.
- * Rejects tiny icons, ultra-wide website banners/logos, and ultra-thin strips,
+ * Rejects tiny icons, ultra-wide banners/logos, and ultra-thin strips,
  * while accepting portrait posters (e.g. 600x900) and standard 16:9 covers (e.g. Prime Video 624x351).
  */
-function isAcceptablePosterDimensions(width, height, { isWebFallback = false, isSeries = false, isAnime = false } = {}) {
+function isAcceptablePosterDimensions(width, height, { isWebFallback = false, isSeries = false, isAnime = false, isProgram = false } = {}) {
   const w = Number(width || 0);
   const h = Number(height || 0);
-  // If dimensions are not embedded (e.g. minimal/synthetic buffer without SOF/IHDR), allow magic-bytes check to decide
   if (w <= 0 || h <= 0) return { ok: true, reason: 'UNKNOWN_DIMS' };
 
   if (w < 150 || h < 150) {
@@ -523,13 +631,12 @@ function isAcceptablePosterDimensions(width, height, { isWebFallback = false, is
   }
 
   const ratio = w / h;
-  // Reject ultra-wide header banners / text logos (> 2.05) and ultra-thin strips (< 0.38)
   if (ratio > 2.05 || ratio < 0.38) {
     return { ok: false, reason: 'BAD_ASPECT_RATIO' };
   }
-  // For series/anime web fallback, avoid wide landscape screenshots or small square icons/logos
-  if (isWebFallback && (isSeries || isAnime)) {
-    if (ratio > 1.72) {
+  if (isWebFallback && (isSeries || isAnime || isProgram)) {
+    const maxWebRatio = isProgram ? 1.85 : 1.72;
+    if (ratio > maxWebRatio) {
       return { ok: false, reason: 'WEB_SERIES_TOO_WIDE' };
     }
     if (Math.abs(ratio - 1) <= 0.08 && w < 280) {
@@ -798,17 +905,11 @@ async function safeHttpPostJson(url, payload, opts = {}) {
 }
 
 function normalizeMatchStr(str) {
-  return String(str || '')
-    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, ' ')
-    .replace(/\[\s*(?:19|20)\d{2}\s*\]/g, ' ')
-    .toLowerCase()
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
-    .replace(/[^\u0600-\u06FFa-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeArabicSearchText(
+    String(str || '')
+      .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, ' ')
+      .replace(/\[\s*(?:19|20)\d{2}\s*\]/g, ' ')
+  );
 }
 
 /**
@@ -821,7 +922,6 @@ function scoreTitleMatch(query, candidateTitle, referenceFullTitle = '') {
     const c = normalizeMatchStr(cRaw);
     if (!q || !c) return 0;
     if (q === c) return 100;
-    // Strong prefix match in either direction (e.g. "agent shaan elite pursuit" starts with "agent shaan")
     if (
       (q.startsWith(`${c} `) && c.length >= 4) ||
       (c.startsWith(`${q} `) && q.length >= 4)
@@ -840,12 +940,10 @@ function scoreTitleMatch(query, candidateTitle, referenceFullTitle = '') {
       if (cSet.has(t)) hits += 1;
     }
     if (hits === 0) return 0;
-    // Blend overlap coefficient (favors shorter official titles matching every token) with query coverage
     const minLen = Math.min(qTokens.length, cTokens.length);
     const overlapRatio = hits / minLen;
     const coverageRatio = hits / qTokens.length;
     const blended = overlapRatio * 0.72 + coverageRatio * 0.28;
-    // Require at least 2 matching tokens when minLen >= 2 for very high score
     const cap = minLen >= 2 && hits >= 2 ? 85 : 68;
     return Math.round(blended * cap);
   };
@@ -896,17 +994,20 @@ function rankPosterCandidates(candidates) {
 }
 
 /**
- * Strict web-image candidate gatekeeper:
+ * Strict web-image candidate gatekeeper across ALL content kinds (movie / series / anime / program):
  * Prevents random unrelated photos, wildlife, Halloween products, logos, icons, and banners
- * from ever being accepted as a series/anime/movie poster.
+ * from ever being accepted as a poster.
  */
 function evaluateWebImageCandidate(cand, {
   query = '',
   fullTitle = '',
   aliasQueries = [],
   isSeries = false,
-  isAnime = false
+  isAnime = false,
+  isProgram = false,
+  contentKind = ''
 } = {}) {
+  const kind = contentKind || (isAnime ? 'anime' : (isProgram ? 'program' : (isSeries ? 'series' : 'movie')));
   const imgUrl = String(cand?.url || cand?.image || '').trim();
   const pageUrl = String(cand?.pageUrl || cand?.sourceUrl || '').trim();
   const title = String(cand?.title || '').trim();
@@ -919,25 +1020,26 @@ function evaluateWebImageCandidate(cand, {
 
   const combinedText = `${title} ${pageUrl} ${imgUrl}`;
 
-  // 1) Block stock photos, logos, e-commerce merch/costumes, clipart, and wildlife photos
   if (JUNK_WEB_IMAGE_RE.test(combinedText)) {
     return { accepted: false, reason: 'JUNK_OR_PRODUCT_OR_LOGO', confidence: 0 };
   }
 
-  // 2) Require explicit media/poster/anime/series/database context in title, page URL, or image URL
   if (!MEDIA_CONTEXT_RE.test(combinedText)) {
     return { accepted: false, reason: 'MISSING_MEDIA_CONTEXT', confidence: 0 };
   }
 
-  // 3) Check dimensions & aspect ratio when reported
   const w = Number(cand?.width || 0);
   const h = Number(cand?.height || 0);
-  const dimCheck = isAcceptablePosterDimensions(w, h, { isWebFallback: true, isSeries, isAnime });
+  const dimCheck = isAcceptablePosterDimensions(w, h, {
+    isWebFallback: true,
+    isSeries: kind === 'series',
+    isAnime: kind === 'anime',
+    isProgram: kind === 'program'
+  });
   if (!dimCheck.ok) {
     return { accepted: false, reason: dimCheck.reason, confidence: 0 };
   }
 
-  // 4) Require genuine title relevance against cleaned query, fullTitle, or canonical aliases
   const refs = [query, fullTitle, ...(Array.isArray(aliasQueries) ? aliasQueries : [])].filter(Boolean);
   let urlSlug = '';
   try {
@@ -951,8 +1053,7 @@ function evaluateWebImageCandidate(cand, {
     return { accepted: false, reason: 'LOW_TITLE_MATCH', confidence: titleScore };
   }
 
-  // Trusted database/poster hosts get a small reliability boost
-  const trustedHostBonus = /(?:myanimelist\.net|anilist\.co|tmdb\.org|themoviedb\.org|imdb\.com|media-amazon\.com|tvmaze\.com|thetvdb\.com|fandom\.com|wikia\.nocookie\.net)/i.test(combinedText)
+  const trustedHostBonus = /(?:myanimelist\.net|anilist\.co|tmdb\.org|themoviedb\.org|imdb\.com|media-amazon\.com|tvmaze\.com|thetvdb\.com|elcinema\.com|fandom\.com|wikia\.nocookie\.net)/i.test(combinedText)
     ? 14
     : 6;
   const orientation = w > 0 && h > 0 ? (h > w * 1.08 ? 'portrait' : (w > h * 1.08 ? 'landscape' : 'square')) : 'unknown';
@@ -1059,17 +1160,17 @@ async function searchJikanAnimeCandidates(query, opts, fullTitle = '', aliasQuer
   return rankPosterCandidates(out).slice(0, 4);
 }
 
-async function searchTmdbCandidates(query, isSeries, tmdbApiKey, opts, year = null, fullTitle = '', aliasQueries = []) {
+async function searchTmdbCandidates(query, isSeries, tmdbApiKey, opts, year = null, fullTitle = '', aliasQueries = [], langOverride = '') {
   if (!tmdbApiKey) return [];
   const kind = isSeries ? 'tv' : 'movie';
-  const lang = /[\u0600-\u06FF]/.test(query) ? 'ar-SA' : 'en-US';
+  const lang = langOverride || (/[\u0600-\u06FF]/.test(query) ? 'ar-SA' : 'en-US');
   const yearParam = year
     ? (isSeries ? `&first_air_date_year=${encodeURIComponent(year)}` : `&year=${encodeURIComponent(year)}`)
     : '';
-  const url = `https://api.themoviedb.org/3/search/${kind}?api_key=${encodeURIComponent(tmdbApiKey)}&query=${encodeURIComponent(query)}&language=${lang}&include_adult=false${yearParam}`;
+  const url = `https://api.themoviedb.org/3/search/${kind}?api_key=${encodeURIComponent(tmdbApiKey)}&query=${encodeURIComponent(query)}&language=${encodeURIComponent(lang)}&include_adult=false${yearParam}`;
   const data = await safeHttpGetJson(url, opts);
   const results = Array.isArray(data?.results) ? data.results : [];
-  const minScore = isSeries ? 42 : 22;
+  const minScore = isSeries ? 42 : 28;
   const out = [];
   for (const r of results) {
     const title = String(r.title || r.name || r.original_title || r.original_name || '').trim();
@@ -1079,11 +1180,12 @@ async function searchTmdbCandidates(query, isSeries, tmdbApiKey, opts, year = nu
       [fullTitle, ...aliasQueries]
     );
     if (score < minScore) continue;
+    const srcTag = isSeries ? `tmdb-tv${lang === 'ar-EG' ? '-eg' : ''}` : `tmdb${lang === 'ar-EG' ? '-eg' : ''}`;
     if (r.poster_path) {
       out.push({
         url: `https://image.tmdb.org/t/p/w500${r.poster_path}`,
         fallbackUrl: r.backdrop_path ? `https://image.tmdb.org/t/p/w780${r.backdrop_path}` : '',
-        source: isSeries ? 'tmdb-tv' : 'tmdb',
+        source: srcTag,
         title,
         score: Math.max(score, 48),
         orientation: 'portrait'
@@ -1091,7 +1193,7 @@ async function searchTmdbCandidates(query, isSeries, tmdbApiKey, opts, year = nu
     } else if (r.backdrop_path) {
       out.push({
         url: `https://image.tmdb.org/t/p/w780${r.backdrop_path}`,
-        source: isSeries ? 'tmdb-tv-backdrop' : 'tmdb-backdrop',
+        source: `${srcTag}-backdrop`,
         title,
         score: Math.max(score, 45),
         orientation: 'landscape'
@@ -1108,7 +1210,7 @@ async function searchOmdbCandidates(query, isSeries, omdbApiKey, opts, year = nu
   const url = `https://www.omdbapi.com/?apikey=${encodeURIComponent(omdbApiKey)}&s=${encodeURIComponent(query)}${typeParam}${yearParam}`;
   const data = await safeHttpGetJson(url, opts);
   const results = Array.isArray(data?.Search) ? data.Search : [];
-  const minScore = isSeries ? 42 : 22;
+  const minScore = isSeries ? 42 : 28;
   const out = [];
   for (const r of results) {
     const poster = String(r.Poster || '').trim();
@@ -1127,10 +1229,6 @@ async function searchOmdbCandidates(query, isSeries, omdbApiKey, opts, year = nu
   return rankPosterCandidates(out).slice(0, 4);
 }
 
-/**
- * Zero-API-key IMDb public suggestion endpoint — finds official IMDb/Amazon/Prime Video posters.
- * When isSeries is true, prioritizes TV series / mini-series / animated series and filters out mismatched entries.
- */
 async function searchImdbSuggestionCandidates(query, isSeries, opts, fullTitle = '', aliasQueries = []) {
   const norm = normalizeSpaces(query).toLowerCase();
   if (norm.length < 2) return [];
@@ -1139,20 +1237,18 @@ async function searchImdbSuggestionCandidates(query, isSeries, opts, fullTitle =
   const url = `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${slug}.json`;
   const data = await safeHttpGetJson(url, opts);
   const results = Array.isArray(data?.d) ? data.d : [];
-  const minScore = isSeries ? MIN_API_CONFIDENCE : 22;
+  const minScore = isSeries ? MIN_API_CONFIDENCE : 28;
   const out = [];
   for (const r of results) {
     const imgUrl = String(r?.i?.imageUrl || '').trim();
     if (!imgUrl || !/^https:\/\//i.test(imgUrl)) continue;
     const title = String(r?.l || '').trim();
     const kind = String(r?.qid || r?.q || '').toLowerCase();
-    // Skip pure person/actor/video-game entries
     if (kind === 'name' || kind === 'videogame' || (!kind && String(r?.id || '').startsWith('nm'))) continue;
     const isTvKind = /tv|series|mini|anime|cartoon/i.test(kind);
     const isMovieKind = /movie|feature|film/i.test(kind);
     const score = scoreAgainstTitleList(query, [title], [fullTitle, ...aliasQueries]);
     if (score < minScore) continue;
-    // When searching for a series, skip movie-only entries unless exact high-confidence match
     if (isSeries && isMovieKind && !isTvKind && score < 88) continue;
     const w = Number(r?.i?.width || 0);
     const h = Number(r?.i?.height || 0);
@@ -1171,13 +1267,14 @@ async function searchImdbSuggestionCandidates(query, isSeries, opts, fullTitle =
   return rankPosterCandidates(out).slice(0, 4);
 }
 
-async function searchItunesCandidates(query, isSeries, opts, fullTitle = '', aliasQueries = []) {
+async function searchItunesCandidates(query, isSeries, opts, fullTitle = '', aliasQueries = [], country = '') {
   const media = isSeries ? 'tvShow' : 'movie';
   const entity = isSeries ? 'tvSeason' : 'movie';
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=${media}&entity=${entity}&limit=6`;
+  const countryParam = country ? `&country=${encodeURIComponent(country)}` : '';
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=${media}&entity=${entity}&limit=6${countryParam}`;
   const data = await safeHttpGetJson(url, opts);
   const results = Array.isArray(data?.results) ? data.results : [];
-  const minScore = isSeries ? MIN_API_CONFIDENCE : 22;
+  const minScore = isSeries ? MIN_API_CONFIDENCE : 28;
   const out = [];
   for (const r of results) {
     const art = String(r.artworkUrl100 || r.artworkUrl60 || '').trim();
@@ -1189,7 +1286,7 @@ async function searchItunesCandidates(query, isSeries, opts, fullTitle = '', ali
     out.push({
       url: hiRes,
       fallbackUrl: art,
-      source: isSeries ? 'itunes-tv' : 'itunes',
+      source: isSeries ? 'itunes-tv' : (country ? `itunes-${country}` : 'itunes'),
       title,
       score,
       orientation: 'portrait'
@@ -1223,12 +1320,12 @@ async function searchTvMazeCandidates(query, opts, fullTitle = '', aliasQueries 
   return rankPosterCandidates(out).slice(0, 3);
 }
 
-async function searchWikipediaCandidates(query, isSeries, opts, fullTitle = '', aliasQueries = [], isAnime = false) {
+async function searchWikipediaCandidates(query, isSeries, opts, fullTitle = '', aliasQueries = [], { isAnime = false, isProgram = false } = {}) {
   const hasArabic = /[\u0600-\u06FF]/.test(query);
   const lang = hasArabic ? 'ar' : 'en';
   const hint = hasArabic
-    ? (isAnime ? 'أنمي' : (isSeries ? 'مسلسل' : 'فيلم'))
-    : (isAnime ? 'anime' : (isSeries ? 'TV series' : 'film'));
+    ? (isAnime ? 'أنمي' : (isProgram ? 'برنامج تلفزيوني' : (isSeries ? 'مسلسل' : 'فيلم')))
+    : (isAnime ? 'anime' : (isProgram ? 'TV program' : (isSeries ? 'TV series' : 'film')));
   const searchTerms = [`${query} ${hint}`, query];
   const out = [];
   const seenUrls = new Set();
@@ -1249,15 +1346,15 @@ async function searchWikipediaCandidates(query, isSeries, opts, fullTitle = '', 
       const score = scoreAgainstTitleList(query, [pageTitle], [fullTitle, ...aliasQueries]);
       if (score < MIN_WIKI_CONFIDENCE) continue;
 
-      // For series/anime, strictly require media/TV/anime context in page title or intro extract
-      // so wildlife/animal/object articles (e.g. white lion species, Halloween masks) are NEVER accepted!
+      // Require verified media context in page title or intro extract across ALL kinds
+      // (blocks wildlife, historical objects, cities, or unrelated person articles!)
       const contextText = `${pageTitle} ${extract}`;
-      if ((isSeries || isAnime) && !WIKI_MEDIA_CONTEXT_RE.test(contextText)) continue;
+      if (!WIKI_MEDIA_CONTEXT_RE.test(contextText)) continue;
       if (JUNK_WEB_IMAGE_RE.test(`${pageTitle} ${thumb}`)) continue;
 
       const w = Number(pg?.thumbnail?.width || 0);
       const h = Number(pg?.thumbnail?.height || 0);
-      const dimCheck = isAcceptablePosterDimensions(w, h, { isWebFallback: true, isSeries, isAnime });
+      const dimCheck = isAcceptablePosterDimensions(w, h, { isWebFallback: true, isSeries, isAnime, isProgram });
       if (!dimCheck.ok) continue;
       const orientation = w > 0 && h > 0 ? (h > w * 1.08 ? 'portrait' : (w > h * 1.08 ? 'landscape' : 'square')) : 'unknown';
       seenUrls.add(thumb);
@@ -1281,13 +1378,12 @@ async function searchWikipediaCandidates(query, isSeries, opts, fullTitle = '', 
  * Strictly filtered Web Image Search Fallback (DuckDuckGo Images + Wikimedia Commons):
  * - NEVER accepts an arbitrary first result.
  * - Requires verified media/poster context keywords, genuine title match, and safe poster dimensions.
- * - Rejects logos, icons, e-commerce products, costumes, and unrelated wildlife photos.
  */
-async function searchDuckDuckGoWebImages(query, isSeries, opts, fullTitle = '', { aliasQueries = [], isAnime = false } = {}) {
+async function searchDuckDuckGoWebImages(query, isSeries, opts, fullTitle = '', { aliasQueries = [], isAnime = false, isProgram = false, contentKind = '' } = {}) {
   const hasArabic = /[\u0600-\u06FF]/.test(query);
   const suffix = hasArabic
-    ? (isAnime ? 'بوستر انمي' : (isSeries ? 'بوستر مسلسل' : 'بوستر فيلم'))
-    : (isAnime ? 'anime poster' : (isSeries ? 'tv series poster' : 'movie poster'));
+    ? (isAnime ? 'بوستر انمي' : (isProgram ? 'بوستر برنامج تلفزيوني' : (isSeries ? 'بوستر مسلسل' : 'بوستر فيلم')))
+    : (isAnime ? 'anime poster' : (isProgram ? 'tv show poster' : (isSeries ? 'tv series poster' : 'movie poster')));
   const searchTerm = `${query} ${suffix}`;
   const htmlRes = await safeHttpGetBuffer(
     `https://duckduckgo.com/?q=${encodeURIComponent(searchTerm)}&iax=images&ia=images`,
@@ -1322,7 +1418,7 @@ async function searchDuckDuckGoWebImages(query, isSeries, opts, fullTitle = '', 
 
     const evalRes = evaluateWebImageCandidate(
       { url: imgUrl, pageUrl, title, width: w, height: h },
-      { query, fullTitle, aliasQueries, isSeries, isAnime }
+      { query, fullTitle, aliasQueries, isSeries, isAnime, isProgram, contentKind }
     );
     if (!evalRes.accepted) continue;
 
@@ -1342,10 +1438,10 @@ async function searchDuckDuckGoWebImages(query, isSeries, opts, fullTitle = '', 
   return rankPosterCandidates(out).slice(0, 6);
 }
 
-async function searchWikimediaCommonsImages(query, isSeries, opts, fullTitle = '', { aliasQueries = [], isAnime = false } = {}) {
+async function searchWikimediaCommonsImages(query, isSeries, opts, fullTitle = '', { aliasQueries = [], isAnime = false, isProgram = false, contentKind = '' } = {}) {
   const hint = /[\u0600-\u06FF]/.test(query)
-    ? (isAnime ? ' بوستر انمي' : (isSeries ? ' بوستر مسلسل' : ' بوستر فيلم'))
-    : (isAnime ? ' anime poster' : (isSeries ? ' series poster' : ' film poster'));
+    ? (isAnime ? ' بوستر انمي' : (isProgram ? ' بوستر برنامج' : (isSeries ? ' بوستر مسلسل' : ' بوستر فيلم')))
+    : (isAnime ? ' anime poster' : (isProgram ? ' tv show poster' : (isSeries ? ' series poster' : ' film poster')));
   const url =
     `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
     `&gsrsearch=${encodeURIComponent(`${query}${hint}`)}&gsrlimit=6&prop=imageinfo&iiprop=url|size|mime&format=json`;
@@ -1363,7 +1459,7 @@ async function searchWikimediaCommonsImages(query, isSeries, opts, fullTitle = '
 
     const evalRes = evaluateWebImageCandidate(
       { url: imgUrl, title, width: w, height: h },
-      { query, fullTitle, aliasQueries, isSeries, isAnime }
+      { query, fullTitle, aliasQueries, isSeries, isAnime, isProgram, contentKind }
     );
     if (!evalRes.accepted) continue;
 
@@ -1440,10 +1536,7 @@ function normalizeCustomProviderEntries(rawRes, defaultSource = 'custom') {
 }
 
 /**
- * Download & verify candidate images with confidence & dimension gates.
- * - Rejects low-confidence matches, invalid magic bytes, logos/tiny thumbnails, and extreme banner ratios.
- * - Accepts valid portrait posters and verified streaming covers (e.g. Prime Video 624x351),
- *   while preferring portrait posters when available.
+ * Download & verify candidate images with confidence, magic-bytes, and dimension gates.
  */
 async function downloadBestVerifiedCandidate(candidates, {
   timeoutMs,
@@ -1452,6 +1545,8 @@ async function downloadBestVerifiedCandidate(candidates, {
   cleaned,
   isSeries = false,
   isAnime = false,
+  isProgram = false,
+  contentKind = 'movie',
   minConfidence = MIN_API_CONFIDENCE
 }) {
   const ranked = rankPosterCandidates(candidates);
@@ -1476,7 +1571,6 @@ async function downloadBestVerifiedCandidate(candidates, {
       if (signal && signal.aborted) {
         return { ok: false, reason: 'ABORTED', networkFailures };
       }
-      // If we already verified a valid landscape cover, only inspect candidates that might be portrait
       if (bestLandscape && inferCandidateOrientation(cand) === 'landscape') {
         continue;
       }
@@ -1494,13 +1588,15 @@ async function downloadBestVerifiedCandidate(candidates, {
         const dimCheck = isAcceptablePosterDimensions(imgCheck.width, imgCheck.height, {
           isWebFallback: isWeb,
           isSeries,
-          isAnime
+          isAnime,
+          isProgram
         });
         if (!dimCheck.ok) {
           rejectedBadDims += 1;
           continue;
         }
 
+        const matchedQuery = cand.matchedQuery || cleaned.coreTitle;
         const verified = {
           ok: true,
           buffer: dl.buffer,
@@ -1510,17 +1606,18 @@ async function downloadBestVerifiedCandidate(candidates, {
           height: imgCheck.height,
           orientation: imgCheck.orientation,
           confidence: Number(cand.score || 0),
+          contentKind,
           source: cand.source || 'web',
           matchedTitle: cand.title || cleaned.coreTitle,
           matchedStage: cand.matchedStage || null,
-          matchedQuery: cand.matchedQuery || cleaned.coreTitle,
+          matchedQuery,
+          cleanedQuery: matchedQuery,
           cleaned
         };
 
         if (imgCheck.orientation === 'portrait' || imgCheck.orientation === 'square' || imgCheck.orientation === 'unknown') {
           return { ...verified, networkFailures };
         }
-        // Valid landscape cover (e.g. Prime Video 624x351): keep as fallback while checking if a portrait candidate exists
         if (!bestLandscape) {
           bestLandscape = verified;
         }
@@ -1540,22 +1637,40 @@ async function downloadBestVerifiedCandidate(candidates, {
   return {
     ok: false,
     reason,
+    rejectReason: rejectedBadDims > 0 ? formatRejectReasonAr('BAD_ASPECT_RATIO') : formatRejectReasonAr(reason),
     lowConfidenceRejected: rejectedLowConfidence > 0 || rejectedBadDims > 0,
     networkFailures
   };
 }
 
 /**
- * Determine ordered provider plan for a given query/stage.
- * Exported so tests can verify Series/Anime-first routing without live internet calls.
+ * Determine ordered provider plan for any content type & language:
+ * - Anime: TMDB TV -> AniList -> Jikan (MAL) -> TVMaze -> OMDb Series -> IMDb TV -> iTunes TV -> Wikipedia
+ * - Series: TMDB TV (ar-SA + ar-EG for Arabic) -> OMDb Series -> TVMaze -> IMDb TV -> AniList -> Jikan -> iTunes TV -> Wikipedia
+ * - Programs: TMDB TV (ar-SA + ar-EG for Arabic) -> TVMaze -> IMDb TV -> iTunes TV -> Wikipedia
+ * - Movies:
+ *   * English/Latin: ['tmdb', 'omdb', 'imdb', 'itunes', 'wikipedia'] (preserved 100%)
+ *   * Arabic: ['tmdb', 'tmdb-eg', 'wikipedia', 'itunes-eg', 'itunes'] (supports ar/ar-EG Arabic cinema + Stage 4 EN/international fallback!)
  */
-function buildProviderExecutionPlan({ query, year = null, isSeries = false, isAnime = false, tmdbApiKey = '', omdbApiKey = '' }) {
+function buildProviderExecutionPlan({
+  query,
+  year = null,
+  isSeries = false,
+  isAnime = false,
+  isProgram = false,
+  contentKind = '',
+  tmdbApiKey = '',
+  omdbApiKey = ''
+}) {
+  const kind = contentKind || (isAnime ? 'anime' : (isProgram ? 'program' : (isSeries ? 'series' : 'movie')));
   const hasArabic = /[\u0600-\u06FF]/.test(String(query || ''));
   const plan = [];
 
-  if (isAnime) {
-    // Dedicated Anime & TV Series endpoints FIRST
-    if (tmdbApiKey) plan.push('tmdb-tv');
+  if (kind === 'anime') {
+    if (tmdbApiKey) {
+      plan.push('tmdb-tv');
+      if (hasArabic) plan.push('tmdb-tv-eg');
+    }
     if (!hasArabic) {
       plan.push('anilist');
       plan.push('jikan-mal');
@@ -1565,15 +1680,32 @@ function buildProviderExecutionPlan({ query, year = null, isSeries = false, isAn
       plan.push('itunes-tv');
     }
     plan.push('wikipedia');
-    if (hasArabic) {
+    if (hasArabic) plan.push('itunes-tv');
+    return plan;
+  }
+
+  if (kind === 'program') {
+    if (tmdbApiKey) {
+      plan.push('tmdb-tv');
+      if (hasArabic) plan.push('tmdb-tv-eg');
+    }
+    if (!hasArabic) {
+      plan.push('tvmaze');
+      plan.push('imdb-tv');
+      plan.push('itunes-tv');
+      plan.push('wikipedia');
+    } else {
+      plan.push('wikipedia');
       plan.push('itunes-tv');
     }
     return plan;
   }
 
-  if (isSeries) {
-    // Dedicated TV Series endpoints FIRST (TMDB type=tv, TVMaze, OMDb type=series, IMDb TV, iTunes TV, AniList/Jikan)
-    if (tmdbApiKey) plan.push('tmdb-tv');
+  if (kind === 'series') {
+    if (tmdbApiKey) {
+      plan.push('tmdb-tv');
+      if (hasArabic) plan.push('tmdb-tv-eg');
+    }
     if (omdbApiKey) plan.push('omdb-series');
     if (!hasArabic) {
       plan.push('tvmaze');
@@ -1589,11 +1721,15 @@ function buildProviderExecutionPlan({ query, year = null, isSeries = false, isAn
     return plan;
   }
 
-  // Movies path — preserved cleanly as before
-  if (tmdbApiKey) plan.push('tmdb');
+  // Movies path: English preserves exact proven order; Arabic adds ar-EG cinema support!
+  if (tmdbApiKey) {
+    plan.push('tmdb');
+    if (hasArabic) plan.push('tmdb-eg');
+  }
   if (omdbApiKey) plan.push('omdb');
   if (hasArabic) {
     plan.push('wikipedia');
+    plan.push('itunes-eg');
     plan.push('itunes');
   } else {
     plan.push('imdb');
@@ -1604,11 +1740,9 @@ function buildProviderExecutionPlan({ query, year = null, isSeries = false, isAn
 }
 
 /**
- * Resolve & download a verified poster image (JPG/PNG/WEBP) for a single media item:
- * - Series & Anime: uses dedicated TV/Anime sources first (TMDB TV, AniList, Jikan/MAL, TVMaze, OMDb series, IMDb TV)
- *   + Arabic dubbed classics alias map + strict anti-random-image web filtering.
- * - Movies: preserves proven 3-stage progressive fallback + Stage 4 fallback without regressions.
- * - Refuses to save low-confidence/random images, returning LOW_CONFIDENCE_NO_MATCH instead.
+ * Resolve & download a verified poster image (JPG/PNG/WEBP) across ALL sections
+ * (Movies in all languages, Series, Dubbed/Classic Anime, TV Programs, and Sub-folders)
+ * with clear diagnostics (`cleanedQuery`, `contentKind`, `source`, `rejectReason`).
  */
 async function fetchPosterImageOnline(itemInfo, opts = {}) {
   const timeoutMs = Number(opts.timeoutMs || DEFAULT_TIMEOUT_MS);
@@ -1618,49 +1752,77 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
   const omdbApiKey = String(opts.omdbApiKey || process.env.OMDB_API_KEY || '').trim();
   const allowWebFallback = opts.allowWebFallback !== false;
 
-  const sectionHintText = `${itemInfo?.sectionName || ''} ${itemInfo?.sectionType || ''} ${itemInfo?.title || ''}`;
-  const rawIsSeries = Boolean(
-    itemInfo?.isSeries ||
-    String(itemInfo?.sectionType || '').toLowerCase() === 'series'
-  );
-  const rawIsAnime = Boolean(
-    itemInfo?.isAnime ||
-    ANIME_SECTION_OR_TITLE_RE.test(sectionHintText)
-  );
-
+  const initialKind = resolvePosterContentKind(itemInfo, null);
   const cleaned = cleanMediaTitleForPosterSearch(itemInfo?.title || '', {
-    isSeries: rawIsSeries || rawIsAnime,
-    isAnime: rawIsAnime,
+    isSeries: initialKind === 'series' || initialKind === 'anime' || initialKind === 'program',
+    isAnime: initialKind === 'anime',
+    isProgram: initialKind === 'program',
+    sectionName: itemInfo?.sectionName || '',
+    itemType: itemInfo?.itemType || '',
+    altTitles: itemInfo?.altTitles || opts.altTitles,
     customAliases: opts.customAliases,
-    aliasFilePath: opts.aliasFilePath
+    aliasFilePath: opts.aliasFilePath,
+    synonymsFilePath: opts.synonymsFilePath
   });
 
-  const isAnime = Boolean(rawIsAnime || cleaned.mediaHint === 'anime');
-  const isSeries = Boolean(rawIsSeries || isAnime || cleaned.mediaHint === 'series');
-  const stages = Array.isArray(cleaned.stages) && cleaned.stages.length
-    ? cleaned.stages
-    : buildProgressiveSearchStages(cleaned, { isSeries, isAnime });
+  const contentKind = resolvePosterContentKind(itemInfo, cleaned);
+  const isAnime = contentKind === 'anime';
+  const isProgram = contentKind === 'program';
+  const isSeries = contentKind === 'series' || isAnime || isProgram;
 
-  if (!stages.length) {
-    return { ok: false, reason: 'EMPTY_CLEAN_TITLE', cleaned };
+  if (cleaned.isGenericCategory) {
+    const code = cleaned.genericReason || 'GENERIC_CATEGORY_FOLDER';
+    return {
+      ok: false,
+      reason: code,
+      rejectReason: formatRejectReasonAr(code),
+      cleanedQuery: '',
+      contentKind,
+      source: '',
+      offline: false,
+      cleaned
+    };
   }
 
+  const stages = buildProgressiveSearchStages(cleaned, { isSeries, isAnime, isProgram, contentKind });
+  if (!stages.length) {
+    return {
+      ok: false,
+      reason: 'EMPTY_CLEAN_TITLE',
+      rejectReason: formatRejectReasonAr('EMPTY_CLEAN_TITLE'),
+      cleanedQuery: '',
+      contentKind,
+      source: '',
+      offline: false,
+      cleaned
+    };
+  }
+
+  const primaryQueryUsed = stages[0]?.query || cleaned.coreTitle;
   const candidateUrls = [];
   let networkFailures = 0;
   let totalAttempts = 0;
   let lowConfidenceSeen = false;
+  let lastSourceTried = '';
+  let lastQueryTried = primaryQueryUsed;
 
   // 1) Structured Metadata APIs across progressive stages
   if (typeof opts.customProvider === 'function') {
     for (const st of stages) {
-      if (signal && signal.aborted) return { ok: false, reason: 'ABORTED', cleaned };
+      if (signal && signal.aborted) {
+        return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: lastQueryTried, contentKind, cleaned };
+      }
       totalAttempts += 1;
+      lastQueryTried = st.query;
+      lastSourceTried = 'custom';
       try {
         const customRes = await opts.customProvider({
           itemInfo,
           cleaned,
+          contentKind,
           isSeries,
           isAnime,
+          isProgram,
           stage: st.stage,
           stageKind: st.kind,
           query: st.query,
@@ -1670,8 +1832,10 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
           providerPlan: buildProviderExecutionPlan({
             query: st.query,
             year: st.year,
+            contentKind,
             isSeries,
             isAnime,
+            isProgram,
             tmdbApiKey,
             omdbApiKey
           })
@@ -1686,30 +1850,36 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
           break;
         }
       } catch (err) {
-        if (err?.code === 'ABORTED') return { ok: false, reason: 'ABORTED', cleaned };
+        if (err?.code === 'ABORTED') return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: lastQueryTried, contentKind, cleaned };
         if (isNetworkOfflineError(err)) networkFailures += 1;
       }
     }
   } else {
     const httpOpts = { timeoutMs, allowLocalhost, signal };
     const triedProviderQueries = new Set();
-    const enqueueProvider = (list, key, fn) => {
+    const enqueueProvider = (list, key, provName, fn) => {
       if (triedProviderQueries.has(key)) return;
       triedProviderQueries.add(key);
-      list.push(fn);
+      list.push({ provName, fn });
     };
 
     for (const st of stages) {
-      if (signal && signal.aborted) return { ok: false, reason: 'ABORTED', cleaned };
+      if (signal && signal.aborted) {
+        return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: lastQueryTried, contentKind, cleaned };
+      }
       const q = st.query;
       const qLow = q.toLowerCase();
       const yKey = st.year || '';
       const aliasQueries = cleaned.aliasQueries || [];
+      lastQueryTried = q;
+
       const plan = buildProviderExecutionPlan({
         query: q,
         year: st.year,
+        contentKind,
         isSeries,
         isAnime,
+        isProgram,
         tmdbApiKey,
         omdbApiKey
       });
@@ -1717,47 +1887,59 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
       const providers = [];
       for (const provId of plan) {
         if (provId === 'tmdb-tv' || provId === 'tmdb') {
-          enqueueProvider(providers, `${provId}:${qLow}:${yKey}`, () =>
+          enqueueProvider(providers, `${provId}:${qLow}:${yKey}`, provId, () =>
             searchTmdbCandidates(q, isSeries, tmdbApiKey, httpOpts, st.year, cleaned.coreTitle, aliasQueries)
           );
+        } else if (provId === 'tmdb-tv-eg' || provId === 'tmdb-eg') {
+          enqueueProvider(providers, `${provId}:${qLow}:${yKey}`, provId, () =>
+            searchTmdbCandidates(q, isSeries, tmdbApiKey, httpOpts, st.year, cleaned.coreTitle, aliasQueries, 'ar-EG')
+          );
         } else if (provId === 'anilist') {
-          enqueueProvider(providers, `anilist:${qLow}`, () =>
+          enqueueProvider(providers, `anilist:${qLow}`, 'anilist', () =>
             searchAniListCandidates(q, httpOpts, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'jikan-mal') {
-          enqueueProvider(providers, `jikan:${qLow}`, () =>
+          enqueueProvider(providers, `jikan:${qLow}`, 'jikan-mal', () =>
             searchJikanAnimeCandidates(q, httpOpts, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'tvmaze') {
-          enqueueProvider(providers, `tvmaze:${qLow}`, () =>
+          enqueueProvider(providers, `tvmaze:${qLow}`, 'tvmaze', () =>
             searchTvMazeCandidates(q, httpOpts, cleaned.coreTitle, aliasQueries, isAnime)
           );
         } else if (provId === 'omdb-series' || provId === 'omdb') {
-          enqueueProvider(providers, `${provId}:${qLow}:${yKey}`, () =>
+          enqueueProvider(providers, `${provId}:${qLow}:${yKey}`, provId, () =>
             searchOmdbCandidates(q, isSeries, omdbApiKey, httpOpts, st.year, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'imdb-tv' || provId === 'imdb') {
-          enqueueProvider(providers, `${provId}:${qLow}`, () =>
+          enqueueProvider(providers, `${provId}:${qLow}`, provId, () =>
             searchImdbSuggestionCandidates(q, isSeries, httpOpts, cleaned.coreTitle, aliasQueries)
+          );
+        } else if (provId === 'itunes-eg') {
+          const itq = st.year ? st.queryWithYear : q;
+          enqueueProvider(providers, `itunes-eg:${itq.toLowerCase()}`, 'itunes-eg', () =>
+            searchItunesCandidates(itq, isSeries, httpOpts, cleaned.coreTitle, aliasQueries, 'eg')
           );
         } else if (provId === 'itunes-tv' || provId === 'itunes') {
           const itq = st.year ? st.queryWithYear : q;
-          enqueueProvider(providers, `${provId}:${itq.toLowerCase()}`, () =>
+          enqueueProvider(providers, `${provId}:${itq.toLowerCase()}`, provId, () =>
             searchItunesCandidates(itq, isSeries, httpOpts, cleaned.coreTitle, aliasQueries)
           );
         } else if (provId === 'wikipedia') {
-          enqueueProvider(providers, `wiki:${qLow}`, () =>
-            searchWikipediaCandidates(q, isSeries, httpOpts, cleaned.coreTitle, aliasQueries, isAnime)
+          enqueueProvider(providers, `wiki:${qLow}`, 'wikipedia', () =>
+            searchWikipediaCandidates(q, isSeries, httpOpts, cleaned.coreTitle, aliasQueries, { isAnime, isProgram })
           );
         }
       }
 
       const stageHits = [];
-      for (const runProvider of providers) {
-        if (signal && signal.aborted) return { ok: false, reason: 'ABORTED', cleaned };
+      for (const { provName, fn } of providers) {
+        if (signal && signal.aborted) {
+          return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: lastQueryTried, contentKind, cleaned };
+        }
         totalAttempts += 1;
+        lastSourceTried = provName;
         try {
-          const hits = await runProvider();
+          const hits = await fn();
           if (hits && hits.length > 0) {
             const tagged = hits.map((h) => ({ ...h, matchedStage: st.stage, matchedQuery: q }));
             stageHits.push(...tagged);
@@ -1767,24 +1949,32 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
             }
           }
         } catch (err) {
-          if (err?.code === 'ABORTED') return { ok: false, reason: 'ABORTED', cleaned };
+          if (err?.code === 'ABORTED') return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: lastQueryTried, contentKind, cleaned };
           if (isNetworkOfflineError(err)) {
             networkFailures += 1;
             if (networkFailures >= 3 && candidateUrls.length === 0) {
-              return { ok: false, reason: 'OFFLINE', offline: true, cleaned };
+              return {
+                ok: false,
+                reason: 'OFFLINE',
+                rejectReason: formatRejectReasonAr('OFFLINE'),
+                cleanedQuery: primaryQueryUsed,
+                contentKind,
+                source: lastSourceTried,
+                offline: true,
+                cleaned
+              };
             }
           }
         }
       }
 
-      // Stop progressing to weaker stages once we found a confident match in the current stage
       if (stageHits.length > 0 && rankPosterCandidates(stageHits)[0].score >= 65) {
         break;
       }
     }
   }
 
-  // Try downloading & verifying Movie/TV/Anime API candidates first
+  // Try downloading & verifying Movie/TV/Anime/Program API candidates first
   if (candidateUrls.length > 0) {
     const dlRes = await downloadBestVerifiedCandidate(candidateUrls, {
       timeoutMs,
@@ -1793,43 +1983,45 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
       cleaned,
       isSeries,
       isAnime,
-      minConfidence: isSeries ? MIN_API_CONFIDENCE : 22
+      isProgram,
+      contentKind,
+      minConfidence: isSeries ? MIN_API_CONFIDENCE : 28
     });
     networkFailures += dlRes.networkFailures || 0;
     if (dlRes.ok) return dlRes;
-    if (dlRes.reason === 'ABORTED') return { ok: false, reason: 'ABORTED', cleaned };
+    if (dlRes.reason === 'ABORTED') return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: primaryQueryUsed, contentKind, cleaned };
     if (dlRes.lowConfidenceRejected) lowConfidenceSeen = true;
   }
 
-  // 2) Stage 4 — Strictly Filtered Web Image Search Fallback (only when official APIs found no usable poster)
+  // 2) Strictly Filtered Web Image Search Fallback (only when structured APIs found no usable poster)
   if (allowWebFallback && !(totalAttempts > 0 && networkFailures >= totalAttempts && candidateUrls.length === 0)) {
     const fallbackQueries = [];
-    // Prefer canonical English/Romaji aliases first for series/anime web fallback
-    if (isSeries || isAnime) {
-      for (const aq of cleaned.aliasQueries || []) {
-        fallbackQueries.push(aq);
-      }
+    if (isSeries || isAnime || isProgram) {
+      for (const aq of cleaned.aliasQueries || []) fallbackQueries.push(aq);
     }
     if (cleaned.coreTitle) fallbackQueries.push(cleaned.year ? `${cleaned.coreTitle} ${cleaned.year}` : cleaned.coreTitle);
     if (cleaned.coreTitle && cleaned.year) fallbackQueries.push(cleaned.coreTitle);
-    for (const sq of cleaned.shortQueries || []) {
-      fallbackQueries.push(sq);
+    for (const sq of cleaned.shortQueries || []) fallbackQueries.push(sq);
+    if (!isSeries && !isAnime && !isProgram) {
+      for (const aq of cleaned.aliasQueries || []) fallbackQueries.push(aq);
     }
 
     let webCandidates = [];
     if (typeof opts.webFallbackProvider === 'function') {
       totalAttempts += 1;
+      lastSourceTried = 'web-fallback';
       try {
         const resWeb = await opts.webFallbackProvider({
           itemInfo,
           cleaned,
+          contentKind,
           isSeries,
           isAnime,
+          isProgram,
           queries: fallbackQueries
         });
         const rawEntries = normalizeCustomProviderEntries(resWeb, 'web-fallback');
         for (const entry of rawEntries) {
-          // Apply strict anti-random-image filter whenever candidate carries web metadata/title/pageUrl or evaluateStrict
           const shouldStrictEval = Boolean(
             entry.evaluateStrict ||
             entry.title ||
@@ -1842,7 +2034,9 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
               fullTitle: cleaned.coreTitle,
               aliasQueries: cleaned.aliasQueries || [],
               isSeries,
-              isAnime
+              isAnime,
+              isProgram,
+              contentKind
             });
             if (!evalRes.accepted) {
               lowConfidenceSeen = true;
@@ -1865,18 +2059,19 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
           }
         }
       } catch (err) {
-        if (err?.code === 'ABORTED') return { ok: false, reason: 'ABORTED', cleaned };
+        if (err?.code === 'ABORTED') return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: primaryQueryUsed, contentKind, cleaned };
         if (isNetworkOfflineError(err)) networkFailures += 1;
       }
     } else if (typeof opts.customProvider !== 'function') {
       totalAttempts += 1;
+      lastSourceTried = 'web-image-fallback';
       try {
         webCandidates = (await searchWebImageFallbackCandidates(
           fallbackQueries.slice(0, 3),
           isSeries,
           { timeoutMs, allowLocalhost, signal },
           cleaned.coreTitle,
-          { aliasQueries: cleaned.aliasQueries || [], isAnime }
+          { aliasQueries: cleaned.aliasQueries || [], isAnime, isProgram, contentKind }
         )).map((c) => ({
           ...c,
           isWebFallback: true,
@@ -1884,7 +2079,7 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
           matchedQuery: fallbackQueries[0] || cleaned.coreTitle
         }));
       } catch (err) {
-        if (err?.code === 'ABORTED') return { ok: false, reason: 'ABORTED', cleaned };
+        if (err?.code === 'ABORTED') return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: primaryQueryUsed, contentKind, cleaned };
         if (isNetworkOfflineError(err)) networkFailures += 1;
       }
     }
@@ -1897,23 +2092,53 @@ async function fetchPosterImageOnline(itemInfo, opts = {}) {
         cleaned,
         isSeries,
         isAnime,
-        minConfidence: isSeries || isAnime ? MIN_WEB_CONFIDENCE : 50
+        isProgram,
+        contentKind,
+        minConfidence: isSeries || isAnime || isProgram ? MIN_WEB_CONFIDENCE : 50
       });
       networkFailures += webDl.networkFailures || 0;
       if (webDl.ok) return webDl;
-      if (webDl.reason === 'ABORTED') return { ok: false, reason: 'ABORTED', cleaned };
+      if (webDl.reason === 'ABORTED') return { ok: false, reason: 'ABORTED', rejectReason: formatRejectReasonAr('ABORTED'), cleanedQuery: primaryQueryUsed, contentKind, cleaned };
       if (webDl.lowConfidenceRejected) lowConfidenceSeen = true;
     }
   }
 
   if (lowConfidenceSeen) {
-    return { ok: false, reason: 'LOW_CONFIDENCE_NO_MATCH', lowConfidenceRejected: true, offline: false, cleaned };
+    return {
+      ok: false,
+      reason: 'LOW_CONFIDENCE_NO_MATCH',
+      rejectReason: formatRejectReasonAr('LOW_CONFIDENCE_NO_MATCH'),
+      lowConfidenceRejected: true,
+      cleanedQuery: primaryQueryUsed,
+      contentKind,
+      source: lastSourceTried,
+      offline: false,
+      cleaned
+    };
   }
   if (candidateUrls.length === 0) {
     const offline = totalAttempts > 0 && networkFailures >= totalAttempts;
-    return { ok: false, reason: offline ? 'OFFLINE' : 'LOW_CONFIDENCE_NO_MATCH', offline, cleaned };
+    const code = offline ? 'OFFLINE' : 'LOW_CONFIDENCE_NO_MATCH';
+    return {
+      ok: false,
+      reason: code,
+      rejectReason: formatRejectReasonAr(code),
+      cleanedQuery: primaryQueryUsed,
+      contentKind,
+      source: lastSourceTried,
+      offline,
+      cleaned
+    };
   }
-  return { ok: false, reason: 'DOWNLOAD_VALIDATION_FAILED', cleaned };
+  return {
+    ok: false,
+    reason: 'DOWNLOAD_VALIDATION_FAILED',
+    rejectReason: formatRejectReasonAr('DOWNLOAD_VALIDATION_FAILED'),
+    cleanedQuery: primaryQueryUsed,
+    contentKind,
+    source: lastSourceTried,
+    cleaned
+  };
 }
 
 function writeBufferAtomically(targetPath, buffer) {
@@ -1983,11 +2208,6 @@ function findLocalDiskPosterNearItem(item) {
   return '';
 }
 
-/**
- * Compute safe local disk destination inside movie/series folder:
- * - For folders (series or movie folders): <folder>/poster.<ext>
- * - For single video/movie files: <dir>/<filename-without-ext>.<ext>
- */
 function resolveFolderPosterTargetPath(item, ext) {
   const fullPath = String(item?.full_path || '').trim();
   if (!fullPath) return '';
@@ -2012,6 +2232,9 @@ module.exports = {
   cleanMediaTitleForPosterSearch,
   buildProgressiveSearchStages,
   buildProviderExecutionPlan,
+  resolvePosterContentKind,
+  isGenericCategoryFolderTitle,
+  formatRejectReasonAr,
   scoreTitleMatch,
   evaluateWebImageCandidate,
   isAcceptablePosterDimensions,
@@ -2025,6 +2248,7 @@ module.exports = {
   writeBufferAtomically,
   isNetworkOfflineError,
   ANIME_SECTION_OR_TITLE_RE,
+  PROGRAM_SECTION_OR_TITLE_RE,
   SERIES_SECTION_OR_TITLE_RE,
   MIN_API_CONFIDENCE,
   MIN_WEB_CONFIDENCE
