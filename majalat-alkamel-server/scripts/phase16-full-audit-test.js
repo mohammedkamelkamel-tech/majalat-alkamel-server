@@ -3504,6 +3504,187 @@ async function run() {
   assert.strictEqual(webFallbackRes.width, 624);
   assert.strictEqual(webFallbackRes.height, 351);
 
+  // 22c-4. Series & Anime Smart Cleaning, Arabic Dubbed Classic Aliases, TV/Anime-First Routing & Anti-Random-Image Filter
+  const cleanRemi = posterFetcherLib.cleanMediaTitleForPosterSearch('الفتى النبيل-الجزء-1', { isSeries: true });
+  assert.strictEqual(cleanRemi.coreTitle, 'الفتى النبيل', `Expected stripped part suffix for الفتى النبيل-الجزء-1, got ${JSON.stringify(cleanRemi)}`);
+  assert.ok(
+    cleanRemi.aliasQueries.includes("Nobody's Boy: Remi") && cleanRemi.aliasQueries.includes('Rémi Sans Famille'),
+    `Expected Remi canonical aliases, got ${JSON.stringify(cleanRemi.aliasQueries)}`
+  );
+
+  const cleanAnne = posterFetcherLib.cleanMediaTitleForPosterSearch('حكايات ان', { isSeries: true });
+  assert.strictEqual(cleanAnne.coreTitle, 'حكايات آن', `Expected hamza fix "حكايات آن", got ${JSON.stringify(cleanAnne)}`);
+  assert.ok(
+    cleanAnne.aliasQueries.includes('Anne of Green Gables'),
+    `Expected Anne of Green Gables alias, got ${JSON.stringify(cleanAnne.aliasQueries)}`
+  );
+
+  const cleanTiger = posterFetcherLib.cleanMediaTitleForPosterSearch('النمر المقنع - ج1 - مدبلج HD', { isSeries: true });
+  assert.strictEqual(cleanTiger.coreTitle, 'النمر المقنع', `Expected cleaned "النمر المقنع", got ${JSON.stringify(cleanTiger)}`);
+  assert.ok(cleanTiger.aliasQueries.includes('Tiger Mask'), `Expected Tiger Mask alias, got ${JSON.stringify(cleanTiger.aliasQueries)}`);
+
+  const cleanKimba = posterFetcherLib.cleanMediaTitleForPosterSearch('الليث الأبيض Season 1', { isSeries: true });
+  assert.strictEqual(cleanKimba.coreTitle, 'الليث الأبيض', `Expected cleaned "الليث الأبيض", got ${JSON.stringify(cleanKimba)}`);
+  assert.ok(cleanKimba.aliasQueries.includes('Kimba the White Lion'), `Expected Kimba alias, got ${JSON.stringify(cleanKimba.aliasQueries)}`);
+
+  const cleanMask = posterFetcherLib.cleanMediaTitleForPosterSearch('القناع', { isSeries: true });
+  assert.strictEqual(cleanMask.coreTitle, 'القناع');
+  assert.ok(cleanMask.aliasQueries.includes('The Mask: Animated Series'), `Expected The Mask: Animated Series alias, got ${JSON.stringify(cleanMask.aliasQueries)}`);
+
+  // Extensible custom alias support
+  const cleanCustomAlias = posterFetcherLib.cleanMediaTitleForPosterSearch('مغامرات جلال-الجزء-2', {
+    isSeries: true,
+    customAliases: { 'مغامرات جلال': { aliases: ['Jalal Adventures'], mediaHint: 'anime' } }
+  });
+  assert.strictEqual(cleanCustomAlias.coreTitle, 'مغامرات جلال');
+  assert.ok(cleanCustomAlias.aliasQueries.includes('Jalal Adventures'), 'Custom extensible alias must resolve cleanly');
+
+  // Verify dedicated TV/Anime-first provider routing (without affecting movies)
+  const animePlan = posterFetcherLib.buildProviderExecutionPlan({
+    query: 'Tiger Mask',
+    isSeries: true,
+    isAnime: true,
+    tmdbApiKey: 'demo-key',
+    omdbApiKey: 'demo-key'
+  });
+  assert.strictEqual(animePlan[0], 'tmdb-tv', `Anime plan must try TMDB TV first: ${JSON.stringify(animePlan)}`);
+  assert.ok(
+    animePlan.indexOf('anilist') > 0 && animePlan.indexOf('jikan-mal') > 0 && animePlan.indexOf('anilist') < animePlan.indexOf('wikipedia'),
+    `Anime plan must prioritize AniList & Jikan before general Wikipedia: ${JSON.stringify(animePlan)}`
+  );
+  const moviePlan = posterFetcherLib.buildProviderExecutionPlan({
+    query: 'Inception',
+    isSeries: false,
+    isAnime: false,
+    tmdbApiKey: 'demo-key',
+    omdbApiKey: 'demo-key'
+  });
+  assert.deepStrictEqual(moviePlan, ['tmdb', 'omdb', 'imdb', 'itunes', 'wikipedia'], `Movies provider plan must remain unchanged: ${JSON.stringify(moviePlan)}`);
+
+  // Verify alias Stage 1 runs first for Arabic dubbed classic series/anime
+  const remiSeenStages = [];
+  const remiFetchRes = await posterFetcherLib.fetchPosterImageOnline(
+    { title: 'الفتى النبيل-الجزء-1', isSeries: true, sectionName: 'مسلسلات كرتون' },
+    {
+      allowLocalhost: true,
+      timeoutMs: 3000,
+      customProvider: async ({ stage, stageKind, query, isSeries, isAnime, providerPlan }) => {
+        remiSeenStages.push({ stage, stageKind, query, isSeries, isAnime, firstProv: providerPlan[0] });
+        if (stageKind === 'alias_canonical' && query === "Nobody's Boy: Remi") {
+          return {
+            url: `http://127.0.0.1:${mockImgPort}/poster-portrait-600x900.png`,
+            source: 'anilist',
+            title: "Nobody's Boy: Remi",
+            score: 96,
+            orientation: 'portrait'
+          };
+        }
+        return null;
+      }
+    }
+  );
+  assert.strictEqual(remiFetchRes.ok, true, `Alias-backed series fetch must succeed: ${JSON.stringify(remiFetchRes)}`);
+  assert.strictEqual(remiFetchRes.orientation, 'portrait');
+  assert.ok(
+    remiSeenStages.length >= 1 && remiSeenStages[0].stageKind === 'alias_canonical' && remiSeenStages[0].isAnime === true,
+    `Series/Anime alias must run first with isAnime=true: ${JSON.stringify(remiSeenStages)}`
+  );
+
+  // Strict Anti-Random-Image Filter: reject wildlife, costumes/products, logos, wide banners & contextless images
+  const badWildlifeEval = posterFetcherLib.evaluateWebImageCandidate(
+    {
+      url: 'https://example.com/photos/white-lion-safari.jpg',
+      pageUrl: 'https://nationalgeographic.example/wildlife/white-lion',
+      title: 'White Lion Safari Wildlife Zoo Photo',
+      width: 800,
+      height: 600
+    },
+    { query: 'Kimba the White Lion', fullTitle: 'الليث الأبيض', aliasQueries: ['Kimba the White Lion'], isSeries: true, isAnime: true }
+  );
+  assert.strictEqual(badWildlifeEval.accepted, false, `Wildlife photo must be rejected: ${JSON.stringify(badWildlifeEval)}`);
+
+  const badProductEval = posterFetcherLib.evaluateWebImageCandidate(
+    {
+      url: 'https://cdn.shopify.com/s/files/tiger-mask-halloween.jpg',
+      pageUrl: 'https://shop.example/tiger-mask-costume-for-sale',
+      title: 'Tiger Mask Halloween Costume for Sale',
+      width: 600,
+      height: 800
+    },
+    { query: 'Tiger Mask', fullTitle: 'النمر المقنع', aliasQueries: ['Tiger Mask'], isSeries: true, isAnime: true }
+  );
+  assert.strictEqual(badProductEval.accepted, false, `Merch/costume product must be rejected: ${JSON.stringify(badProductEval)}`);
+
+  const badLogoBannerEval = posterFetcherLib.evaluateWebImageCandidate(
+    {
+      url: 'https://example.com/the-mask-series-banner.jpg',
+      pageUrl: 'https://example.com/tv/the-mask',
+      title: 'The Mask Animated Series Cover',
+      width: 1200,
+      height: 250
+    },
+    { query: 'The Mask: Animated Series', fullTitle: 'القناع', aliasQueries: ['The Mask: Animated Series'], isSeries: true, isAnime: false }
+  );
+  assert.strictEqual(badLogoBannerEval.accepted, false, `Extreme wide banner (1200x250) must be rejected: ${JSON.stringify(badLogoBannerEval)}`);
+
+  const badNoContextEval = posterFetcherLib.evaluateWebImageCandidate(
+    {
+      url: 'https://randomblog.example/uploads/img_9921.jpg',
+      pageUrl: 'https://randomblog.example/gallery/nature',
+      title: 'Tiger Mask random photo',
+      width: 600,
+      height: 900
+    },
+    { query: 'Tiger Mask', fullTitle: 'النمر المقنع', aliasQueries: ['Tiger Mask'], isSeries: true, isAnime: true }
+  );
+  assert.strictEqual(badNoContextEval.accepted, false, `Image without media/poster/anime/series context must be rejected: ${JSON.stringify(badNoContextEval)}`);
+
+  const goodAnimePosterEval = posterFetcherLib.evaluateWebImageCandidate(
+    {
+      url: 'https://cdn.myanimelist.net/images/anime/12/tiger-mask-poster.jpg',
+      pageUrl: 'https://myanimelist.net/anime/3009/Tiger_Mask',
+      title: 'Tiger Mask Anime Series Poster',
+      width: 600,
+      height: 900
+    },
+    { query: 'Tiger Mask', fullTitle: 'النمر المقنع', aliasQueries: ['Tiger Mask'], isSeries: true, isAnime: true }
+  );
+  assert.strictEqual(goodAnimePosterEval.accepted, true, `Verified anime poster must be accepted: ${JSON.stringify(goodAnimePosterEval)}`);
+  assert.ok(goodAnimePosterEval.confidence >= 80, `Expected high confidence >= 80, got ${goodAnimePosterEval.confidence}`);
+
+  // End-to-end: when web fallback returns ONLY unrelated/junk results, MUST fail with LOW_CONFIDENCE_NO_MATCH (never save wrong image!)
+  const rejectRandomRes = await posterFetcherLib.fetchPosterImageOnline(
+    { title: 'الليث الأبيض', isSeries: true, sectionName: 'مسلسلات أنمي' },
+    {
+      allowLocalhost: true,
+      timeoutMs: 3000,
+      allowWebFallback: true,
+      customProvider: async () => null,
+      webFallbackProvider: async () => [
+        {
+          url: `http://127.0.0.1:${mockImgPort}/poster-portrait-600x900.png`,
+          pageUrl: 'https://zoo.example/white-lion-wildlife',
+          title: 'White Lion Safari Wildlife Photo',
+          width: 600,
+          height: 900,
+          source: 'web-image-ddg',
+          evaluateStrict: true
+        },
+        {
+          url: `http://127.0.0.1:${mockImgPort}/poster-portrait-600x900.png`,
+          pageUrl: 'https://randomsite.example/post/123',
+          title: 'Random unrelated artwork',
+          width: 600,
+          height: 900,
+          source: 'web-image-ddg',
+          evaluateStrict: true
+        }
+      ]
+    }
+  );
+  assert.strictEqual(rejectRandomRes.ok, false, `Random unrelated web images must NEVER be saved: ${JSON.stringify(rejectRandomRes)}`);
+  assert.strictEqual(rejectRandomRes.reason, 'LOW_CONFIDENCE_NO_MATCH', `Expected LOW_CONFIDENCE_NO_MATCH, got ${rejectRandomRes.reason}`);
+
   const tmpDir22 = createSafeTestTempDir('alkamel-phase16-posters-');
   const tmpDb22 = path.join(tmpDir22, 'magazine.db');
   const tmpMedia22 = path.join(tmpDir22, 'media');

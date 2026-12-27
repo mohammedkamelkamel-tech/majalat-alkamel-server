@@ -42,7 +42,9 @@ const {
   isValidImageFileOnDisk,
   findLocalDiskPosterNearItem,
   resolveFolderPosterTargetPath,
-  writeBufferAtomically
+  writeBufferAtomically,
+  ANIME_SECTION_OR_TITLE_RE,
+  SERIES_SECTION_OR_TITLE_RE
 } = require('./lib/poster-fetcher');
 
 const {
@@ -9614,14 +9616,24 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
     }
 
     const secType = String(sec?.section_type || '').toLowerCase();
-    const isSeries =
-      row.item_type === 'folder' &&
-      (secType === 'series' || /مسلسل|موسم|انمي|أنمي|رمضان|series|anime/i.test(`${displayTitle} ${sec?.name || ''}`));
+    const secName = String(sec?.name || '');
+    const isExplicitMovieSection = secType === 'movies' || secType === 'movie';
+    const isAnime = Boolean(
+      ANIME_SECTION_OR_TITLE_RE.test(`${displayTitle} ${secName} ${secType}`)
+    );
+    const isSeries = Boolean(
+      secType === 'series' ||
+      isAnime ||
+      (!isExplicitMovieSection && SERIES_SECTION_OR_TITLE_RE.test(`${displayTitle} ${secName}`)) ||
+      (row.item_type === 'folder' && /مسلسل|موسم|انمي|أنمي|كرتون|كارتون|رمضان|series|anime/i.test(`${displayTitle} ${secName}`))
+    );
 
     targets.push({
       id: Number(row.id),
       sectionId: Number(row.section_id),
       sectionRow: sec,
+      sectionName: secName,
+      sectionType: secType,
       itemType: row.item_type,
       title: displayTitle,
       full_path: row.full_path || '',
@@ -9631,7 +9643,8 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
       posterStatus: cls.status,
       posterReason: cls.reason,
       isReplacingExisting: cls.status !== 'missing',
-      isSeries
+      isSeries,
+      isAnime
     });
   }
 
@@ -9906,13 +9919,23 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
           }
         }
 
-        const cleanedInfo = cleanMediaTitleForPosterSearch(item.title);
+        const cleanedInfo = cleanMediaTitleForPosterSearch(item.title, {
+          isSeries: item.isSeries,
+          isAnime: item.isAnime
+        });
         job.currentTitle = item.title;
         job.updatedAt = Date.now();
         job.message = `جاري البحث عن غلاف (${i + 1} / ${queue.length}): ${cleanedInfo.coreTitle || item.title}`;
 
         const resFetch = await fetchPosterImageOnline(
-          { title: item.title, isSeries: item.isSeries, itemType: item.itemType },
+          {
+            title: item.title,
+            isSeries: item.isSeries,
+            isAnime: item.isAnime,
+            sectionName: item.sectionName || '',
+            sectionType: item.sectionType || '',
+            itemType: item.itemType
+          },
           {
             timeoutMs: 6500,
             tmdbApiKey,
@@ -9920,6 +9943,7 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
             signal: abortController.signal,
             customProvider: fetchHooks.customProvider || null,
             webFallbackProvider: fetchHooks.webFallbackProvider || null,
+            customAliases: fetchHooks.customAliases || null,
             allowWebFallback: true,
             allowLocalhost: Boolean(fetchHooks.allowLocalhost)
           }
@@ -9951,7 +9975,7 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
 
         if (!resFetch.ok || !resFetch.buffer) {
           job.failed += 1;
-          pushLog({ title: item.title, status: 'not_found', note: 'لم يُعثر على غلاف مطابق' });
+          pushLog({ title: item.title, status: 'not_found', note: 'لم يُعثر على غلاف مطابق موثوق' });
           await new Promise((r) => setTimeout(r, 80));
           continue;
         }
