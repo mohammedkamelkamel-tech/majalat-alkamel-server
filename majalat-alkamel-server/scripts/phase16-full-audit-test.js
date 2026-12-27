@@ -3435,11 +3435,66 @@ async function run() {
     );
     const sec22Id = sec22.json.section.id;
 
+    // Create a nested sub-section under sec22 AND an unrelated section with its own missing item
+    // to verify lightweight /api/admin/sections/options + exact single-section vs 'all' isolation
+    const subSec22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'أفلام عربية فرعية',
+        parentId: sec22Id,
+        sectionType: 'movies',
+        autoScanEnabled: false,
+        scanPaths: []
+      })
+    });
+    assert.strictEqual(subSec22.status, 201, `SubSec22 create failed: ${subSec22.body}`);
+    const subSec22Id = subSec22.json.section.id;
+
+    const tmpOtherMedia22 = path.join(tmpDir22, 'media_other');
+    fs.mkdirSync(tmpOtherMedia22, { recursive: true });
+    fs.writeFileSync(path.join(tmpOtherMedia22, 'Inception.OtherSection.2010.mp4'), Buffer.alloc(64, 9));
+    const otherSec22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'قسم منفصل غير مستهدف',
+        sectionType: 'movies',
+        autoScanEnabled: true,
+        scanPaths: [tmpOtherMedia22],
+        syncNow: true
+      })
+    });
+    assert.strictEqual(otherSec22.status, 201, `OtherSec22 create failed: ${otherSec22.body}`);
+    const otherSec22Id = otherSec22.json.section.id;
+
+    const tOptStart = Date.now();
+    const secOpts22 = await httpRequest({
+      port: p22,
+      reqPath: '/api/admin/sections/options',
+      headers: headers22Get
+    });
+    const tOptMs = Date.now() - tOptStart;
+    assert.strictEqual(secOpts22.status, 200, `Lightweight /api/admin/sections/options failed: ${secOpts22.body}`);
+    assert.ok(tOptMs < 2000, `Lightweight /api/admin/sections/options must be fast, took ${tOptMs}ms`);
+    const optList22 = secOpts22.json?.sections || [];
+    const mainOpt22 = optList22.find((s) => Number(s.id) === Number(sec22Id));
+    const subOpt22 = optList22.find((s) => Number(s.id) === Number(subSec22Id));
+    assert.ok(mainOpt22 && mainOpt22.slug && mainOpt22.path, `Main section option missing slug/path: ${JSON.stringify(mainOpt22)}`);
+    assert.ok(
+      subOpt22 && Number(subOpt22.parentId) === Number(sec22Id) && Number(subOpt22.depth) >= 1 && String(subOpt22.hierarchyPath || '').includes('أفلام عربية فرعية'),
+      `Nested sub-section must appear in /api/admin/sections/options with parentId & hierarchyPath: ${JSON.stringify(subOpt22)}`
+    );
+
     // Verify 4 top-level seeded items exist (all with 0 views), then attach a custom poster to Inception
     // and delete that poster file on disk to prove missing-summary does NOT exclude 0-view items or stale/broken DB poster paths
     const initialBrowse22 = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${sec22Id}` });
     assert.strictEqual(initialBrowse22.status, 200);
-    const seededItems22 = initialBrowse22.json?.items || [];
+    const seededItems22 = (initialBrowse22.json?.items || []).filter((x) => x.kind !== 'section');
     assert.strictEqual(seededItems22.length, 4, `Expected 4 top-level seeded items in magazine.db, got ${JSON.stringify(seededItems22.map((x) => x.title))}`);
     assert.ok(seededItems22.every((r) => Number(r.views || 0) === 0), 'Newly seeded items should have 0 views');
     const inceptionItem22 = seededItems22.find((r) => String(r.title || '').toLowerCase().includes('inception'));
@@ -3459,26 +3514,44 @@ async function run() {
       fs.unlinkSync(path.join(tmpDir22, 'posters', f));
     }
 
+    // Verify scope=all sees both sections (3 + 1 = 4 missing), while targeting sec22 sees ONLY sec22 (3 missing, 1 existing)
+    const sumAll22 = await httpRequest({
+      port: p22,
+      reqPath: '/api/admin/posters/missing-summary?scope=all&sectionId=all',
+      headers: headers22Get
+    });
+    assert.strictEqual(sumAll22.status, 200);
+    assert.strictEqual(sumAll22.json.scope, 'all');
+    assert.ok(Number(sumAll22.json.missingCount) >= 4, `Expected >=4 missing items across all sections, got ${JSON.stringify(sumAll22.json)}`);
+
     // Missing summary must detect 3 missing items (all 0-view, including the stale-poster item) and skip the 1 item with an existing valid poster
     const sum22 = await httpRequest({
       port: p22,
-      reqPath: `/api/admin/posters/missing-summary?sectionId=${sec22Id}`,
+      reqPath: `/api/admin/posters/missing-summary?scope=section&sectionId=${sec22Id}&sectionSlug=${encodeURIComponent(mainOpt22.slug)}&sectionPath=${encodeURIComponent(mainOpt22.path)}`,
       headers: headers22Get
     });
     assert.strictEqual(sum22.status, 200);
+    assert.strictEqual(sum22.json.scope, 'section');
+    assert.strictEqual(Number(sum22.json.sectionId), Number(sec22Id));
     assert.strictEqual(Number(sum22.json.missingCount), 3, `Expected 3 missing items, got ${JSON.stringify(sum22.json)}`);
     assert.strictEqual(Number(sum22.json.existingCount), 1, `Expected 1 existing valid poster, got ${JSON.stringify(sum22.json)}`);
 
     const cfgBefore22 = await httpRequest({ port: p22, reqPath: '/api/public/config' });
     const cvBefore22 = Number(cfgBefore22.json?.cacheVersion || 0);
 
-    // Start non-blocking auto-fetch job with saveMode: 'both'
+    // Start non-blocking auto-fetch job targeting ONLY sec22 (with id/slug/path & saveMode: 'both')
     const start22 = await httpRequest({
       port: p22,
       method: 'POST',
       reqPath: '/api/admin/posters/auto-fetch',
       headers: headers22Post,
-      body: JSON.stringify({ sectionId: sec22Id, saveMode: 'both' })
+      body: JSON.stringify({
+        scope: 'section',
+        sectionId: sec22Id,
+        sectionSlug: mainOpt22.slug,
+        sectionPath: mainOpt22.path,
+        saveMode: 'both'
+      })
     });
     assert.strictEqual(start22.status, 202, `Expected 202 Accepted for async poster fetch, got ${start22.status}: ${start22.body}`);
     assert.ok(start22.json?.jobId, 'Auto-fetch must return jobId');
@@ -3505,6 +3578,15 @@ async function run() {
     assert.strictEqual(Number(done22.failed), 1, `Expected 1 failed (corrupt HTML rejected), got ${JSON.stringify(done22)}`);
     assert.strictEqual(Number(done22.skippedExisting), 1, 'Item with valid existing poster must be skipped');
 
+    // Confirm unrelated section was NOT touched when targeting sec22 specifically
+    const otherSumAfter22 = await httpRequest({
+      port: p22,
+      reqPath: `/api/admin/posters/missing-summary?scope=section&sectionId=${otherSec22Id}`,
+      headers: headers22Get
+    });
+    assert.strictEqual(otherSumAfter22.status, 200);
+    assert.strictEqual(Number(otherSumAfter22.json.missingCount), 1, 'Unselected section must remain untouched when fetching a specific section');
+
     // Verify files physically written inside movie/series folders AND central posters dir
     assert.ok(fs.existsSync(path.join(seriesFolder22, 'poster.jpg')), 'Series folder must have poster.jpg saved inside it');
     assert.ok(fs.existsSync(path.join(tmpMedia22, 'Inception.2010.1080p.BluRay.png')), 'Movie file must have <filename>.png saved alongside it');
@@ -3528,14 +3610,21 @@ async function run() {
     // 22d. Verify Admin UI & Theme 3 Auto-Refresh wiring
     const adminHtml22 = fs.readFileSync(path.join(repoRoot22, 'public', 'admin.html'), 'utf8');
     const prismJs22 = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'app.js'), 'utf8');
+    assert.ok(!adminHtml22.includes('loadAllSectionsForSelect'), 'admin.html must NOT reference undefined loadAllSectionsForSelect');
     assert.ok(
       adminHtml22.includes('جلب الصور المفقودة من الإنترنت') &&
       adminHtml22.includes('id="posterFetchModal"') &&
       adminHtml22.includes('id="pfSectionSelect"') &&
+      adminHtml22.includes('id="pfSectionsStatus"') &&
       adminHtml22.includes('id="pfSaveMode"') &&
       adminHtml22.includes('id="posterFetchProgressBanner"') &&
+      adminHtml22.includes('/api/admin/sections/options') &&
+      adminHtml22.includes('getCachedAdminSectionOptions') &&
+      adminHtml22.includes('retryPosterFetchSections') &&
+      adminHtml22.includes('data-section-slug') &&
+      adminHtml22.includes('data-section-path') &&
       adminHtml22.includes('startAutoPosterFetch'),
-      'admin.html must expose auto-fetch button, section & save-mode modal, and non-blocking progress banner'
+      'admin.html must expose lightweight sections options, cache fallback, retry buttons, exact id/slug/path targeting, save-mode selector, and non-blocking progress banner'
     );
     assert.ok(
       prismJs22.includes('getItemPoster(it)') &&
@@ -3545,7 +3634,7 @@ async function run() {
       'Theme 3 app.js must automatically refresh Home & open Browse/Sections views when posters are fetched without requiring navigation back/forth'
     );
 
-    console.log('✓ 22. Auto-Fetch Missing Posters Verified: Title Cleaning, JPG/PNG/WEBP Validation, Dual Folder+Central Save, Non-Blocking Job, Skip Existing & Theme 3 Auto-Refresh');
+    console.log('✓ 22. Auto-Fetch Missing Posters Verified: Fast /sections/options, Nested Sub-Sections, Exact Section vs All Targeting, Title Cleaning, Dual Save & Theme 3 Auto-Refresh');
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

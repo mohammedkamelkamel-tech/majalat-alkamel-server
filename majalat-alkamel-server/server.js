@@ -8870,9 +8870,95 @@ app.get('/api/admin/sections/permissions-options', requireAdminAuth, (_req, res)
   });
 });
 
+function buildLightweightSectionOptions() {
+  const rows = db.prepare(`
+    SELECT id, parent_id, name, section_type, scan_paths_json, is_hidden, sort_order
+    FROM sections
+    ORDER BY parent_id IS NOT NULL ASC, sort_order ASC, id ASC
+  `).all();
+  const childrenMap = new Map();
+  for (const r of rows) {
+    const key = r.parent_id ? Number(r.parent_id) : 0;
+    if (!childrenMap.has(key)) childrenMap.set(key, []);
+    childrenMap.get(key).push(r);
+  }
+  const makeSlug = (r) => {
+    const base = String(r.name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^\u0600-\u06FFa-z0-9\s_-]+/g, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+    return base ? `${base}-${r.id}` : `section-${r.id}`;
+  };
+  const ordered = [];
+  const visited = new Set();
+  const walk = (parentKey, depth, trail) => {
+    const list = childrenMap.get(parentKey) || [];
+    for (const r of list) {
+      const id = Number(r.id);
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const scanPaths = parseScanPaths(r.scan_paths_json);
+      const nameStr = String(r.name || '').trim();
+      const nextTrail = [...trail, nameStr];
+      const hierarchyPath = nextTrail.join(' / ');
+      ordered.push({
+        id,
+        parentId: r.parent_id ? Number(r.parent_id) : null,
+        title: nameStr,
+        name: nameStr,
+        slug: makeSlug(r),
+        path: scanPaths[0] || hierarchyPath,
+        hierarchyPath,
+        scanPaths,
+        sectionType: r.section_type || 'main',
+        sectionTypeLabel: getSectionTypeLabel(r.section_type),
+        depth,
+        isHidden: Boolean(r.is_hidden),
+        sortOrder: Number(r.sort_order || 0)
+      });
+      walk(id, depth + 1, nextTrail);
+    }
+  };
+  walk(0, 0, []);
+  for (const r of rows) {
+    const id = Number(r.id);
+    if (visited.has(id)) continue;
+    const scanPaths = parseScanPaths(r.scan_paths_json);
+    const nameStr = String(r.name || '').trim();
+    ordered.push({
+      id,
+      parentId: r.parent_id ? Number(r.parent_id) : null,
+      title: nameStr,
+      name: nameStr,
+      slug: makeSlug(r),
+      path: scanPaths[0] || nameStr,
+      hierarchyPath: nameStr,
+      scanPaths,
+      sectionType: r.section_type || 'main',
+      sectionTypeLabel: getSectionTypeLabel(r.section_type),
+      depth: r.parent_id ? 1 : 0,
+      isHidden: Boolean(r.is_hidden),
+      sortOrder: Number(r.sort_order || 0)
+    });
+  }
+  return ordered;
+}
+
+app.get('/api/admin/sections/options', requireAdminAuth, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const sections = buildLightweightSectionOptions();
+  return res.json({ ok: true, sections });
+});
+
 app.get('/api/admin/sections', requireAdminAuth, (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.query.all === '1') {
+    if (req.query.lite === '1') {
+      return res.json({ sections: buildLightweightSectionOptions() });
+    }
     const allRows = db.prepare('SELECT * FROM sections ORDER BY parent_id IS NOT NULL ASC, sort_order ASC, id ASC').all();
     return res.json({
       sections: allRows.map((r) => serializeSectionCard(r, true, req.adminUser))
@@ -8996,39 +9082,100 @@ function getDescendantSectionIds(rootSectionId) {
   return result;
 }
 
-function itemHasValidPosterNow(item) {
+function isFastPosterFilePresent(filePath) {
+  if (!filePath) return false;
+  try {
+    const st = fs.statSync(filePath);
+    return st.isFile() && st.size >= 64;
+  } catch (_e) {
+    return false;
+  }
+}
+
+function itemHasValidPosterNow(item, { fast = false } = {}) {
   if (!item) return { hasPoster: false, relinkedPath: '' };
   if (item.custom_poster_path) {
     const safe = path.basename(String(item.custom_poster_path).replace(/\\/g, '/'));
     const p1 = path.join(activePostersDir, safe);
     const p2 = path.join(POSTERS_DIR, safe);
-    if (isValidImageFileOnDisk(p1) || isValidImageFileOnDisk(p2)) {
+    const checkCentral = fast ? isFastPosterFilePresent : isValidImageFileOnDisk;
+    if (checkCentral(p1) || checkCentral(p2)) {
       return { hasPoster: true, relinkedPath: '' };
     }
   }
   const selectedCand = String(item.selected_poster_path || '').trim();
-  if (selectedCand && isValidImageFileOnDisk(selectedCand)) {
-    return { hasPoster: true, relinkedPath: '' };
+  if (selectedCand) {
+    const okSel = fast ? cachedFileExists(selectedCand) : isValidImageFileOnDisk(selectedCand);
+    if (okSel) return { hasPoster: true, relinkedPath: '' };
   }
   const diskCand = String(item.disk_poster_path || '').trim();
-  if (diskCand && diskCand !== selectedCand && isValidImageFileOnDisk(diskCand)) {
-    return { hasPoster: true, relinkedPath: '' };
+  if (diskCand && diskCand !== selectedCand) {
+    const okDisk = fast ? cachedFileExists(diskCand) : isValidImageFileOnDisk(diskCand);
+    if (okDisk) return { hasPoster: true, relinkedPath: '' };
   }
-  const localFound = findLocalDiskPosterNearItem(item);
-  if (localFound) {
-    return { hasPoster: true, relinkedPath: localFound };
+  if (!fast) {
+    const localFound = findLocalDiskPosterNearItem(item);
+    if (localFound) {
+      return { hasPoster: true, relinkedPath: localFound };
+    }
   }
   return { hasPoster: false, relinkedPath: '' };
 }
 
-function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = false, relinkLocal = true } = {}) {
+function resolvePosterTargetSection({ sectionId, sectionSlug, sectionPath, scope } = {}) {
+  const scopeNorm = String(scope || '').trim().toLowerCase();
+  const rawId = sectionId !== undefined && sectionId !== null ? String(sectionId).trim() : '';
+  const rawSlug = sectionSlug !== undefined && sectionSlug !== null ? String(sectionSlug).trim() : '';
+  const rawPath = sectionPath !== undefined && sectionPath !== null ? String(sectionPath).trim() : '';
+
+  if (scopeNorm === 'all' || rawId.toLowerCase() === 'all' || (!rawId && !rawSlug && !rawPath)) {
+    return { isAll: true, sectionId: null, sectionName: 'جميع الأقسام' };
+  }
+
+  if (rawId) {
+    const parsedId = Number.parseInt(rawId, 10);
+    if (Number.isInteger(parsedId) && parsedId > 0) {
+      const sec = db.prepare('SELECT id, name FROM sections WHERE id = ?').get(parsedId);
+      if (sec) {
+        return { isAll: false, sectionId: Number(sec.id), sectionName: sec.name };
+      }
+      return { error: 'القسم المحدد غير موجود.' };
+    }
+  }
+
+  const opts = buildLightweightSectionOptions();
+  if (rawSlug) {
+    const slugLow = rawSlug.toLowerCase();
+    const bySlug = opts.find((s) => s.slug.toLowerCase() === slugLow);
+    if (bySlug) return { isAll: false, sectionId: Number(bySlug.id), sectionName: bySlug.name };
+    const idTail = rawSlug.match(/-(\d+)$/);
+    if (idTail) {
+      const byTail = opts.find((s) => Number(s.id) === Number(idTail[1]));
+      if (byTail) return { isAll: false, sectionId: Number(byTail.id), sectionName: byTail.name };
+    }
+  }
+  if (rawPath) {
+    const normPath = normalizeDiskPath(rawPath).toLowerCase();
+    const byPath = opts.find((s) =>
+      s.hierarchyPath === rawPath ||
+      s.path === rawPath ||
+      (normPath && s.scanPaths.some((p) => normalizeDiskPath(p).toLowerCase() === normPath))
+    );
+    if (byPath) return { isAll: false, sectionId: Number(byPath.id), sectionName: byPath.name };
+  }
+
+  return { error: 'القسم المحدد غير موجود.' };
+}
+
+function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = false, relinkLocal = true, fast = false } = {}) {
   const secRows = db.prepare('SELECT * FROM sections').all();
   const secMap = new Map(secRows.map((s) => [Number(s.id), s]));
   const nonVisualTypes = new Set(['apps', 'downloads', 'articles', 'audio', 'gallery']);
 
   let targetSectionIds = null;
-  if (sectionIdRaw !== null && sectionIdRaw !== undefined && String(sectionIdRaw).trim() !== '') {
-    const parsedId = Number.parseInt(sectionIdRaw, 10);
+  const rawStr = sectionIdRaw !== null && sectionIdRaw !== undefined ? String(sectionIdRaw).trim() : '';
+  if (rawStr !== '' && rawStr.toLowerCase() !== 'all') {
+    const parsedId = Number.parseInt(rawStr, 10);
     if (!Number.isInteger(parsedId) || !secMap.has(parsedId)) {
       return { error: 'القسم المحدد غير موجود.' };
     }
@@ -9066,7 +9213,7 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
       continue;
     }
     const sec = secMap.get(Number(row.section_id)) || null;
-    const check = itemHasValidPosterNow(row);
+    const check = itemHasValidPosterNow(row, { fast });
     if (check.hasPoster) {
       existingCount += 1;
       if (relinkLocal && check.relinkedPath && row.disk_poster_path !== check.relinkedPath) {
@@ -9090,6 +9237,8 @@ function collectPosterFetchTargets(sectionIdRaw = null, { includeEpisodes = fals
       itemType: row.item_type,
       title: displayTitle,
       full_path: row.full_path || '',
+      custom_poster_path: row.custom_poster_path || '',
+      disk_poster_path: row.disk_poster_path || '',
       selected_poster_path: row.selected_poster_path || '',
       isSeries
     });
@@ -9157,15 +9306,25 @@ function serializePosterFetchJob(job) {
 }
 
 app.get('/api/admin/posters/missing-summary', requireAdminAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   if (!hasPermission(req.adminUser, 'sections') && !hasPermission(req.adminUser, 'items') && !hasPermission(req.adminUser, 'edit')) {
     return res.status(403).json({ error: 'ليس لديك صلاحية إدارة صور المحتوى.' });
   }
-  const sectionId = req.query?.sectionId ? String(req.query.sectionId).trim() : '';
-  const summary = collectPosterFetchTargets(sectionId || null, { relinkLocal: false });
+  const target = resolvePosterTargetSection({
+    scope: req.query?.scope,
+    sectionId: req.query?.sectionId,
+    sectionSlug: req.query?.sectionSlug,
+    sectionPath: req.query?.sectionPath
+  });
+  if (target.error) return res.status(404).json({ error: target.error });
+  const summary = collectPosterFetchTargets(target.sectionId, { relinkLocal: false, fast: true });
   if (summary.error) return res.status(404).json({ error: summary.error });
   const activeJob = activePosterFetchJobId ? posterFetchJobs.get(activePosterFetchJobId) : null;
   return res.json({
     ok: true,
+    scope: target.isAll ? 'all' : 'section',
+    sectionId: target.sectionId,
+    sectionName: target.sectionName,
     missingCount: summary.missing.length,
     existingCount: summary.existingCount,
     totalEligible: summary.totalEligible,
@@ -9203,21 +9362,20 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
     });
   }
 
-  const sectionIdRaw = req.body?.sectionId !== undefined && req.body?.sectionId !== null && String(req.body.sectionId).trim() !== ''
-    ? Number.parseInt(req.body.sectionId, 10)
-    : null;
+  const target = resolvePosterTargetSection({
+    scope: req.body?.scope,
+    sectionId: req.body?.sectionId,
+    sectionSlug: req.body?.sectionSlug,
+    sectionPath: req.body?.sectionPath
+  });
+  if (target.error) return res.status(404).json({ error: target.error });
+  const sectionIdRaw = target.sectionId;
+  const sectionName = target.sectionName;
   const rawSaveMode = String(req.body?.saveMode || 'both').trim().toLowerCase();
   const saveMode = ['central', 'folder', 'both'].includes(rawSaveMode) ? rawSaveMode : 'both';
   const maxItems = Math.min(500, Math.max(1, Number.parseInt(req.body?.limit || '200', 10) || 200));
 
-  let sectionName = 'جميع الأقسام';
-  if (sectionIdRaw !== null) {
-    const sec = db.prepare('SELECT id, name FROM sections WHERE id = ?').get(sectionIdRaw);
-    if (!sec) return res.status(404).json({ error: 'القسم المحدد غير موجود.' });
-    sectionName = sec.name;
-  }
-
-  const targets = collectPosterFetchTargets(sectionIdRaw, { relinkLocal: true });
+  const targets = collectPosterFetchTargets(sectionIdRaw, { relinkLocal: false, fast: true });
   if (targets.error) return res.status(404).json({ error: targets.error });
 
   const queue = targets.missing.slice(0, maxItems);
@@ -9227,6 +9385,7 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
   const job = {
     jobId,
     status: queue.length === 0 ? 'done' : 'running',
+    scope: target.isAll ? 'all' : 'section',
     sectionId: sectionIdRaw,
     sectionName,
     saveMode,
@@ -9281,6 +9440,7 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
           updated_at = datetime('now')
       WHERE id = ?
     `);
+    const relinkDiskStmt = db.prepare('UPDATE library_items SET disk_poster_path = ? WHERE id = ?');
 
     const pushLog = (entry) => {
       job.recentLogs.push(entry);
@@ -9297,6 +9457,22 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
         }
 
         const item = queue[i];
+        // Deep check inside background worker (finds existing local poster on disk without blocking HTTP response)
+        const deepLocalCheck = itemHasValidPosterNow(item, { fast: false });
+        if (deepLocalCheck.hasPoster) {
+          if (deepLocalCheck.relinkedPath && item.disk_poster_path !== deepLocalCheck.relinkedPath) {
+            relinkDiskStmt.run(deepLocalCheck.relinkedPath, item.id);
+            job.relinkedLocal += 1;
+            newlyFetchedSinceFlush += 1;
+          }
+          job.skippedExisting += 1;
+          job.processed = i + 1;
+          job.percent = Math.min(98, Math.max(4, Math.round((job.processed / queue.length) * 96)));
+          job.updatedAt = Date.now();
+          pushLog({ title: item.title, status: 'ok', note: 'تم تخطي العنصر (يملك صورة محلية صالحة)' });
+          continue;
+        }
+
         const cleanedInfo = cleanMediaTitleForPosterSearch(item.title);
         job.currentTitle = item.title;
         job.updatedAt = Date.now();

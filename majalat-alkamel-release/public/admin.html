@@ -2698,8 +2698,9 @@
     <div class="field">
       <label for="pfSectionSelect">نطاق الجلب (القسم المستهدف)</label>
       <select id="pfSectionSelect" class="select" onchange="refreshPosterFetchSummary()">
-        <option value="">جميع الأقسام (المكتبة بالكامل)</option>
+        <option value="all" data-section-id="all" data-section-slug="all" data-section-path="">جميع الأقسام (المكتبة بالكامل)</option>
       </select>
+      <div id="pfSectionsStatus" style="display:none; margin-top:6px; font-size:11.5px; color:#94a3b8; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;"></div>
     </div>
 
     <div id="pfSummaryBox" style="margin:10px 0 14px; padding:10px 12px; border-radius:10px; background:rgba(14,165,233,0.10); border:1px solid rgba(56,189,248,0.28); font-size:12.5px; color:#e2e8f0;">
@@ -2760,6 +2761,8 @@
     sectionParentId: null,
     sectionsData: null,
     allSectionsCache: [],
+    sectionOptionsCache: [],
+    _sectionOptionsCacheAt: 0,
     dashboardData: null,
     pendingPoster: { sec: '', item: '', live: '' },
     pendingPosterBlob: { sec: null, item: null, live: null },
@@ -2993,7 +2996,7 @@
         state._settingsCacheAt = 0;
       }
       if (url.includes('/api/admin/sections')) {
-        state._allSectionsCacheAt = 0;
+        state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
       }
     }
     return data;
@@ -3884,7 +3887,7 @@
       } else {
         renderCurrentView();
       }
-      state._allSectionsCacheAt = 0;
+      state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
       toast('تم حفظ ترتيب الأقسام الجديد بنجاح');
     } catch (err) {
       toast(err.message, 'err');
@@ -3898,7 +3901,7 @@
         body: { isHidden: Boolean(nextHidden) }
       });
       toast(nextHidden ? 'تم إخفاء القسم عن المشتركين' : 'تم إظهار القسم للمشتركين');
-      state._allSectionsCacheAt = 0;
+      state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
       const list = state.sectionsData?.sections;
       const target = Array.isArray(list) ? list.find((s) => Number(s.id) === Number(secId)) : null;
       const grid = document.getElementById('sectionsDragGrid');
@@ -4172,7 +4175,7 @@
       state.pendingPosterBlob.sec = null;
       state.clearPoster.sec = false;
       state.allSectionsCache = [];
-      state._allSectionsCacheAt = 0;
+      state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
       closeModal('sectionModal');
       renderCurrentView();
 
@@ -4185,7 +4188,7 @@
             const errSuffix = Array.isArray(summary?.errors) && summary.errors.length > 0 ? ` • ${summary.errors.length} تنبيه` : '';
             toast(`اكتمل فحص «${payload.name}»: جديد ${added} • محدّث ${updated}${errSuffix}`);
             if (summary?.changed || added > 0 || updated > 0 || Number(summary?.removedCount || 0) > 0) {
-              state._allSectionsCacheAt = 0;
+              state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
               state.dashboardData = null;
               renderCurrentView();
             }
@@ -4278,7 +4281,7 @@
               const errSuffix = Array.isArray(s.errors) && s.errors.length > 0 ? ` • ${s.errors.length} تنبيه` : '';
               toast(`تمت مزامنة «${title}»: ${s.moviesIndexed || 0} فيلم • ${s.foldersIndexed || 0} مجلد • ${s.filesIndexed || 0} ملف (${s.addedCount || 0} جديد)${errSuffix}`);
             }
-            state._allSectionsCacheAt = 0;
+            state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
             renderCurrentView();
           }
         });
@@ -4452,7 +4455,7 @@
         toast(`تمت المزامنة: ${s.sectionsSynced || 0} قسم (جديد: ${s.addedCount || 0}، مطابق: ${s.unchangedCount || 0})`);
         setTimeout(() => setGlobalSyncProgressUi(false, 0, ''), 3500);
         if (s.changed || s.addedCount > 0 || s.updatedCount > 0 || s.removedCount > 0) {
-          state._allSectionsCacheAt = 0;
+          state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
           renderCurrentView();
         }
         return;
@@ -4464,7 +4467,7 @@
           const errSuffix = Array.isArray(s.errors) && s.errors.length > 0 ? ` • ${s.errors.length} أخطاء فحص` : '';
           toast(`تمت المزامنة: ${s.sectionsSynced || 0} قسم • جديد: ${s.addedCount || 0} • محدّث: ${s.updatedCount || 0} • مطابق: ${s.unchangedCount || 0}${errSuffix}`);
           if (s.changed || Number(s.addedCount || 0) > 0 || Number(s.updatedCount || 0) > 0 || Number(s.removedCount || 0) > 0) {
-            state._allSectionsCacheAt = 0;
+            state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
             state.dashboardData = null;
             renderCurrentView();
           }
@@ -4581,7 +4584,7 @@
             toast(job.message || 'فشل جلب الصور.', 'err');
           } else if (Number(job.fetched || 0) > 0) {
             toast(`تم تنزيل ${job.fetched} صورة جديدة وتحديث الواجهة تلقائياً.`);
-            state._allSectionsCacheAt = 0;
+            state._allSectionsCacheAt = 0; state._sectionOptionsCacheAt = 0;
             state.dashboardData = null;
             renderCurrentView();
           } else {
@@ -4598,21 +4601,262 @@
     activePosterFetchPollTimer = setTimeout(tick, 400);
   }
 
-  async function refreshPosterFetchSummary() {
+  const SECTION_OPTIONS_LS_KEY = 'alkamel_admin_sections_opts_v1';
+  let posterFetchSummaryReqSeq = 0;
+  let posterFetchSectionsReqSeq = 0;
+
+  function makeAdminSectionSlug(sec) {
+    if (sec && sec.slug) return String(sec.slug);
+    const id = Number(sec?.id || 0);
+    const base = String(sec?.title || sec?.name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^\u0600-\u06FFa-z0-9\s_-]+/g, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+    return base ? `${base}-${id}` : `section-${id}`;
+  }
+
+  function normalizeAdminSectionOptions(rawList) {
+    if (!Array.isArray(rawList) || rawList.length === 0) return [];
+    const byId = new Map();
+    for (const raw of rawList) {
+      const id = Number(raw?.id);
+      if (!Number.isInteger(id) || id <= 0) continue;
+      const title = String(raw?.title || raw?.name || '').trim();
+      if (!title) continue;
+      const parentId = raw?.parentId !== undefined && raw?.parentId !== null && Number(raw.parentId) > 0
+        ? Number(raw.parentId)
+        : (raw?.parent_id !== undefined && raw?.parent_id !== null && Number(raw.parent_id) > 0 ? Number(raw.parent_id) : null);
+      const scanPaths = Array.isArray(raw?.scanPaths) ? raw.scanPaths.filter(Boolean) : [];
+      byId.set(id, {
+        id,
+        parentId,
+        title,
+        name: title,
+        slug: makeAdminSectionSlug({ id, title, slug: raw?.slug }),
+        path: String(raw?.path || scanPaths[0] || raw?.hierarchyPath || title),
+        hierarchyPath: String(raw?.hierarchyPath || title),
+        scanPaths,
+        sectionType: String(raw?.sectionType || raw?.section_type || 'main'),
+        sectionTypeLabel: String(raw?.sectionTypeLabel || ''),
+        depth: Number.isFinite(Number(raw?.depth)) ? Math.max(0, Number(raw.depth)) : (parentId ? 1 : 0),
+        isHidden: Boolean(raw?.isHidden || raw?.is_hidden),
+        sortOrder: Number(raw?.sortOrder ?? raw?.sort_order ?? 0)
+      });
+    }
+    const items = Array.from(byId.values());
+    const childrenMap = new Map();
+    for (const item of items) {
+      const pKey = item.parentId && byId.has(item.parentId) ? item.parentId : 0;
+      if (!childrenMap.has(pKey)) childrenMap.set(pKey, []);
+      childrenMap.get(pKey).push(item);
+    }
+    for (const list of childrenMap.values()) {
+      list.sort((a, b) => (a.sortOrder - b.sortOrder) || (a.id - b.id));
+    }
+    const ordered = [];
+    const visited = new Set();
+    const walk = (parentKey, depth, trail) => {
+      const list = childrenMap.get(parentKey) || [];
+      for (const item of list) {
+        if (visited.has(item.id)) continue;
+        visited.add(item.id);
+        const nextTrail = [...trail, item.title];
+        const hierarchyPath = nextTrail.join(' / ');
+        ordered.push({
+          ...item,
+          depth,
+          hierarchyPath,
+          path: item.scanPaths[0] || item.path || hierarchyPath
+        });
+        walk(item.id, depth + 1, nextTrail);
+      }
+    };
+    walk(0, 0, []);
+    for (const item of items) {
+      if (!visited.has(item.id)) ordered.push(item);
+    }
+    return ordered;
+  }
+
+  function persistAdminSectionOptionsCache(rawList) {
+    const normalized = normalizeAdminSectionOptions(rawList);
+    if (!normalized.length) return [];
+    state.sectionOptionsCache = normalized;
+    state._sectionOptionsCacheAt = Date.now();
+    try {
+      localStorage.setItem(SECTION_OPTIONS_LS_KEY, JSON.stringify({ savedAt: state._sectionOptionsCacheAt, sections: normalized }));
+    } catch (_e) {}
+    return normalized;
+  }
+
+  function getCachedAdminSectionOptions() {
+    const merged = [];
+    if (Array.isArray(state.sectionOptionsCache) && state.sectionOptionsCache.length) {
+      merged.push(...state.sectionOptionsCache);
+    }
+    if (Array.isArray(state.allSectionsCache) && state.allSectionsCache.length) {
+      merged.push(...state.allSectionsCache);
+    }
+    if (state.sectionsData) {
+      if (state.sectionsData.currentSection) merged.push(state.sectionsData.currentSection);
+      if (Array.isArray(state.sectionsData.sections)) merged.push(...state.sectionsData.sections);
+    }
+    if (!merged.length) {
+      try {
+        const raw = localStorage.getItem(SECTION_OPTIONS_LS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.sections) && parsed.sections.length) {
+            merged.push(...parsed.sections);
+          }
+        }
+      } catch (_e) {}
+    }
+    return normalizeAdminSectionOptions(merged);
+  }
+
+  function getSelectedPosterSectionTarget() {
     const sel = document.getElementById('pfSectionSelect');
+    if (!sel) return { scope: 'all', sectionId: 'all', sectionSlug: 'all', sectionPath: '' };
+    const rawVal = String(sel.value || '').trim();
+    const opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+    if (!rawVal || rawVal === 'all') {
+      return { scope: 'all', sectionId: 'all', sectionSlug: 'all', sectionPath: '' };
+    }
+    const parsedId = Number.parseInt(rawVal, 10);
+    return {
+      scope: 'section',
+      sectionId: Number.isInteger(parsedId) && parsedId > 0 ? parsedId : rawVal,
+      sectionSlug: String(opt?.dataset?.sectionSlug || ''),
+      sectionPath: String(opt?.dataset?.sectionPath || '')
+    };
+  }
+
+  function populatePosterFetchSectionSelect(sections, preferredValue = null) {
+    const sel = document.getElementById('pfSectionSelect');
+    if (!sel) return;
+    const prevValue = preferredValue !== null && preferredValue !== undefined && String(preferredValue).trim() !== ''
+      ? String(preferredValue).trim()
+      : String(sel.value || 'all').trim();
+    const list = normalizeAdminSectionOptions(sections);
+    const optionsHtml = [
+      `<option value="all" data-section-id="all" data-section-slug="all" data-section-path="">جميع الأقسام (المكتبة بالكامل)</option>`,
+      ...list.map((s) => {
+        const indent = s.depth > 0 ? `${'↳ '.repeat(Math.min(3, s.depth))}` : '📁 ';
+        const label = s.depth > 0
+          ? `${indent}${s.hierarchyPath} (فرعي)`
+          : `${indent}${s.title}`;
+        return `<option value="${s.id}" data-section-id="${s.id}" data-section-slug="${esc(s.slug)}" data-section-path="${esc(s.path)}">${esc(label)}${s.isHidden ? ' [مخفي]' : ''}</option>`;
+      })
+    ];
+    sel.innerHTML = optionsHtml.join('');
+    if (prevValue && prevValue !== 'all' && Array.from(sel.options).some((o) => o.value === prevValue)) {
+      sel.value = prevValue;
+    } else {
+      sel.value = 'all';
+    }
+  }
+
+  function setPosterFetchSectionsStatus(html, isError = false) {
+    const el = document.getElementById('pfSectionsStatus');
+    if (!el) return;
+    if (!html) {
+      el.style.display = 'none';
+      el.innerHTML = '';
+      return;
+    }
+    el.style.display = 'flex';
+    el.style.color = isError ? '#fca5a5' : '#94a3b8';
+    el.innerHTML = html;
+  }
+
+  async function loadPosterFetchSections({ forceRefresh = false, preselectSectionId = null } = {}) {
+    const reqId = ++posterFetchSectionsReqSeq;
+    const cached = getCachedAdminSectionOptions();
+    const desired = preselectSectionId !== null && preselectSectionId !== undefined && String(preselectSectionId).trim() !== ''
+      ? String(preselectSectionId).trim()
+      : null;
+
+    if (cached.length > 0) {
+      populatePosterFetchSectionSelect(cached, desired);
+    } else {
+      populatePosterFetchSectionSelect([], desired || 'all');
+    }
+
+    const cacheFresh = !forceRefresh && state.sectionOptionsCache.length > 0 && (Date.now() - Number(state._sectionOptionsCacheAt || 0) < 30000);
+    if (cacheFresh) {
+      setPosterFetchSectionsStatus('', false);
+      return state.sectionOptionsCache;
+    }
+
+    setPosterFetchSectionsStatus(
+      cached.length > 0
+        ? `<span>جاري تحديث قائمة الأقسام (${cached.length} قسم محمّل من الكاش)...</span>`
+        : '<span>جاري تحميل قائمة الأقسام الفعلية...</span>',
+      false
+    );
+
+    try {
+      const res = await api('/api/admin/sections/options', { timeoutMs: 25000 });
+      if (reqId !== posterFetchSectionsReqSeq) return state.sectionOptionsCache;
+      const fresh = persistAdminSectionOptionsCache(res.sections || []);
+      populatePosterFetchSectionSelect(fresh, desired);
+      setPosterFetchSectionsStatus('', false);
+      return fresh;
+    } catch (err) {
+      if (reqId !== posterFetchSectionsReqSeq) return cached;
+      // Automatic fallback to cached page/localStorage sections without emptying the dropdown
+      const fallback = getCachedAdminSectionOptions();
+      if (fallback.length > 0) {
+        populatePosterFetchSectionSelect(fallback, desired);
+        setPosterFetchSectionsStatus(
+          `<span>تم عرض ${fallback.length} قسم من الكاش المحلي (${esc(err.message || 'تأخر رد السيرفر')}).</span>
+           <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="retryPosterFetchSections()">🔄 إعادة المحاولة</button>`,
+          true
+        );
+        return fallback;
+      }
+      setPosterFetchSectionsStatus(
+        `<span>تعذّر تحميل قائمة الأقسام: ${esc(err.message || 'انتهت مهلة الاتصال')}.</span>
+         <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="retryPosterFetchSections()">🔄 إعادة المحاولة</button>`,
+        true
+      );
+      return [];
+    }
+  }
+
+  async function retryPosterFetchSections() {
+    const sel = document.getElementById('pfSectionSelect');
+    const keepVal = sel ? sel.value : 'all';
+    await loadPosterFetchSections({ forceRefresh: true, preselectSectionId: keepVal });
+    await refreshPosterFetchSummary();
+  }
+
+  async function refreshPosterFetchSummary() {
     const box = document.getElementById('pfSummaryBox');
     if (!box) return;
-    const sectionId = sel ? String(sel.value || '').trim() : '';
+    const reqId = ++posterFetchSummaryReqSeq;
+    const target = getSelectedPosterSectionTarget();
     box.innerHTML = 'جاري حساب العناصر التي تفتقر إلى صورة...';
     try {
-      const qs = sectionId ? `?sectionId=${encodeURIComponent(sectionId)}` : '';
-      const res = await api(`/api/admin/posters/missing-summary${qs}`, { timeoutMs: 15000 });
+      const params = new URLSearchParams();
+      params.set('scope', target.scope);
+      params.set('sectionId', String(target.sectionId));
+      if (target.scope === 'section' && target.sectionSlug) params.set('sectionSlug', target.sectionSlug);
+      if (target.scope === 'section' && target.sectionPath) params.set('sectionPath', target.sectionPath);
+      const res = await api(`/api/admin/posters/missing-summary?${params.toString()}`, { timeoutMs: 30000 });
+      if (reqId !== posterFetchSummaryReqSeq) return;
       const missing = Number(res.missingCount || 0);
       const existing = Number(res.existingCount || 0);
+      const scopeLabel = res.sectionName ? `<div style="margin-bottom:4px; font-size:11.5px; color:#7dd3fc;">النطاق المختار: <strong>${esc(res.sectionName)}</strong></div>` : '';
       const samples = Array.isArray(res.sampleTitles) && res.sampleTitles.length
         ? `<div style="margin-top:6px; font-size:11.5px; color:#94a3b8;">أمثلة سيتم تنظيف اسمها والبحث عنها: ${res.sampleTitles.slice(0, 4).map((x) => `<strong>${esc(x.cleanedTitle || x.title)}</strong>`).join(' • ')}</div>`
         : '';
       box.innerHTML = `
+        ${scopeLabel}
         <div>عناصر بدون صورة صالحة: <strong style="color:#fbbf24;">${missing}</strong> &nbsp;|&nbsp; عناصر تملك صورة صالحة (سيتم تخطيها): <strong style="color:#4ade80;">${existing}</strong></div>
         ${samples}
       `;
@@ -4621,39 +4865,58 @@
         pollPosterFetchJob(res.activeJob.jobId);
       }
     } catch (err) {
-      box.innerHTML = `<span style="color:#fca5a5;">${esc(err.message || 'تعذر قراءة ملخص الصور المفقودة.')}</span>`;
+      if (reqId !== posterFetchSummaryReqSeq) return;
+      box.innerHTML = `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <span style="color:#fca5a5;">${esc(err.message || 'تعذر قراءة ملخص الصور المفقودة.')}</span>
+          <button type="button" class="btn btn-sm btn-ghost" style="padding:3px 10px; font-size:11.5px;" onclick="refreshPosterFetchSummary()">🔄 إعادة المحاولة</button>
+        </div>
+      `;
     }
   }
 
   async function openPosterFetchModal(preselectSectionId = null) {
     openModal('posterFetchModal');
+    const desired = preselectSectionId !== null && preselectSectionId !== undefined && String(preselectSectionId).trim() !== ''
+      ? String(preselectSectionId).trim()
+      : 'all';
+    // Populate instantly from preloaded page/local cache (non-blocking), then refresh from fast lightweight endpoint
+    const cached = getCachedAdminSectionOptions();
+    populatePosterFetchSectionSelect(cached, desired);
+    const sectionsPromise = loadPosterFetchSections({ forceRefresh: false, preselectSectionId: desired });
+    const summaryPromise = refreshPosterFetchSummary();
+    const updatedSecs = await sectionsPromise;
+    // If preselectSectionId wasn't in initial cache but arrived from server, select it and refresh summary
     const sel = document.getElementById('pfSectionSelect');
-    if (sel) {
-      try {
-        const secs = await loadAllSectionsForSelect();
-        sel.innerHTML = `<option value="">جميع الأقسام (المكتبة بالكامل)</option>` +
-          secs.map((s) => `<option value="${s.id}">${esc(s.title)}${s.parentId ? ' (فرعي)' : ''}</option>`).join('');
-        if (preselectSectionId !== null && preselectSectionId !== undefined && String(preselectSectionId) !== '') {
-          sel.value = String(preselectSectionId);
-        }
-      } catch (_e) {}
+    if (desired !== 'all' && sel && sel.value !== desired && Array.isArray(updatedSecs) && updatedSecs.some((s) => String(s.id) === desired)) {
+      sel.value = desired;
+      await refreshPosterFetchSummary();
+    } else {
+      await summaryPromise;
     }
-    await refreshPosterFetchSummary();
   }
 
   async function startAutoPosterFetch() {
     const startBtn = document.getElementById('pfStartBtn');
-    const sel = document.getElementById('pfSectionSelect');
     const saveModeEl = document.getElementById('pfSaveMode');
-    const sectionId = sel && sel.value ? Number.parseInt(sel.value, 10) : null;
+    const target = getSelectedPosterSectionTarget();
     const saveMode = saveModeEl ? String(saveModeEl.value || 'both') : 'both';
 
     if (startBtn) startBtn.disabled = true;
     try {
+      const payload = target.scope === 'all'
+        ? { scope: 'all', sectionId: 'all', saveMode }
+        : {
+            scope: 'section',
+            sectionId: target.sectionId,
+            sectionSlug: target.sectionSlug,
+            sectionPath: target.sectionPath,
+            saveMode
+          };
       const res = await api('/api/admin/posters/auto-fetch', {
         method: 'POST',
-        body: { sectionId, saveMode },
-        timeoutMs: 20000
+        body: payload,
+        timeoutMs: 30000
       });
       if (res.job) renderPosterFetchProgressUi(res.job);
       if (res.async && res.jobId) {
@@ -4667,7 +4930,7 @@
       if (startBtn) startBtn.disabled = false;
       toast(err.message || 'تعذر بدء جلب الصور المفقودة.', 'err');
       try {
-        const act = await api('/api/admin/posters/auto-fetch/active', { timeoutMs: 8000 });
+        const act = await api('/api/admin/posters/auto-fetch/active', { timeoutMs: 12000 });
         if (act.activeJob && !act.activeJob.done) {
           renderPosterFetchProgressUi(act.activeJob);
           pollPosterFetchJob(act.activeJob.jobId);
@@ -4786,9 +5049,10 @@
     if (!forceRefresh && Array.isArray(state.allSectionsCache) && state.allSectionsCache.length > 0 && (now - Number(state._allSectionsCacheAt || 0) < 25000)) {
       return state.allSectionsCache;
     }
-    const res = await api('/api/admin/sections?all=1');
+    const res = await api('/api/admin/sections?all=1', { timeoutMs: 25000 });
     state.allSectionsCache = res.sections || [];
     state._allSectionsCacheAt = now;
+    persistAdminSectionOptionsCache(state.allSectionsCache);
     return state.allSectionsCache;
   }
 
@@ -7190,6 +7454,9 @@
     state.sectionsData = null;
     state.allSectionsCache = [];
     state._allSectionsCacheAt = 0;
+    state.sectionOptionsCache = [];
+    state._sectionOptionsCacheAt = 0;
+    try { localStorage.removeItem(SECTION_OPTIONS_LS_KEY); } catch (_e) {}
     state._settingsCache = null;
     state._settingsCacheAt = 0;
     state.dashboardData = null;
