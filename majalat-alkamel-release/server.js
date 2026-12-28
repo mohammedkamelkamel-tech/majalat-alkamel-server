@@ -11407,7 +11407,8 @@ function enqueueSectionBackgroundSync(sectionRow, { actorName = 'system', reason
     result: null
   });
 
-  setImmediate(async () => {
+  // Let the HTTP response flush before starting the synchronous filesystem traversal.
+  setTimeout(async () => {
     const startedAt = Date.now();
     try {
       if (!db || serverRuntime.restoreInProgress) {
@@ -11483,7 +11484,7 @@ function enqueueSectionBackgroundSync(sectionRow, { actorName = 'system', reason
         activeSectionSyncJobs.delete(secId);
       }
     }
-  });
+  }, 500);
 
   return jobId;
 }
