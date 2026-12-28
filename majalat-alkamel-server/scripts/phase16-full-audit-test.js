@@ -2955,7 +2955,7 @@ async function run() {
     assert.strictEqual(Number(syncRun2.json?.summary?.addedCount || 0), 0, 'Incremental rescan must add 0 items when disk is unchanged');
     assert.strictEqual(Number(syncRun2.json?.summary?.updatedCount || 0), 0, 'Incremental rescan must update 0 items when disk is unchanged');
     assert.ok(Number(syncRun2.json?.summary?.unchangedCount || 0) >= 1, `Expected unchangedCount >= 1 on incremental rescan, got ${JSON.stringify(syncRun2.json?.summary)}`);
-    assert.strictEqual(Boolean(syncRun2.json?.summary?.changed), false, 'Incremental rescan with zero disk changes must report changed === false (no DB rewrite)');
+    assert.strictEqual(Boolean(syncRun2.json?.summary?.changed), false, `Incremental rescan with zero disk changes must report changed === false (no DB rewrite), got ${JSON.stringify(syncRun2.json?.summary)}`);
 
     // 20b. Async background library sync job + live progress endpoint
     const asyncSyncStart = await httpRequest({
