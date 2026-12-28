@@ -93,7 +93,7 @@ const SEASON_PART_ONLY_RE = new RegExp(
 );
 
 const MEDIA_PREFIX_RE = /^(?:فيلم|فلم|افلام|أفلام|مسلسل|مسلسلات|انمي|أنمي|كرتون|كارتون|رسوم\s*متحركة|برنامج|برامج|وثائقي|وثائقيات|مسرحية|مسرحيه|movie|film|series|anime|program|show)\s+/i;
-const VIDEO_EXT_RE = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|mpg|mpeg|3gp|ogv)$/i;
+const VIDEO_EXT_RE = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|mpg|mpeg|3gp|ogv|rm|rmvb)$/i;
 const TRAILING_WEAK_TOKENS = new Set([
   'the', 'of', 'and', 'in', 'on', 'at', 'to', 'for', 'a', 'an', 'part', 'vol', 'vs', 'with',
   'في', 'من', 'على', 'عن', 'و', 'الجزء', 'جزء', 'الموسم', 'موسم'

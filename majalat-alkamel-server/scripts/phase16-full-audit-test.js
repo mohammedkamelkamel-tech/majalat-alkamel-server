@@ -3850,7 +3850,13 @@ async function run() {
     'Smart search must match noisy Arabic movie query to international title via shared synonyms'
   );
 
+  const scannerLib22 = require(path.join(repoRoot22, 'lib', 'scanner'));
   const tmpDir22 = createSafeTestTempDir('alkamel-phase16-posters-');
+  assert.strictEqual(
+    scannerLib22.isBlockedSystemPath(tmpDir22),
+    false,
+    `Phase 16 temp dir must never reside inside a blocked system path: ${tmpDir22}`
+  );
   const tmpDb22 = path.join(tmpDir22, 'magazine.db');
   const tmpMedia22 = path.join(tmpDir22, 'media');
   const seriesFolder22 = path.join(tmpMedia22, 'مسلسل الصحراء الكبرى (2026) [1080p]');
@@ -3878,10 +3884,13 @@ async function run() {
     dbPath: tmpDb22,
     backupsDir: path.join(tmpDir22, 'backups'),
     extraBackupDirs: [{ dir: tmpLegacyBackups22, label: 'مسار نسخ احتياطي سابق', includeSubdirs: true }],
+    uploadsDir: path.join(tmpDir22, 'uploads'),
     postersDir: path.join(tmpDir22, 'posters'),
+    themesDir: path.join(tmpDir22, 'themes'),
+    skipConfigFileSave: true,
     skipPidFile: true,
     disableSignalHandlers: true,
-    quiet: true,
+    silent: true,
     posterFetchAllowLocalhost: true,
     posterFetchProvider: async ({ cleaned, stage, query }) => {
       const q = String(cleaned?.coreTitle || '').toLowerCase();
@@ -4788,7 +4797,200 @@ async function run() {
       'admin.html must display clear post-restore disk sync status banner ("جاري التحقق من الأقراص" / "مكتمل") and poll status endpoint'
     );
 
-    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock, Codec Fallback, High-Speed Browsing, Backup Discovery, Symbol-Drift Subfolder Fallback & Auto Post-Restore Sync Verified');
+    // 22j. Overhaul Verification: path_norm Composite Index, Per-Path Scan Mutex, Streaming ZIP Restore + Auto-Rollback + WAL Cleanup, and Poster Modal Timeout Auto-Clear
+    const dbLib22 = require(path.join(repoRoot22, 'lib', 'db'));
+    const backupLib22 = require(path.join(repoRoot22, 'database', 'backup'));
+    const zipLib22 = require(path.join(repoRoot22, 'lib', 'zip-archive'));
+
+    assert.strictEqual(
+      dbLib22.normalizePathNorm('D:\\Movies\\2026 هندي@\\Kara (2026)'),
+      dbLib22.normalizePathNorm('d:/movies/2026 هندي/Kara (2026)'),
+      'normalizePathNorm must unify slashes, case, and decorative symbols like "@"'
+    );
+
+    // Per-path concurrency lock must prevent overlapping scans on the same path (even with symbol drift)
+    const lockTestPath = path.join(tmpDir22, 'mutex-folder', '2026 هندي');
+    const lock1 = scannerLib22.tryAcquirePathScanLock(lockTestPath, 'scan-1');
+    assert.strictEqual(lock1.acquired, true, 'First per-path mutex acquire must succeed');
+    const lock2 = scannerLib22.tryAcquirePathScanLock(`${lockTestPath}@`, 'scan-2');
+    assert.strictEqual(
+      lock2.acquired,
+      false,
+      'Per-path mutex must block overlapping scans on symbol-equivalent path'
+    );
+    scannerLib22.releasePathScanLock(lockTestPath, 'scan-1');
+    const lock3 = scannerLib22.tryAcquirePathScanLock(lockTestPath, 'scan-2');
+    assert.strictEqual(lock3.acquired, true, 'Per-path mutex must allow re-acquire after release');
+    scannerLib22.releasePathScanLock(lockTestPath, 'scan-2');
+
+    // Verify schema composite index, streaming ZIP restore, WAL sidecar cleanup, and automatic rollback on failure
+    const rbDir22 = path.join(tmpDir22, 'rollback-audit');
+    const rbBackups22 = path.join(rbDir22, 'backups');
+    const rbPosters22 = path.join(rbDir22, 'posters');
+    fs.mkdirSync(rbPosters22, { recursive: true });
+    const rbDbPath22 = path.join(rbDir22, 'magazine.db');
+    const rbDb = await dbLib22.createDatabase(rbDbPath22, path.join(repoRoot22, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'));
+    try {
+      const cols22 = rbDb.prepare('PRAGMA table_info(library_items)').all().map((c) => c.name);
+      assert.ok(cols22.includes('path_norm'), `library_items must include path_norm column, got ${JSON.stringify(cols22)}`);
+      const idxList22 = rbDb.prepare('PRAGMA index_list(library_items)').all().map((ix) => ix.name);
+      assert.ok(
+        idxList22.includes('idx_items_parent_path_norm_type'),
+        `library_items must include composite index idx_items_parent_path_norm_type, got ${JSON.stringify(idxList22)}`
+      );
+
+      // Seed DB with one section + poster image and export ZIP backup
+      rbDb.prepare(`INSERT INTO sections (name, section_type, content_mode, auto_scan_enabled, poster_path) VALUES (?, 'movies', 'auto', 0, ?)`).run('قسم النسخة الأصلية', 'orig.png');
+      fs.writeFileSync(path.join(rbPosters22, 'orig.png'), validPngBuf);
+      const zipSnap22 = backupLib22.createZipBackupSnapshot(rbDb, rbBackups22, { postersDir: rbPosters22, label: 'stream-test' });
+      const zipBuf22 = fs.readFileSync(zipSnap22.path);
+
+      const inspected22 = zipLib22.inspectZipDirectory(zipBuf22, { tolerant: true });
+      assert.ok(inspected22.entries.length >= 3 && inspected22.totalUncompressedBytes > 0, 'inspectZipDirectory must parse Central Directory metadata without full inflation');
+      const jsonMeta22 = inspected22.entries.find((e) => !e.isDir && /estra7ah\.json$/i.test(e.name));
+      assert.ok(jsonMeta22, 'inspectZipDirectory must locate db/estra7ah.json');
+      const extractedJson22 = await zipLib22.extractZipEntryBufferAsync(zipBuf22, jsonMeta22);
+      assert.ok(!extractedJson22.corrupt && extractedJson22.data.length > 20, 'extractZipEntryBufferAsync must extract single entry cleanly');
+
+      // Mutate live DB to a sentinel state before testing rollback
+      rbDb.prepare('DELETE FROM sections').run();
+      rbDb.prepare(`INSERT INTO sections (name, section_type, content_mode, auto_scan_enabled) VALUES (?, 'movies', 'manual', 0)`).run('قسم محمي قبل الفشل');
+      rbDb.persist(true);
+
+      // Trigger simulated failure mid-restore — automatic rollback MUST preserve 'قسم محمي قبل الفشل'
+      let rollbackThrown = null;
+      try {
+        await backupLib22.restoreZipBackupBufferAsync(rbDb, rbBackups22, zipBuf22, zipSnap22.name, {
+          postersDir: rbPosters22,
+          afterDbImportHook: async () => {
+            throw new Error('simulated mid-restore disk failure');
+          }
+        });
+      } catch (err) {
+        rollbackThrown = err;
+      }
+      assert.ok(rollbackThrown && rollbackThrown.rolledBack === true, `Failed restore must auto-rollback with rolledBack=true, got ${rollbackThrown}`);
+      const afterRollbackNames = rbDb.prepare('SELECT name FROM sections').all().map((r) => r.name);
+      assert.ok(
+        afterRollbackNames.includes('قسم محمي قبل الفشل'),
+        `Automatic rollback must restore pre-restore safety snapshot intact, got ${JSON.stringify(afterRollbackNames)}`
+      );
+
+      // Now run full streaming ZIP restore without fault injection & verify progress moves past 65% smoothly
+      const progressEvents22 = [];
+      const streamRestoreRes = await backupLib22.restoreZipBackupBufferAsync(rbDb, rbBackups22, zipBuf22, zipSnap22.name, {
+        postersDir: rbPosters22,
+        onProgress: (ev) => progressEvents22.push(ev)
+      });
+      assert.strictEqual(streamRestoreRes.ok, true);
+      assert.strictEqual(streamRestoreRes.streamingExtraction, true);
+      assert.ok(
+        progressEvents22.some((e) => e.stage === 'extract_images' && Number(e.percent) > 65),
+        `Streaming ZIP restore must advance progress smoothly past 65%, got ${JSON.stringify(progressEvents22)}`
+      );
+
+      // Verify WAL/SHM sidecar cleanup during restoreFromBuffer
+      fs.writeFileSync(`${rbDbPath22}-wal`, Buffer.from('stale-wal'));
+      fs.writeFileSync(`${rbDbPath22}-shm`, Buffer.from('stale-shm'));
+      rbDb.restoreFromBuffer(rbDb.exportBuffer());
+      assert.strictEqual(fs.existsSync(`${rbDbPath22}-wal`), false, 'restoreFromBuffer must clean up stale -wal sidecar file');
+      assert.strictEqual(fs.existsSync(`${rbDbPath22}-shm`), false, 'restoreFromBuffer must clean up stale -shm sidecar file');
+    } finally {
+      rbDb.close();
+    }
+
+    assert.ok(
+      freshAdminHtml22.includes('abortPendingPosterFetchSummary') &&
+      freshAdminHtml22.includes('clearPosterFetchPreviewWarning') &&
+      freshAdminHtml22.includes('posterFetchSummaryAbort'),
+      'admin.html must abort stale preview requests and hide preview timeout warnings when an active poster-fetch job starts or refresh succeeds'
+    );
+
+    // 22k. Legacy Video Formats Support (AVI, RM, RMVB, MPEG, MPG): Series Indexing, Episode Counting, Exact MIME + Range 206, Direct Download & Theme 3 Instant Fallback
+    const legacySeriesRoot22 = path.join(tmpDir22, 'legacy-video-series');
+    const legacyShowDir22 = path.join(legacySeriesRoot22, 'النمر المقنع');
+    const legacySeasonDir22 = path.join(legacyShowDir22, 'الموسم 1');
+    fs.mkdirSync(legacySeasonDir22, { recursive: true });
+    const aviHdr = Buffer.concat([Buffer.from('RIFF', 'ascii'), Buffer.alloc(4), Buffer.from('AVI ', 'ascii'), Buffer.alloc(128, 1)]);
+    const rmHdr = Buffer.concat([Buffer.from('.RMF', 'ascii'), Buffer.alloc(128, 2)]);
+    const rmvbHdr = Buffer.concat([Buffer.from('.RMF', 'ascii'), Buffer.alloc(128, 3)]);
+    const mpegHdr = Buffer.concat([Buffer.from([0x00, 0x00, 0x01, 0xba]), Buffer.alloc(128, 4)]);
+    const mpgHdr = Buffer.concat([Buffer.from([0x00, 0x00, 0x01, 0xb3]), Buffer.alloc(128, 5)]);
+    fs.writeFileSync(path.join(legacySeasonDir22, 'الحلقة 01.avi'), aviHdr);
+    fs.writeFileSync(path.join(legacySeasonDir22, 'الحلقة 02.rm'), rmHdr);
+    fs.writeFileSync(path.join(legacySeasonDir22, 'الحلقة 03.rmvb'), rmvbHdr);
+    fs.writeFileSync(path.join(legacySeasonDir22, 'الحلقة 04.mpeg'), mpegHdr);
+    fs.writeFileSync(path.join(legacySeasonDir22, 'الحلقة 05.mpg'), mpgHdr);
+
+    const legacySecRes22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'مسلسلات كلاسيكية (AVI/RM/MPEG)',
+        sectionType: 'series',
+        contentMode: 'auto',
+        autoScanEnabled: true,
+        scanPaths: [legacySeriesRoot22],
+        syncNow: true
+      })
+    });
+    assert.strictEqual(legacySecRes22.status, 201, `Legacy series section create failed: ${legacySecRes22.body}`);
+    const legacySecId22 = legacySecRes22.json.section.id;
+
+    const browseLegacySec = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${legacySecId22}` });
+    assert.strictEqual(browseLegacySec.status, 200);
+    const legacyShowCard = (browseLegacySec.json.items || []).find((it) => String(it.title || '').includes('النمر المقنع'));
+    assert.ok(legacyShowCard && Number(legacyShowCard.childCount || legacyShowCard.childrenCount || 0) >= 1, `Series folder must be indexed with season childCount >= 1, got ${JSON.stringify(legacyShowCard)}`);
+
+    const browseLegacyShow = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${legacySecId22}&itemId=${legacyShowCard.id}` });
+    assert.strictEqual(browseLegacyShow.status, 200);
+    const legacySeasonCard = (browseLegacyShow.json.items || []).find((it) => String(it.title || '').includes('الموسم 1'));
+    assert.ok(legacySeasonCard && Number(legacySeasonCard.childCount || legacySeasonCard.childrenCount || 0) === 5, `Season folder must count all 5 legacy video episodes (avi/rm/rmvb/mpeg/mpg), got ${JSON.stringify(legacySeasonCard)}`);
+
+    const browseLegacySeason = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${legacySecId22}&itemId=${legacySeasonCard.id}` });
+    assert.strictEqual(browseLegacySeason.status, 200);
+    const legacyEpisodes = (browseLegacySeason.json.items || []).filter((it) => it.type === 'video');
+    assert.strictEqual(legacyEpisodes.length, 5, `Expected all 5 episodes (.avi, .rm, .rmvb, .mpeg, .mpg) inside season folder, got ${JSON.stringify(legacyEpisodes.map((e) => ({ title: e.title, ext: e.extension })))}`);
+
+    const expectedLegacyMimes = {
+      '.avi': 'video/x-msvideo',
+      '.rm': 'application/vnd.rn-realmedia',
+      '.rmvb': 'application/vnd.rn-realmedia',
+      '.mpeg': 'video/mpeg',
+      '.mpg': 'video/mpeg'
+    };
+    for (const [ext, expectedMime] of Object.entries(expectedLegacyMimes)) {
+      const ep = legacyEpisodes.find((e) => String(e.extension || '').toLowerCase() === ext);
+      assert.ok(ep, `Missing indexed episode for extension ${ext}`);
+      assert.strictEqual(ep.browserCompatible, false, `${ext} episode must report browserCompatible=false`);
+      const rangeRes = await httpRequest({
+        port: p22,
+        reqPath: `/api/stream/${ep.id}`,
+        headers: { Range: 'bytes=0-15' }
+      });
+      assert.strictEqual(rangeRes.status, 206, `Expected HTTP 206 Partial Content for ${ext}, got ${rangeRes.status}`);
+      assert.strictEqual(String(rangeRes.headers['content-type'] || '').split(';')[0].trim(), expectedMime, `Expected Content-Type ${expectedMime} for ${ext}, got ${rangeRes.headers['content-type']}`);
+      assert.strictEqual(rangeRes.headers['accept-ranges'], 'bytes', `Expected Accept-Ranges: bytes for ${ext}`);
+      assert.strictEqual(rangeRes.headers['x-browser-compatible'], '0', `Expected X-Browser-Compatible: 0 for ${ext}`);
+
+      const dlRes = await httpRequest({ port: p22, reqPath: `/api/download/${ep.id}` });
+      assert.strictEqual(dlRes.status, 200, `Direct download must succeed for ${ext}, got ${dlRes.status}: ${dlRes.body}`);
+    }
+
+    const prismAppJs22k = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'app.js'), 'utf8');
+    assert.ok(
+      prismAppJs22k.includes('LEGACY_UNSUPPORTED_VIDEO_EXTS') &&
+      prismAppJs22k.includes('isLegacyBrowserIncompatibleMedia') &&
+      prismAppJs22k.includes('application/vnd.rn-realmedia') &&
+      prismAppJs22k.includes('video/x-msvideo') &&
+      prismAppJs22k.includes('video/mpeg') &&
+      prismAppJs22k.includes('canPlayType'),
+      'Theme 3 app.js must include instant compatibility detection for AVI, RM, RMVB, MPEG, MPG using canPlayType and MIME/extension checks'
+    );
+
+    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, Backup Discovery, Symbol-Drift Subfolder Fallback, Streaming ZIP Restore+Rollback, Indexing Mutex & Auto Post-Restore Sync Verified');
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

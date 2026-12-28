@@ -4502,8 +4502,33 @@
     if (b) b.style.display = 'none';
   }
 
+  function clearPosterFetchPreviewWarning(activeNote = '') {
+    const box = document.getElementById('pfSummaryBox');
+    if (box && box.dataset && box.dataset.previewError === '1') {
+      box.dataset.previewError = '';
+      box.innerHTML = activeNote
+        ? `<span style="color:#7dd3fc;">${esc(activeNote)}</span>`
+        : '';
+    }
+    const secSt = document.getElementById('pfSectionsStatus');
+    if (secSt && secSt.style.display !== 'none' && /تعذّر|تأخر|انتهت مهلة/.test(secSt.textContent || '')) {
+      setPosterFetchSectionsStatus('', false);
+    }
+  }
+
+  function abortPendingPosterFetchSummary() {
+    if (posterFetchSummaryAbort) {
+      try { posterFetchSummaryAbort.abort(); } catch (_e) {}
+      posterFetchSummaryAbort = null;
+    }
+  }
+
   function renderPosterFetchProgressUi(job) {
     if (!job) return;
+    if (!job.done) {
+      abortPendingPosterFetchSummary();
+      clearPosterFetchPreviewWarning('جاري تنفيذ مهمة جلب الصور في الخلفية...');
+    }
     const pct = Math.max(0, Math.min(100, Number(job.percent || 0)));
     const processed = Number(job.processed || 0);
     const total = Number(job.total || 0);
@@ -4628,6 +4653,7 @@
 
   const SECTION_OPTIONS_LS_KEY = 'alkamel_admin_sections_opts_v1';
   let posterFetchSummaryReqSeq = 0;
+  let posterFetchSummaryAbort = null;
   let posterFetchSectionsReqSeq = 0;
 
   function makeAdminSectionSlug(sec) {
@@ -4923,11 +4949,15 @@
   async function refreshPosterFetchSummary() {
     const box = document.getElementById('pfSummaryBox');
     if (!box) return;
+    abortPendingPosterFetchSummary();
     const reqId = ++posterFetchSummaryReqSeq;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    posterFetchSummaryAbort = controller;
     const target = getSelectedPosterSectionTarget();
     const fetchMode = getSelectedPosterFetchMode();
     updatePosterFetchModeUi();
     syncPosterFetchStartButtonState();
+    box.dataset.previewError = '';
     box.innerHTML = '<span style="color:#94a3b8;">جاري قراءة معاينة سريعة من فهرس القاعدة... (يمكنك الضغط على زر البدء مباشرةً)</span>';
     try {
       const params = new URLSearchParams();
@@ -4936,8 +4966,14 @@
       params.set('fetchMode', fetchMode);
       if (target.scope === 'section' && target.sectionSlug) params.set('sectionSlug', target.sectionSlug);
       if (target.scope === 'section' && target.sectionPath) params.set('sectionPath', target.sectionPath);
-      const res = await api(`/api/admin/posters/missing-summary?${params.toString()}`, { timeoutMs: 10000 });
+      const res = await api(`/api/admin/posters/missing-summary?${params.toString()}`, {
+        timeoutMs: 10000,
+        signal: controller ? controller.signal : undefined
+      });
       if (reqId !== posterFetchSummaryReqSeq) return;
+      if (posterFetchSummaryAbort === controller) posterFetchSummaryAbort = null;
+      box.dataset.previewError = '';
+      clearPosterFetchPreviewWarning('');
       const missing = Number(res.missingCount || 0);
       const strictMissing = Number(res.strictMissingCount ?? missing);
       const inherited = Number(res.inheritedCount || 0);
@@ -4980,9 +5016,16 @@
         syncPosterFetchStartButtonState();
       }
     } catch (err) {
+      if (posterFetchSummaryAbort === controller) posterFetchSummaryAbort = null;
       if (reqId !== posterFetchSummaryReqSeq) return;
+      if (controller && controller.signal && controller.signal.aborted) return;
+      if (activePosterFetchJobId) {
+        clearPosterFetchPreviewWarning('جاري تنفيذ مهمة جلب الصور في الخلفية...');
+        return;
+      }
       // Preview is optional — ALWAYS keep Start button enabled!
       syncPosterFetchStartButtonState();
+      box.dataset.previewError = '1';
       box.innerHTML = `
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
           <span style="color:#fbbf24;">تعذّر تحميل المعاينة السريعة (${esc(err.message || 'تأخر الرد')}) — يمكنك الضغط على زر البدء مباشرةً وسيتم الفحص والجلب في الخلفية.</span>
@@ -5019,6 +5062,8 @@
   }
 
   async function startAutoPosterFetch() {
+    abortPendingPosterFetchSummary();
+    clearPosterFetchPreviewWarning('تم إطلاق مهمة جلب الصور في الخلفية...');
     const startBtn = document.getElementById('pfStartBtn');
     const saveModeEl = document.getElementById('pfSaveMode');
     const wrap = document.getElementById('pfProgressWrap');

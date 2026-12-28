@@ -14,6 +14,10 @@ const { isBlockedSystemPath } = require('../lib/scanner');
 function createSafeTestTempDir(prefix = 'alkamel-test-') {
   const candidates = [];
 
+  if (process.env.ALKAMEL_TEST_TMP) {
+    candidates.push(path.resolve(process.env.ALKAMEL_TEST_TMP));
+  }
+
   if (process.platform === 'win32') {
     if (process.env.RUNNER_TEMP) {
       candidates.push(path.resolve(process.env.RUNNER_TEMP));
@@ -29,6 +33,7 @@ function createSafeTestTempDir(prefix = 'alkamel-test-') {
   }
 
   candidates.push(os.tmpdir());
+  candidates.push(path.resolve(__dirname, '..', 'runtime', '.test-tmp'));
 
   for (const base of candidates) {
     if (!base) continue;

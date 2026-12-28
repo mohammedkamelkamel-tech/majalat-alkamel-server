@@ -128,6 +128,7 @@ const {
   getMimeType,
   classifyFileExtension,
   normalizeDiskPath,
+  normalizePathNorm,
   canonicalPathKey,
   isPathInsideRoot,
   isBlockedSystemPath,
@@ -908,7 +909,7 @@ const ALLOWED_UPLOAD_EXTS = new Set([
   '.pdf', '.txt', '.md', '.csv', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
   '.zip', '.rar', '.7z', '.apk',
   '.mp3', '.m4a', '.wav', '.ogg', '.aac',
-  '.mp4', '.webm', '.mov', '.m4v'
+  '.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.rm', '.rmvb', '.mpg', '.mpeg'
 ]);
 
 function saveUploadedItemFile(dataUrl, originalName = '') {
@@ -929,7 +930,9 @@ function saveUploadedItemFile(dataUrl, originalName = '') {
     const mimeToExt = {
       'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif',
       'application/pdf': '.pdf', 'text/plain': '.txt', 'application/zip': '.zip',
-      'video/mp4': '.mp4', 'video/webm': '.webm', 'audio/mpeg': '.mp3', 'audio/ogg': '.ogg'
+      'video/mp4': '.mp4', 'video/webm': '.webm', 'video/x-msvideo': '.avi', 'video/mpeg': '.mpeg',
+      'application/vnd.rn-realmedia': '.rm', 'video/vnd.rn-realvideo': '.rmvb',
+      'audio/mpeg': '.mp3', 'audio/ogg': '.ogg'
     };
     ext = mimeToExt[mime] || '';
   }
@@ -5958,23 +5961,33 @@ function handleItemStream(req, res, videoIndex = null) {
     res.setHeader('Content-Range', `bytes ${parsed.start}-${parsed.end}/${totalSize}`);
     res.setHeader('Content-Length', parsed.chunkLength);
     if (req.method === 'HEAD') return res.end();
-    return pipeWithOptionalThrottle(
-      fs.createReadStream(filePath, { start: parsed.start, end: parsed.end, highWaterMark: readHwm }),
-      res,
-      req,
-      rateKbps
-    );
+    try {
+      return pipeWithOptionalThrottle(
+        fs.createReadStream(filePath, { start: parsed.start, end: parsed.end, highWaterMark: readHwm }),
+        res,
+        req,
+        rateKbps
+      );
+    } catch (_streamErr) {
+      if (!res.headersSent) return res.status(404).end();
+      return res.end();
+    }
   }
 
   res.status(200);
   res.setHeader('Content-Length', totalSize);
   if (req.method === 'HEAD' || totalSize === 0) return res.end();
-  return pipeWithOptionalThrottle(
-    fs.createReadStream(filePath, { highWaterMark: readHwm }),
-    res,
-    req,
-    rateKbps
-  );
+  try {
+    return pipeWithOptionalThrottle(
+      fs.createReadStream(filePath, { highWaterMark: readHwm }),
+      res,
+      req,
+      rateKbps
+    );
+  } catch (_streamErr) {
+    if (!res.headersSent) return res.status(404).end();
+    return res.end();
+  }
 }
 
 function handleItemDownload(req, res, videoIndex = null) {
@@ -9239,6 +9252,8 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     });
   }
 
+  let pendingPostRestoreContinuation = null;
+
   const executeRestorePipeline = async () => {
     let watchdogTimer = null;
     const timeoutPromise = new Promise((_resolve, reject) => {
@@ -9425,7 +9440,6 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     }
   };
 
-  let pendingPostRestoreContinuation = null;
   const releaseRestoreLock = () => {
     if (db && typeof db.endRestoreFreeze === 'function') {
       db.endRestoreFreeze();
@@ -12087,20 +12101,21 @@ app.post('/api/admin/items', requireAdminAuth, (req, res) => {
     : String(altTitlesRaw || '').trim().slice(0, 500);
 
   const nowMs = Date.now();
+  const pathNorm = fullPath ? normalizePathNorm(fullPath) : '';
   let created = null;
   const insertItemTx = db.transaction(() => {
     const inserted = db.prepare(`
       INSERT INTO library_items (
         section_id, parent_item_id, source_type, item_type, title, custom_title, alt_titles, subtitle,
-        description, article_body, full_path, external_url, raw_name, custom_poster_path,
+        description, article_body, full_path, path_norm, external_url, raw_name, custom_poster_path,
         file_size, mime_type, extension, category, release_year,
         is_featured, featured_order, is_exclusive,
         stream_speed_kbps, download_speed_kbps,
         created_by_user_id, disk_mtime_ms, latest_activity_ms
-      ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, 'manual', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sectionId, parentItemId, itemType, title, altTitlesStr, subtitle,
-      description, articleBody, fullPath, externalUrl, path.basename(fullPath || title), customPoster,
+      description, articleBody, fullPath, pathNorm, externalUrl, path.basename(fullPath || title), customPoster,
       fileSize, mimeType, extension, category, releaseYear,
       isFeatured, featuredOrder, isExclusive,
       itemStreamSpeedKbps, itemDownloadSpeedKbps,
@@ -12318,11 +12333,12 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
 
   let sec = null;
   let updated = null;
+  const nextPathNorm = fullPath ? normalizePathNorm(fullPath) : '';
   const updateItemTx = db.transaction(() => {
     db.prepare(`
       UPDATE library_items SET
         section_id = ?, custom_title = ?, alt_titles = ?, subtitle = ?, description = ?, article_body = ?,
-        full_path = ?, external_url = ?, custom_poster_path = ?, disk_poster_path = ?, media_assets_json = ?,
+        full_path = ?, path_norm = ?, external_url = ?, custom_poster_path = ?, disk_poster_path = ?, media_assets_json = ?,
         selected_video_path = ?, selected_subtitle_path = ?, selected_poster_path = ?,
         file_size = ?, mime_type = ?, extension = ?, category = ?, release_year = ?,
         is_featured = ?, featured_order = ?, is_exclusive = ?, is_hidden = ?,
@@ -12330,7 +12346,7 @@ app.put('/api/admin/items/:id', requireAdminAuth, (req, res) => {
       WHERE id = ?
     `).run(
       targetSectionId, customTitle, nextAltTitles, subtitle, description, articleBody,
-      fullPath, externalUrl, poster, diskPosterPath, mediaAssetsJson,
+      fullPath, nextPathNorm, externalUrl, poster, diskPosterPath, mediaAssetsJson,
       selectedVideoPath, selectedSubtitlePath, selectedPosterPath,
       fileSize, mimeType, extension, nextCategory, nextReleaseYear,
       isFeatured, featuredOrder, isExclusive, isHidden,
@@ -12963,6 +12979,17 @@ function syncLibraryPathsFromSections() {
 }
 
 async function startServer(options = {}) {
+  // Reset module-level runtime caches & job maps cleanly on each start (important for tests & restarts)
+  try { invalidateQueryCache(); } catch (_e) { /* ignore */ }
+  try { invalidateSearchCache(); } catch (_e) { /* ignore */ }
+  try { clearImageMetaCache(); } catch (_e) { /* ignore */ }
+  posterFetchJobs.clear();
+  activePosterFetchJobId = '';
+  restoreProgressJobs.clear();
+  serverRuntime.restoreInProgress = false;
+  serverRuntime.activeRestoreJobId = '';
+  serverRuntime.activeRestoreToken = '';
+
   // Reload centralized config on each start so manual edits to server.config.json always apply
   const freshConfig = loadConfig();
   const bindRes = resolveBindHost(freshConfig.server.bindAddress, freshConfig.server.autoFallbackBind);

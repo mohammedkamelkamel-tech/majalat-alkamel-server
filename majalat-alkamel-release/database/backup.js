@@ -3,7 +3,15 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { isZipBuffer, createZipBuffer, readZipEntries, readZipEntriesAsync } = require('../lib/zip-archive');
+const {
+  isZipBuffer,
+  createZipBuffer,
+  readZipEntries,
+  readZipEntriesAsync,
+  inspectZipDirectory,
+  extractZipEntryBufferAsync
+} = require('../lib/zip-archive');
+const { normalizePathNorm } = require('../lib/db');
 
 const BACKUP_FILE_EXT_RE = /\.(db|zip|sqlite|sqlite3|bak)$/i;
 const SAFE_BACKUP_NAME_RE = /^[^<>:"/\\|?*\u0000-\u001F\u007F]{3,220}\.(db|zip|sqlite|sqlite3|bak)$/i;
@@ -1027,7 +1035,7 @@ const SKIP_SUBTREE_KEYS = new Set([
   'reports', 'stats', 'statistics', 'analytics', 'meta', 'metadata', 'schema', 'version', 'migrations'
 ]);
 
-const MEDIA_OR_DOC_FILE_EXT_RE = /\.(mp4|mkv|webm|avi|mov|flv|wmv|m4v|mpg|mpeg|3gp|ts|mp3|wav|ogg|m4a|flac|aac|wma|opus|pdf|zip|rar|7z|tar|gz|apk|exe|msi|iso|dmg|jpg|jpeg|png|webp|gif|bmp|svg|txt|rtf|doc|docx|xls|xlsx|ppt|pptx|epub|srt|vtt|ass)$/i;
+const MEDIA_OR_DOC_FILE_EXT_RE = /\.(mp4|mkv|webm|avi|mov|flv|wmv|m4v|ogv|mpg|mpeg|3gp|ts|m2ts|rm|rmvb|mp3|wav|ogg|m4a|flac|aac|wma|opus|pdf|zip|rar|7z|tar|gz|apk|exe|msi|iso|dmg|jpg|jpeg|png|webp|gif|bmp|svg|txt|rtf|doc|docx|xls|xlsx|ppt|pptx|epub|srt|vtt|ass)$/i;
 
 function isFuzzySectionCollectionKey(keyLower) {
   if (!keyLower) return false;
@@ -1905,12 +1913,12 @@ function importEstra7ahJsonIntoDb(db, normalized, imageMapsInput) {
       const insertItem = db.prepare(`
         INSERT INTO library_items (
           section_id, parent_item_id, source_type, item_type, title, custom_title, subtitle,
-          description, article_body, full_path, external_url, relative_path, raw_name,
+          description, article_body, full_path, path_norm, external_url, relative_path, raw_name,
           custom_poster_path, gradient, icon, file_size, mime_type, extension,
           views, category, release_year, title_norm, search_text_norm,
           is_featured, featured_order, is_exclusive, is_hidden,
           stream_speed_kbps, download_speed_kbps
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       const pendingItemParents = [];
@@ -1948,7 +1956,7 @@ function importEstra7ahJsonIntoDb(db, normalized, imageMapsInput) {
         if (!['folder', 'movie', 'video', 'article', 'audio', 'download', 'image', 'link'].includes(itemType)) {
           if (externalUrl) itemType = 'link';
           else if (articleBody) itemType = 'article';
-          else if (/\.(mp4|mkv|webm|avi|mov)$/i.test(fullPath)) itemType = 'video';
+          else if (/\.(mp4|mkv|webm|avi|mov|m4v|ogv|ts|m2ts|flv|wmv|mpg|mpeg|3gp|rm|rmvb)$/i.test(fullPath)) itemType = 'video';
           else if (/\.(mp3|wav|ogg|m4a|flac)$/i.test(fullPath)) itemType = 'audio';
           else if (/\.(jpg|jpeg|png|webp|gif)$/i.test(fullPath)) itemType = 'image';
           else itemType = isExt ? 'link' : 'movie';
@@ -1974,6 +1982,7 @@ function importEstra7ahJsonIntoDb(db, normalized, imageMapsInput) {
 
         const titleNorm = normalizeTextNorm(customTitle || title);
         const searchNorm = normalizeTextNorm([title, customTitle, subtitle, description, category, releaseYear || ''].join(' '));
+        const pathNorm = fullPath ? normalizePathNorm(fullPath) : '';
 
         const info = insertItem.run(
           secId,
@@ -1986,6 +1995,7 @@ function importEstra7ahJsonIntoDb(db, normalized, imageMapsInput) {
           description,
           articleBody,
           fullPath,
+          pathNorm,
           externalUrl,
           relativePath,
           rawName,
@@ -2829,55 +2839,245 @@ async function writeFileIfChangedStreaming(destPath, dataBuf) {
   return { skippedUnchanged: false, written: true };
 }
 
+const DISK_SPACE_SAFETY_MARGIN_BYTES = 10 * 1024 * 1024; // 10 MB headroom
+
+async function checkSufficientDiskSpace(targetDir, requiredBytes = 0) {
+  const needed = Math.max(0, Number(requiredBytes) || 0) + DISK_SPACE_SAFETY_MARGIN_BYTES;
+  if (!targetDir || typeof fs.promises.statfs !== 'function') {
+    return { ok: true, checked: false, requiredBytes: needed, availableBytes: null };
+  }
+  let probeDir = path.resolve(targetDir);
+  while (probeDir && !fs.existsSync(probeDir)) {
+    const parent = path.dirname(probeDir);
+    if (!parent || parent === probeDir) break;
+    probeDir = parent;
+  }
+  try {
+    const stats = await fs.promises.statfs(probeDir);
+    const bavail = Number(stats.bavail ?? stats.bfree ?? 0);
+    const bsize = Number(stats.bsize ?? stats.frsize ?? 4096);
+    if (!Number.isFinite(bavail) || !Number.isFinite(bsize) || bsize <= 0) {
+      return { ok: true, checked: false, requiredBytes: needed, availableBytes: null };
+    }
+    const availableBytes = bavail * bsize;
+    if (availableBytes < needed) {
+      const availMb = Math.max(0, Math.floor(availableBytes / (1024 * 1024)));
+      const needMb = Math.max(1, Math.ceil(needed / (1024 * 1024)));
+      throw new Error(`المساحة المتاحة على القرص غير كافية للاستعادة (المتاح: ${availMb} MB، المطلوب تقريباً: ${needMb} MB).`);
+    }
+    return { ok: true, checked: true, requiredBytes: needed, availableBytes };
+  } catch (err) {
+    if (err && /المساحة المتاحة/.test(String(err.message || ''))) {
+      throw err;
+    }
+    return { ok: true, checked: false, requiredBytes: needed, availableBytes: null };
+  }
+}
+
+function rollbackDatabaseFromSafetySnapshot(db, safetySnapshot) {
+  if (!db || !safetySnapshot || !safetySnapshot.path) {
+    return { rolledBack: false, reason: 'no_snapshot' };
+  }
+  try {
+    if (!fs.existsSync(safetySnapshot.path)) {
+      return { rolledBack: false, reason: 'snapshot_missing' };
+    }
+    const safetyBuf = fs.readFileSync(safetySnapshot.path);
+    if (typeof db.restoreFromBuffer === 'function') {
+      db.restoreFromBuffer(safetyBuf);
+      return { rolledBack: true, safetyBackupName: safetySnapshot.name };
+    }
+    return { rolledBack: false, reason: 'no_restore_method' };
+  } catch (rbErr) {
+    return { rolledBack: false, reason: rbErr && rbErr.message ? rbErr.message : String(rbErr) };
+  }
+}
+
+function collectZipMediaMetadata(dirEntries) {
+  const imageHintSets = {
+    secsImages: new Set(),
+    secsStems: new Set(),
+    extsImages: new Set(),
+    extsStems: new Set()
+  };
+  const posterEntries = [];
+  const announcementEntries = [];
+  const bannerEntries = [];
+  const avatarEntries = [];
+  const plannedMaps = {
+    posters: new Map(),
+    announcements: new Map(),
+    banners: new Map(),
+    avatars: new Map()
+  };
+  const seenKeys = new Set();
+  let skippedFiles = 0;
+
+  for (const entry of dirEntries) {
+    if (entry.isDir) continue;
+    if (isUnsafeZipEntryPath(entry.name)) {
+      skippedFiles++;
+      continue;
+    }
+    const lowerPath = String(entry.name || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    const isAnnFolder = /(^|\/)(announcements|uploads\/announcements)\//i.test(lowerPath);
+    const isBannerFolder = /(^|\/)(banners|uploads\/banners)\//i.test(lowerPath);
+    const isAvatarFolder = /(^|\/)(avatars|uploads\/avatars)\//i.test(lowerPath);
+    const isPosterFolder = /(^|\/)(secsimag|extsimage|posters|uploads\/posters)\//i.test(lowerPath);
+    if (!isAnnFolder && !isBannerFolder && !isAvatarFolder && !isPosterFolder) continue;
+
+    if (entry.corrupt || (entry.uncompressedSize === 0 && entry.compressedSize === 0)) {
+      skippedFiles++;
+      continue;
+    }
+
+    const safeFileName = sanitizeImageBaseName(entry.name);
+    if (!safeFileName) {
+      skippedFiles++;
+      continue;
+    }
+
+    const lowerFile = safeFileName.toLowerCase();
+    const stem = lowerFile.replace(/\.[^.]+$/, '');
+    const normStem = normalizeTextNorm(stem);
+
+    if (isAnnFolder) {
+      if (seenKeys.has(`announcements:${lowerFile}`)) continue;
+      seenKeys.add(`announcements:${lowerFile}`);
+      plannedMaps.announcements.set(lowerFile, safeFileName);
+      announcementEntries.push({ bucket: 'announcements', safeFileName, meta: entry });
+    } else if (isBannerFolder) {
+      if (seenKeys.has(`banners:${lowerFile}`)) continue;
+      seenKeys.add(`banners:${lowerFile}`);
+      plannedMaps.banners.set(lowerFile, safeFileName);
+      bannerEntries.push({ bucket: 'banners', safeFileName, meta: entry });
+    } else if (isAvatarFolder) {
+      if (seenKeys.has(`avatars:${lowerFile}`)) continue;
+      seenKeys.add(`avatars:${lowerFile}`);
+      plannedMaps.avatars.set(lowerFile, safeFileName);
+      avatarEntries.push({ bucket: 'avatars', safeFileName, meta: entry });
+    } else {
+      if (/(^|\/)secsimag\//i.test(lowerPath)) {
+        imageHintSets.secsImages.add(lowerFile);
+        if (stem) imageHintSets.secsStems.add(stem);
+        if (normStem) imageHintSets.secsStems.add(normStem);
+      }
+      if (/(^|\/)extsimage\//i.test(lowerPath)) {
+        imageHintSets.extsImages.add(lowerFile);
+        if (stem) imageHintSets.extsStems.add(stem);
+        if (normStem) imageHintSets.extsStems.add(normStem);
+      }
+      if (seenKeys.has(`posters:${lowerFile}`)) continue;
+      seenKeys.add(`posters:${lowerFile}`);
+      plannedMaps.posters.set(lowerFile, safeFileName);
+      posterEntries.push({ bucket: 'posters', safeFileName, meta: entry });
+    }
+  }
+
+  return {
+    imageHintSets,
+    posterEntries,
+    announcementEntries,
+    bannerEntries,
+    avatarEntries,
+    plannedMaps,
+    skippedFiles
+  };
+}
+
+function appendFallbackAnnouncementAndBannerMetadata(normalizedJson, mediaMeta) {
+  if (!normalizedJson) return;
+  const posterByLower = new Map();
+  for (const p of mediaMeta.posterEntries) {
+    posterByLower.set(p.safeFileName.toLowerCase(), p);
+  }
+  for (const ann of normalizedJson.popupAnnouncements || []) {
+    const imgRaw = pickFirstString(ann, ['image_path', 'imagePath', 'image', 'imageUrl', 'image_url'], '');
+    if (!imgRaw) continue;
+    const base = sanitizeImageBaseName(String(imgRaw).split(/[?#]/)[0]);
+    if (!base) continue;
+    const low = base.toLowerCase();
+    if (!mediaMeta.plannedMaps.announcements.has(low) && posterByLower.has(low)) {
+      const src = posterByLower.get(low);
+      mediaMeta.plannedMaps.announcements.set(low, src.safeFileName);
+      mediaMeta.announcementEntries.push({ bucket: 'announcements', safeFileName: src.safeFileName, meta: src.meta });
+    }
+  }
+  for (const slide of normalizedJson.promoBanners || []) {
+    const imgRaw = pickFirstString(slide, ['image_path', 'imagePath', 'image', 'imageUrl', 'image_url'], '');
+    if (!imgRaw) continue;
+    const base = sanitizeImageBaseName(String(imgRaw).split(/[?#]/)[0]);
+    if (!base) continue;
+    const low = base.toLowerCase();
+    if (!mediaMeta.plannedMaps.banners.has(low) && posterByLower.has(low)) {
+      const src = posterByLower.get(low);
+      mediaMeta.plannedMaps.banners.set(low, src.safeFileName);
+      mediaMeta.bannerEntries.push({ bucket: 'banners', safeFileName: src.safeFileName, meta: src.meta });
+    }
+  }
+}
+
 /**
- * Non-blocking async ZIP backup restore with real-time progress reporting:
- * 1. Parses & validates archive asynchronously (non-blocking zlib.inflateRaw)
- * 2. Captures (or reuses) single-write pre-restore safety snapshot
- * 3. Runs batched SQLite DB transaction / atomic swap FIRST
- * 4. Extracts SecsImag/, ExtsImage/, announcements/, banners/ & avatars/ via streaming writes, skipping byte-identical files
+ * Non-blocking streaming async ZIP backup restore with real-time progress reporting & automatic rollback:
+ * 1. Pre-flight Central Directory inspection (zero bulk decompression RAM) + disk space verification
+ * 2. Inflates ONLY JSON / SQLite metadata entries first and validates them before touching live DB
+ * 3. Captures (or reuses) single-write pre-restore safety snapshot
+ * 4. Runs batched SQLite DB transaction / atomic swap (with WAL/SHM sidecar cleanup)
+ * 5. Stream-extracts each image entry ONE BY ONE (extract -> validate -> write -> release buffer),
+ *    updating progress smoothly 65% -> 92% so it never stalls at 65%
+ * 6. Automatically rolls back magazine.db from safety snapshot if any unexpected failure occurs mid-restore
  */
 async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 'upload.zip', options = {}) {
   const report = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const t0 = Date.now();
-  report({ stage: 'parse', percent: 10, message: 'جاري فك ضغط وفحص ملف النسخة الاحتياطية...' });
+  report({ stage: 'parse', percent: 8, message: 'جاري فحص الفهرس المركزي للأرشيف والتحقق من المساحة المتاحة...' });
   await yieldEventLoopTick();
 
-  const entries = await readZipEntriesAsync(buffer, {
-    tolerant: true,
-    onProgress: ({ processed, total }) => {
-      const pct = total > 0 ? (10 + Math.round((processed / total) * 11)) : 15;
-      report({
-        stage: 'parse',
-        percent: Math.min(21, pct),
-        processed,
-        total,
-        message: `جاري فك ضغط وفحص الأرشيف (${processed} / ${total})...`
-      });
-    }
-  });
-  if (entries.length === 0) {
+  const inspected = inspectZipDirectory(buffer, { tolerant: true });
+  const dirEntries = inspected.entries || [];
+  if (dirEntries.length === 0) {
     throw new Error('أرشيف ZIP فارغ ولا يحتوي على بيانات للاستعادة.');
   }
 
-  let jsonEntry = entries.find((e) => !e.isDir && /(^|\/)db\/estra7ah\.json$/i.test(e.name))
-    || entries.find((e) => !e.isDir && /(^|\/)estra7ah\.json$/i.test(e.name));
+  const { postersDir, uploadsDir, announcementsDir, bannersDir, avatarsDir } = resolveRestoreTargetDirs(options);
+  const spaceCheckDir = uploadsDir || postersDir || backupsDir || (db && db._filePath ? path.dirname(db._filePath) : '');
+  await checkSufficientDiskSpace(spaceCheckDir, inspected.totalUncompressedBytes);
 
-  const sqliteEntry = entries.find((e) =>
-    !e.isDir &&
-    !e.corrupt &&
-    /\.(db|sqlite|sqlite3)$/i.test(e.name) &&
-    e.data.length >= 100 &&
-    e.data.subarray(0, 16).equals(SQLITE_HEADER)
-  );
+  report({
+    stage: 'parse',
+    percent: 16,
+    processed: dirEntries.length,
+    total: dirEntries.length,
+    message: `تم التحقق من فهرس الأرشيف (${dirEntries.length} ملف) — جاري قراءة بيانات القاعدة...`
+  });
+  await yieldEventLoopTick();
+
+  const jsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/estra7ah\.json$/i.test(e.name))
+    || dirEntries.find((e) => !e.isDir && /(^|\/)estra7ah\.json$/i.test(e.name));
+  const annJsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/announcements\.json$/i.test(e.name))
+    || dirEntries.find((e) => !e.isDir && /(^|\/)announcements\.json$/i.test(e.name));
+  const notifJsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/notifications\.json$/i.test(e.name))
+    || dirEntries.find((e) => !e.isDir && /(^|\/)notifications\.json$/i.test(e.name));
+  const sqliteCandidateMetas = dirEntries.filter((e) => !e.isDir && !e.corrupt && /\.(db|sqlite|sqlite3)$/i.test(e.name));
+
+  let jsonEntry = jsonMeta ? await extractZipEntryBufferAsync(buffer, jsonMeta, { tolerant: true }) : null;
+  let sqliteEntry = null;
+  for (const cand of sqliteCandidateMetas) {
+    const extracted = await extractZipEntryBufferAsync(buffer, cand, { tolerant: true });
+    if (!extracted.corrupt && extracted.data.length >= 100 && extracted.data.subarray(0, 16).equals(SQLITE_HEADER)) {
+      sqliteEntry = extracted;
+      break;
+    }
+  }
 
   if (!jsonEntry && !sqliteEntry) {
     throw new Error('أرشيف ZIP غير صالح: لم يتم العثور على db/estra7ah.json أو قاعدة بيانات SQLite سليمة داخل الأرشيف.');
   }
 
-  const media = collectZipMediaEntries(entries);
+  const media = collectZipMediaMetadata(dirEntries);
   let skippedFiles = media.skippedFiles;
 
-  report({ stage: 'validate', percent: 22, message: 'جاري تحليل الأقسام والعناصر والإشعارات والتحقق من سلامتها...' });
+  report({ stage: 'validate', percent: 24, message: 'جاري تحليل الأقسام والعناصر والإشعارات والتحقق من سلامتها...' });
   await yieldEventLoopTick();
 
   let normalizedJson = null;
@@ -2890,9 +3090,12 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
     } else {
       const parsedJson = parseEstra7ahJsonBuffer(jsonEntry.data);
       normalizedJson = normalizeIncomingPayload(parsedJson, media.imageHintSets);
-      const { skippedAux } = mergeAuxiliaryNotificationFiles(entries, normalizedJson);
+      const auxEntries = [];
+      if (annJsonMeta) auxEntries.push(await extractZipEntryBufferAsync(buffer, annJsonMeta, { tolerant: true }));
+      if (notifJsonMeta) auxEntries.push(await extractZipEntryBufferAsync(buffer, notifJsonMeta, { tolerant: true }));
+      const { skippedAux } = mergeAuxiliaryNotificationFiles(auxEntries, normalizedJson);
       skippedFiles += skippedAux;
-      appendFallbackAnnouncementAndBannerCopies(normalizedJson, media);
+      appendFallbackAnnouncementAndBannerMetadata(normalizedJson, media);
 
       const totalMapped =
         normalizedJson.sections.length +
@@ -2933,134 +3136,172 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
   report({ stage: 'import_db', percent: 50, message: 'جاري إدراج الأقسام والإشعارات والإعلانات في قاعدة البيانات (دفعة واحدة)...' });
   await yieldEventLoopTick();
 
-  const { postersDir, announcementsDir, bannersDir, avatarsDir } = resolveRestoreTargetDirs(options);
   let restoreDetails = {};
   let finalSizeBytes = buffer.length;
-
-  if (normalizedJson) {
-    const plannedForImport = {
-      posters: postersDir ? media.plannedMaps.posters : new Map(),
-      announcements: announcementsDir ? media.plannedMaps.announcements : new Map(),
-      banners: bannersDir ? media.plannedMaps.banners : new Map()
-    };
-    restoreDetails = importEstra7ahJsonIntoDb(db, normalizedJson, plannedForImport);
-    try {
-      finalSizeBytes = (db._filePath && fs.existsSync(db._filePath))
-        ? fs.statSync(db._filePath).size
-        : buffer.length;
-    } catch (_szErr) {
-      finalSizeBytes = buffer.length;
-    }
-  } else if (sqliteEntry) {
-    const sqlRes = db.restoreFromBuffer(sqliteEntry.data);
-    finalSizeBytes = sqlRes.sizeBytes;
-    const totalSecs = safeCount(db, 'sections');
-    const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
-    const subSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
-    const notificationStats = computeNotificationStatsFromDb(db);
-    restoreDetails = {
-      restoredSqliteEntry: sqliteEntry.name,
-      sectionsCount: totalSecs,
-      rootSectionsCount: rootSecs,
-      subSectionsCount: subSecs,
-      itemsCount: safeCount(db, 'library_items'),
-      orphanItemsCount: 0,
-      orphanSectionCreated: false,
-      liveChannelsCount: safeCount(db, 'live_channels'),
-      newsItemsCount: safeCount(db, 'news_items'),
-      popupAnnouncementsCount: notificationStats.totalAnnouncements,
-      promoBannersCount: notificationStats.promoBannersCount,
-      notificationsCount: notificationStats.totalNotifications,
-      notificationStats
-    };
-  }
-
-  // Per-file async image extraction across posters, announcements, banners & avatars
-  // Updates processed/total after EVERY extracted file so progress never freezes at 65% (0 / N)
-  const extractQueue = [];
-  if (postersDir) {
-    for (const img of media.posterEntries) extractQueue.push({ ...img, targetDir: postersDir });
-  }
-  if (announcementsDir) {
-    for (const img of media.announcementEntries) extractQueue.push({ ...img, targetDir: announcementsDir });
-  }
-  if (bannersDir) {
-    for (const img of media.bannerEntries) extractQueue.push({ ...img, targetDir: bannersDir });
-  }
-  if (avatarsDir && Array.isArray(media.avatarEntries)) {
-    for (const img of media.avatarEntries) extractQueue.push({ ...img, targetDir: avatarsDir });
-  }
+  let dbMutated = false;
 
   let imagesRestored = 0;
   let imagesWritten = 0;
   let imagesSkippedUnchanged = 0;
   let announcementImagesRestored = 0;
   let bannerImagesRestored = 0;
-  let failedImageWrites = 0;
-  let lastWriteErrorMsg = '';
 
-  if (extractQueue.length > 0) {
-    const dirsToEnsure = new Set(extractQueue.map((q) => q.targetDir));
-    for (const d of dirsToEnsure) {
+  try {
+    if (normalizedJson) {
+      const plannedForImport = {
+        posters: postersDir ? media.plannedMaps.posters : new Map(),
+        announcements: announcementsDir ? media.plannedMaps.announcements : new Map(),
+        banners: bannersDir ? media.plannedMaps.banners : new Map()
+      };
+      dbMutated = true;
+      restoreDetails = importEstra7ahJsonIntoDb(db, normalizedJson, plannedForImport);
       try {
-        await fs.promises.mkdir(d, { recursive: true });
-      } catch (mkdirErr) {
-        const msg = `تعذر إنشاء مجلد استخراج الصور (${path.basename(d)}): ${mkdirErr.message}`;
-        report({ stage: 'error', percent: 65, processed: 0, total: extractQueue.length, message: msg, done: true, error: msg });
+        finalSizeBytes = (db._filePath && fs.existsSync(db._filePath))
+          ? fs.statSync(db._filePath).size
+          : buffer.length;
+      } catch (_szErr) {
+        finalSizeBytes = buffer.length;
+      }
+    } else if (sqliteEntry) {
+      dbMutated = true;
+      const sqlRes = db.restoreFromBuffer(sqliteEntry.data);
+      finalSizeBytes = sqlRes.sizeBytes;
+      const totalSecs = safeCount(db, 'sections');
+      const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
+      const subSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
+      const notificationStats = computeNotificationStatsFromDb(db);
+      restoreDetails = {
+        restoredSqliteEntry: sqliteEntry.name,
+        sectionsCount: totalSecs,
+        rootSectionsCount: rootSecs,
+        subSectionsCount: subSecs,
+        itemsCount: safeCount(db, 'library_items'),
+        orphanItemsCount: 0,
+        orphanSectionCreated: false,
+        liveChannelsCount: safeCount(db, 'live_channels'),
+        newsItemsCount: safeCount(db, 'news_items'),
+        popupAnnouncementsCount: notificationStats.totalAnnouncements,
+        promoBannersCount: notificationStats.promoBannersCount,
+        notificationsCount: notificationStats.totalNotifications,
+        notificationStats
+      };
+    }
+
+    // Optional test/fault-injection hook for verifying automatic rollback behavior
+    if (typeof options.afterDbImportHook === 'function') {
+      await options.afterDbImportHook({ db, safetySnapshot, restoreDetails });
+    }
+
+    // True streaming entry-by-entry extraction: inflates & writes ONE image at a time,
+    // immediately releasing each buffer and updating progress 65% -> 92% after every file
+    const extractQueue = [];
+    if (postersDir) {
+      for (const img of media.posterEntries) extractQueue.push({ ...img, targetDir: postersDir });
+    }
+    if (announcementsDir) {
+      for (const img of media.announcementEntries) extractQueue.push({ ...img, targetDir: announcementsDir });
+    }
+    if (bannersDir) {
+      for (const img of media.bannerEntries) extractQueue.push({ ...img, targetDir: bannersDir });
+    }
+    if (avatarsDir && Array.isArray(media.avatarEntries)) {
+      for (const img of media.avatarEntries) extractQueue.push({ ...img, targetDir: avatarsDir });
+    }
+
+    let failedImageWrites = 0;
+    let validAttemptedImages = 0;
+    let lastWriteErrorMsg = '';
+
+    if (extractQueue.length > 0) {
+      const dirsToEnsure = new Set(extractQueue.map((q) => q.targetDir));
+      for (const d of dirsToEnsure) {
+        try {
+          await fs.promises.mkdir(d, { recursive: true });
+        } catch (mkdirErr) {
+          const msg = `تعذر إنشاء مجلد استخراج الصور (${path.basename(d)}): ${mkdirErr.message}`;
+          throw new Error(msg);
+        }
+      }
+      const totalImages = extractQueue.length;
+      let processedCount = 0;
+      report({
+        stage: 'extract_images',
+        percent: 65,
+        processed: 0,
+        total: totalImages,
+        message: `جاري استخراج الصور والبنرات بالتدفق المباشر (0 / ${totalImages})...`
+      });
+      await yieldEventLoopTick();
+
+      for (let i = 0; i < totalImages; i++) {
+        const img = extractQueue[i];
+        const destPath = resolveSafeExtractionPath(img.targetDir, img.safeFileName);
+        if (!destPath) {
+          skippedFiles++;
+        } else {
+          let extracted = null;
+          try {
+            extracted = await extractZipEntryBufferAsync(buffer, img.meta, { tolerant: true });
+          } catch (_extractErr) {
+            extracted = { corrupt: true, data: Buffer.alloc(0) };
+          }
+          if (!extracted || extracted.corrupt || !extracted.data || extracted.data.length === 0 || !isValidImageBuffer(img.safeFileName, extracted.data)) {
+            skippedFiles++;
+          } else {
+            validAttemptedImages++;
+            try {
+              const writeRes = await writeFileIfChangedStreaming(destPath, extracted.data);
+              imagesRestored++;
+              if (writeRes.skippedUnchanged) {
+                imagesSkippedUnchanged++;
+              } else {
+                imagesWritten++;
+              }
+              if (img.bucket === 'announcements') announcementImagesRestored++;
+              else if (img.bucket === 'banners') bannerImagesRestored++;
+            } catch (writeErr) {
+              skippedFiles++;
+              failedImageWrites++;
+              lastWriteErrorMsg = writeErr && writeErr.message ? writeErr.message : String(writeErr);
+            }
+          }
+          // Release buffer reference immediately after each file
+          extracted = null;
+        }
+        processedCount = i + 1;
+        const pct = 65 + Math.round((processedCount / totalImages) * 27);
+        report({
+          stage: 'extract_images',
+          percent: Math.min(92, pct),
+          processed: processedCount,
+          total: totalImages,
+          currentFile: img.safeFileName,
+          message: `جاري استخراج الصور والبنرات (${processedCount} / ${totalImages})${imagesSkippedUnchanged > 0 ? ` — تم تخطي ${imagesSkippedUnchanged} مطابقة` : ''}...`
+        });
+        await yieldEventLoopTick();
+      }
+
+      if (validAttemptedImages > 0 && failedImageWrites === validAttemptedImages) {
+        const msg = `تعذر استخراج الصور والبنرات إلى القرص (${failedImageWrites} / ${validAttemptedImages}): ${lastWriteErrorMsg || 'خطأ في الكتابة على المجلد'}`;
         throw new Error(msg);
       }
     }
-    const totalImages = extractQueue.length;
-    let processedCount = 0;
-    report({
-      stage: 'extract_images',
-      percent: 65,
-      processed: 0,
-      total: totalImages,
-      message: `جاري استخراج الصور والبنرات (0 / ${totalImages})...`
-    });
-    await yieldEventLoopTick();
-
-    for (let i = 0; i < totalImages; i++) {
-      const img = extractQueue[i];
-      const destPath = resolveSafeExtractionPath(img.targetDir, img.safeFileName);
-      if (!destPath) {
-        skippedFiles++;
-      } else {
-        try {
-          const writeRes = await writeFileIfChangedStreaming(destPath, img.data);
-          imagesRestored++;
-          if (writeRes.skippedUnchanged) {
-            imagesSkippedUnchanged++;
-          } else {
-            imagesWritten++;
-          }
-          if (img.bucket === 'announcements') announcementImagesRestored++;
-          else if (img.bucket === 'banners') bannerImagesRestored++;
-        } catch (writeErr) {
-          skippedFiles++;
-          failedImageWrites++;
-          lastWriteErrorMsg = writeErr && writeErr.message ? writeErr.message : String(writeErr);
-        }
-      }
-      processedCount = i + 1;
-      const pct = 65 + Math.round((processedCount / totalImages) * 26);
-      report({
-        stage: 'extract_images',
-        percent: pct,
-        processed: processedCount,
-        total: totalImages,
-        currentFile: img.safeFileName,
-        message: `جاري استخراج الصور والبنرات (${processedCount} / ${totalImages})${imagesSkippedUnchanged > 0 ? ` — تم تخطي ${imagesSkippedUnchanged} مطابقة` : ''}...`
-      });
-      await yieldEventLoopTick();
+  } catch (restoreErr) {
+    let rolledBack = false;
+    if (dbMutated && safetySnapshot && safetySnapshot.path) {
+      report({ stage: 'rollback', percent: 90, message: 'حدث خطأ أثناء الاستعادة — جاري التراجع التلقائي إلى نسخة الأمان...' });
+      const rb = rollbackDatabaseFromSafetySnapshot(db, safetySnapshot);
+      rolledBack = Boolean(rb.rolledBack);
     }
-
-    if (failedImageWrites === totalImages && totalImages > 0) {
-      const msg = `تعذر استخراج الصور والبنرات إلى القرص (${failedImageWrites} / ${totalImages}): ${lastWriteErrorMsg || 'خطأ في الكتابة على المجلد'}`;
-      report({ stage: 'error', percent: 65, processed: processedCount, total: totalImages, message: msg, done: true, error: msg });
-      throw new Error(msg);
-    }
+    const baseMsg = restoreErr && restoreErr.message ? restoreErr.message : 'فشلت عملية الاستعادة.';
+    const finalMsg = rolledBack
+      ? `${baseMsg} (تم التراجع التلقائي واستعادة القاعدة السابقة بأمان).`
+      : baseMsg;
+    report({ stage: 'error', percent: 65, message: finalMsg, done: true, error: finalMsg, rolledBack });
+    const wrapped = new Error(finalMsg);
+    wrapped.rolledBack = rolledBack;
+    wrapped.safetyBackupName = safetySnapshot ? safetySnapshot.name : '';
+    throw wrapped;
   }
 
   const verifiedSections = Number(restoreDetails.sectionsCount || 0);
@@ -3092,6 +3333,7 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
   return {
     ok: true,
     format: 'zip',
+    streamingExtraction: true,
     restoredFrom: sourceName,
     sizeBytes: finalSizeBytes,
     elapsedMs,
@@ -3130,7 +3372,13 @@ function restoreBackupBuffer(db, backupsDir, buffer, sourceName = 'upload', opti
   }
 
   const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
-  const result = db.restoreFromBuffer(buf);
+  let result;
+  try {
+    result = db.restoreFromBuffer(buf);
+  } catch (err) {
+    rollbackDatabaseFromSafetySnapshot(db, safetySnapshot);
+    throw err;
+  }
 
   const verifiedSections = safeCount(db, 'sections');
   const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
@@ -3170,8 +3418,10 @@ async function restoreBackupBufferAsync(db, backupsDir, buffer, sourceName = 'up
   }
   const report = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const t0 = Date.now();
-  report({ stage: 'validate', percent: 20, message: 'جاري فحص سلامة ملف قاعدة البيانات (.db)...' });
+  report({ stage: 'validate', percent: 20, message: 'جاري فحص سلامة ملف قاعدة البيانات (.db) والمساحة المتاحة...' });
   await yieldEventLoopTick();
+  const targetDbDir = db && db._filePath ? path.dirname(db._filePath) : backupsDir;
+  await checkSufficientDiskSpace(targetDbDir, buf.length * 2);
   if (typeof db.validateBuffer === 'function') {
     db.validateBuffer(buf);
   }
@@ -3181,7 +3431,22 @@ async function restoreBackupBufferAsync(db, backupsDir, buffer, sourceName = 'up
 
   report({ stage: 'import_db', percent: 75, message: 'جاري استبدال وتفعيل قاعدة البيانات...' });
   await yieldEventLoopTick();
-  const result = db.restoreFromBuffer(buf);
+  let result;
+  try {
+    result = db.restoreFromBuffer(buf);
+    if (typeof options.afterDbImportHook === 'function') {
+      await options.afterDbImportHook({ db, safetySnapshot });
+    }
+  } catch (err) {
+    const rb = rollbackDatabaseFromSafetySnapshot(db, safetySnapshot);
+    const msg = rb.rolledBack
+      ? `${err.message || 'فشل استبدال قاعدة البيانات.'} (تم التراجع التلقائي واستعادة القاعدة السابقة بأمان).`
+      : (err.message || 'فشل استبدال قاعدة البيانات.');
+    report({ stage: 'error', percent: 75, message: msg, done: true, error: msg, rolledBack: Boolean(rb.rolledBack) });
+    const wrapped = new Error(msg);
+    wrapped.rolledBack = Boolean(rb.rolledBack);
+    throw wrapped;
+  }
 
   const verifiedSections = safeCount(db, 'sections');
   const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
@@ -3251,6 +3516,8 @@ module.exports = {
   resolveSafeBackupPathInDirs,
   normalizeBackupRootEntries,
   classifyBackupFileName,
+  checkSufficientDiskSpace,
+  rollbackDatabaseFromSafetySnapshot,
   listBackupSnapshots,
   createBackupSnapshot,
   createSafetyPreRestoreSnapshot,

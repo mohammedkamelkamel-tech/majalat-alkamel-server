@@ -2183,7 +2183,7 @@
           : '';
       }
 
-      const isVideo = item.type === 'video' || item.type === 'movie' || videos.length > 0 || /\.(mp4|mkv|webm|m3u8|avi|mov|ts|m4v|wmv|flv|3gp|mpg|mpeg)$/i.test(streamUrl);
+      const isVideo = item.type === 'video' || item.type === 'movie' || videos.length > 0 || /\.(mp4|mkv|webm|m3u8|avi|mov|ts|m4v|wmv|flv|3gp|mpg|mpeg|rm|rmvb)$/i.test(streamUrl);
       if (fsBtn) fsBtn.classList.toggle('pr-hidden', !isVideo);
       if (extBtn) {
         if (isVideo && streamUrl) {
@@ -2449,12 +2449,30 @@
     return { absUrl, intentUrl, vlcUrl, mxUrl };
   }
 
+  const LEGACY_UNSUPPORTED_VIDEO_EXTS = new Set(['.avi', '.rm', '.rmvb', '.mpg', '.mpeg']);
+  const LEGACY_UNSUPPORTED_VIDEO_MIMES = new Set([
+    'video/x-msvideo',
+    'application/vnd.rn-realmedia',
+    'video/vnd.rn-realvideo',
+    'video/mpeg'
+  ]);
+
+  function isLegacyBrowserIncompatibleMedia(item, mimeType, streamUrl) {
+    const extRaw = String(item?.extension || '').trim().toLowerCase();
+    const extDot = extRaw ? (extRaw.startsWith('.') ? extRaw : `.${extRaw}`) : '';
+    const mime = String(mimeType || item?.mimeType || '').trim().toLowerCase().split(';')[0];
+    if (LEGACY_UNSUPPORTED_VIDEO_EXTS.has(extDot)) return true;
+    if (LEGACY_UNSUPPORTED_VIDEO_MIMES.has(mime)) return true;
+    if (/\.(avi|rm|rmvb|mpeg|mpg)(\?|#|$)/i.test(String(streamUrl || ''))) return true;
+    return false;
+  }
+
   function hideCodecFallbackOverlay() {
     const box = $('prCodecFallback');
     if (box) box.classList.add('pr-hidden');
   }
 
-  function showCodecFallbackOverlay({ item, streamUrl, downloadUrl, downloadAllowed, mimeType, videoCodec, detailText } = {}) {
+  function showCodecFallbackOverlay({ item, streamUrl, downloadUrl, downloadAllowed, mimeType, videoCodec, titleText, detailText } = {}) {
     const box = $('prCodecFallback');
     if (!box) return;
     const titleEl = $('prCodecFallbackTitle');
@@ -2468,7 +2486,7 @@
     const pausedBadge = $('prCodecPausedBadge');
 
     const links = buildExternalPlayerUrls(streamUrl, item?.title || '', mimeType);
-    if (titleEl) titleEl.textContent = 'هذا الترميز غير مدعوم داخل المتصفح — الصوت يعمل فقط';
+    if (titleEl) titleEl.textContent = titleText || 'هذا الترميز غير مدعوم داخل المتصفح — الصوت يعمل فقط';
     if (descEl) {
       descEl.textContent = detailText || 'يعمل الصوت بدون صورة لأن ترميز هذا الفيديو غير مدعوم داخل متصفح الهاتف، بينما يعمل صوتاً وصورة في مشغّل خارجي (VLC / MX) أو بعد التنزيل.';
     }
@@ -2506,11 +2524,13 @@
     let hasValidVideoFrame = false;
     let dismissedByUser = false;
     let playingStartTime = 0;
+    let instantTimer = null;
     let metaTimer = null;
     let frameTimer = null;
     let rvfcId = null;
 
     const clearTimers = () => {
+      if (instantTimer) { clearTimeout(instantTimer); instantTimer = null; }
       if (metaTimer) { clearTimeout(metaTimer); metaTimer = null; }
       if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
       if (rvfcId !== null && typeof vid.cancelVideoFrameCallback === 'function') {
@@ -2526,10 +2546,10 @@
       hideCodecFallbackOverlay();
     };
 
-    const triggerIncompatible = (detailText) => {
+    const triggerIncompatible = (detailText, titleText = '') => {
       if (disposed || hasValidVideoFrame || dismissedByUser) return;
       clearTimers();
-      showCodecFallbackOverlay({ ...opts, detailText });
+      showCodecFallbackOverlay({ ...opts, detailText, titleText });
     };
 
     const hasNonZeroVideoDimensions = () => Number(vid.videoWidth || 0) > 0 && Number(vid.videoHeight || 0) > 0;
@@ -2541,6 +2561,30 @@
       }
       return false;
     };
+
+    // Instant pre-flight check for legacy containers (AVI, RM, RMVB, MPEG, MPG) that mobile browsers cannot natively decode
+    const legacyContainer = isLegacyBrowserIncompatibleMedia(opts.item, opts.mimeType, opts.streamUrl);
+    if (legacyContainer) {
+      const probeMime = String(opts.mimeType || opts.item?.mimeType || '').trim();
+      let browserCanPlay = '';
+      try {
+        browserCanPlay = typeof vid.canPlayType === 'function' && probeMime ? String(vid.canPlayType(probeMime) || '') : '';
+      } catch (_e) {
+        browserCanPlay = '';
+      }
+      if (!browserCanPlay || browserCanPlay === 'no') {
+        const extBadge = String(opts.item?.extension || '').toUpperCase().replace(/^\./, '') || String(opts.videoCodec || 'هذا الملف');
+        instantTimer = setTimeout(() => {
+          if (disposed || hasValidVideoFrame || dismissedByUser) return;
+          if (!checkDimensionsNow()) {
+            triggerIncompatible(
+              opts.compatibilityNote || `صيغة ${extBadge} غير مدعومة مباشرة داخل متصفح الهاتف — يمكنك تشغيلها فوراً عبر مشغّل خارجي (VLC أو MX Player) أو تحميلها مباشرة.`,
+              `صيغة ${extBadge} غير مدعومة داخل المتصفح — استخدم مشغّلاً خارجياً`
+            );
+          }
+        }, 180);
+      }
+    }
 
     if (typeof vid.requestVideoFrameCallback === 'function') {
       try {

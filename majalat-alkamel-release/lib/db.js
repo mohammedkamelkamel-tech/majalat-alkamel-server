@@ -16,6 +16,37 @@ const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
 const REQUIRED_CORE_TABLES = ['app_settings', 'admin_users', 'sections', 'library_items'];
 
+/**
+ * Canonical normalized path key for fast SQLite indexing & symbol-tolerant deduplication:
+ * - Unifies slashes to '/', NFC, lowercase, converts Arabic-Indic digits, strips Arabic diacritics
+ * - Normalizes alef/ta-marbuta/alef-maksura and strips decorative symbols (@, #, !, ~, *, etc.)
+ *   per segment so "H:\افلام\2026 هندي@" and "H:\افلام\2026 هندي" map to the exact same path_norm.
+ */
+function normalizePathNorm(rawPath) {
+  const raw = String(rawPath || '').normalize('NFC').trim();
+  if (!raw) return '';
+  const unified = raw.replace(/\\+/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
+  if (!unified) return '';
+  const segments = unified.split('/');
+  const normSegments = segments.map((seg, idx) => {
+    const s = String(seg || '').trim();
+    if (!s) return '';
+    // Keep Windows drive root (e.g. "h:") intact
+    if (idx === 0 && /^[a-zA-Z]:$/.test(s)) return s.toLowerCase();
+    const cleaned = normalizeArabicDigits(s)
+      .toLowerCase()
+      .replace(/[\u064b-\u065f\u0670\u0640]/g, '')
+      .replace(/[أإآٱ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/[@#!~*`^$%&+=|<>?"';:,]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned || s.toLowerCase();
+  });
+  return normSegments.join('/');
+}
+
 const ROLE_PERMISSIONS = {
   admin: [
     'admin_panel', 'dashboard', 'sections', 'items', 'publish', 'edit', 'delete', 'pin',
@@ -404,8 +435,10 @@ class SqlJsAdapter {
         throw new Error(`النسخة الاحتياطية لا تحتوي على جداول استراحة الكامل الأساسية (${missing.join(', ')}).`);
       }
 
-      // 3. Safely close previous SQLite instance, swap in verified candidate, run migrations & atomically replace magazine.db
+      // 3. Safely close previous SQLite instance (checkpoint & remove any WAL/SHM/journal sidecars),
+      //    swap in verified candidate, run migrations & atomically replace magazine.db
       const previous = this._db;
+      try { previous.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_e) { /* sql.js in-memory */ }
       this._db = candidate;
       candidate = null;
       this._inTransaction = false;
@@ -416,6 +449,13 @@ class SqlJsAdapter {
         this._suppressPersist = false;
       }
       try { previous.close(); } catch (_e) { /* ignore */ }
+
+      for (const suffix of ['-wal', '-shm', '-journal']) {
+        const sidecar = `${this._filePath}${suffix}`;
+        if (fs.existsSync(sidecar)) {
+          try { fs.unlinkSync(sidecar); } catch (_scErr) { /* best-effort */ }
+        }
+      }
 
       const finalBuffer = this.exportBuffer();
       if (finalBuffer.length < 100 || !finalBuffer.subarray(0, 16).equals(SQLITE_HEADER)) {
@@ -672,6 +712,7 @@ function ensureSchemaTablesInternal(db) {
       description TEXT NOT NULL DEFAULT '',
       article_body TEXT NOT NULL DEFAULT '',
       full_path TEXT NOT NULL DEFAULT '',
+      path_norm TEXT NOT NULL DEFAULT '',
       external_url TEXT NOT NULL DEFAULT '',
       relative_path TEXT NOT NULL DEFAULT '',
       raw_name TEXT NOT NULL DEFAULT '',
@@ -1091,6 +1132,26 @@ function ensureSchemaTablesInternal(db) {
   if (!itemColNames.has('alt_titles')) {
     db.exec("ALTER TABLE library_items ADD COLUMN alt_titles TEXT NOT NULL DEFAULT '';");
   }
+  if (!itemColNames.has('path_norm')) {
+    db.exec("ALTER TABLE library_items ADD COLUMN path_norm TEXT NOT NULL DEFAULT '';");
+  }
+
+  // Backfill path_norm for any existing indexed rows missing it (fast one-time migration)
+  try {
+    const missingNormRows = db
+      .prepare("SELECT id, full_path FROM library_items WHERE full_path != '' AND (path_norm IS NULL OR path_norm = '')")
+      .all();
+    if (missingNormRows.length > 0) {
+      const updNorm = db.prepare('UPDATE library_items SET path_norm = ? WHERE id = ?');
+      const backfillTx = db.transaction(() => {
+        for (const r of missingNormRows) {
+          const pn = normalizePathNorm(r.full_path);
+          if (pn) updNorm.run(pn, r.id);
+        }
+      });
+      backfillTx();
+    }
+  } catch (_pnErr) { /* non-fatal */ }
 
   const whCols = db.prepare('PRAGMA table_info(watch_history)').all();
   const whColNames = new Set(whCols.map((c) => c.name));
@@ -1156,6 +1217,9 @@ function ensureSchemaTablesInternal(db) {
     CREATE INDEX IF NOT EXISTS idx_sub_requests_status ON subscriber_requests(status, id DESC);
     CREATE INDEX IF NOT EXISTS idx_sub_reports_status ON subscriber_reports(status, id DESC);
     CREATE INDEX IF NOT EXISTS idx_sub_messages_read ON subscriber_messages(is_read, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_items_parent_path_norm_type ON library_items(parent_item_id, path_norm, item_type);
+    CREATE INDEX IF NOT EXISTS idx_items_sec_parent_path_norm_type ON library_items(section_id, parent_item_id, path_norm, item_type);
+    CREATE INDEX IF NOT EXISTS idx_items_path_norm ON library_items(path_norm);
   `);
 }
 
@@ -1719,8 +1783,28 @@ function ensureDefaultSettings(db) {
   };
 
   for (const [k, v] of Object.entries(defaults)) {
-    const exists = db.prepare('SELECT key FROM app_settings WHERE key = ?').get(k);
-    if (!exists) setSetting(db, k, v);
+    const exists = db.prepare('SELECT key, value FROM app_settings WHERE key = ?').get(k);
+    if (!exists) {
+      setSetting(db, k, v);
+    } else if (k === 'allowed_download_extensions') {
+      const curVal = String(exists.value || '').trim();
+      const tokens = curVal.split(/[\s,;،]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const tokenSet = new Set(tokens);
+      const looksLikeLegacyDefault =
+        tokenSet.has('.mp4') &&
+        tokenSet.has('.mkv') &&
+        tokenSet.has('.avi') &&
+        tokenSet.has('.mpeg') &&
+        tokenSet.has('.3gp') &&
+        tokenSet.has('.srt') &&
+        tokenSet.has('.vtt');
+      if (looksLikeLegacyDefault && (!tokenSet.has('.rm') || !tokenSet.has('.rmvb'))) {
+        const merged = [...tokens];
+        if (!tokenSet.has('.rm')) merged.push('.rm');
+        if (!tokenSet.has('.rmvb')) merged.push('.rmvb');
+        setSetting(db, k, merged.join(','));
+      }
+    }
   }
 }
 
@@ -1816,6 +1900,7 @@ module.exports = {
   logWatchEvent,
   normalizeArabicDigits,
   normalizeArabicSearchText,
+  normalizePathNorm,
   extractReleaseYear,
   extractItemCategory,
   tokenizeNormalizedText,

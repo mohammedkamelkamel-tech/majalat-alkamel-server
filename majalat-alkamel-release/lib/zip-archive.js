@@ -26,7 +26,7 @@ const DEFAULT_MAX_ENTRIES = 5000;
 const DEFAULT_MAX_ENTRY_BYTES = 80 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_BYTES = 250 * 1024 * 1024;
 
-const ALREADY_COMPRESSED_EXT_RE = /\.(jpg|jpeg|png|webp|gif|avif|mp4|mkv|webm|mp3|zip|gz|7z|rar)$/i;
+const ALREADY_COMPRESSED_EXT_RE = /\.(jpg|jpeg|png|webp|gif|avif|mp4|mkv|webm|avi|rm|rmvb|mpg|mpeg|mp3|zip|gz|7z|rar)$/i;
 
 // Precompute IEEE 802.3 CRC-32 table
 const CRC32_TABLE = new Uint32Array(256);
@@ -519,11 +519,251 @@ async function readZipEntriesAsync(buffer, opts = {}) {
   return entries;
 }
 
+/**
+ * Inspects a ZIP buffer's Central Directory ONLY without inflating any entry payloads.
+ * Validates EOCD, Zip Slip paths, entry limits, and total uncompressed size up front.
+ */
+function inspectZipDirectory(rawBuffer, opts = {}) {
+  const buf = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || []);
+  if (!isZipBuffer(buf)) {
+    throw new Error('الملف المرفوع ليس أرشيف ZIP صالحاً.');
+  }
+
+  const maxEntries = opts.maxEntries || DEFAULT_MAX_ENTRIES;
+  const maxEntryBytes = opts.maxEntryBytes || DEFAULT_MAX_ENTRY_BYTES;
+  const maxTotalBytes = opts.maxTotalBytes || DEFAULT_MAX_TOTAL_BYTES;
+  const tolerant = opts.tolerant !== false;
+
+  const eocdPos = findEocdOffset(buf);
+  if (eocdPos < 0) {
+    throw new Error('ملف ZIP تالف أو غير مكتمل (تعذر العثور على الفهرس المركزي EOCD).');
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdPos + 10);
+  const cdSize = buf.readUInt32LE(eocdPos + 12);
+  const cdOffset = buf.readUInt32LE(eocdPos + 16);
+
+  if (totalEntries > maxEntries) {
+    throw new Error(`أرشيف ZIP يحتوي على عدد كبير جداً من الملفات (${totalEntries} > ${maxEntries}).`);
+  }
+  if (cdOffset + cdSize > buf.length) {
+    throw new Error('فهرس ملف ZIP خارج حدود الملف (أرشيف تالف أو مبتور).');
+  }
+
+  const entries = [];
+  let cursor = cdOffset;
+  let totalUncompressedBytes = 0;
+  let totalCompressedBytes = 0;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== SIG_CENTRAL_DIR) {
+      throw new Error('بنية الفهرس المركزي في ملف ZIP غير صالحة.');
+    }
+
+    const flags = buf.readUInt16LE(cursor + 8);
+    const method = buf.readUInt16LE(cursor + 10);
+    const expectedCrc = buf.readUInt32LE(cursor + 16);
+    const compressedSize = buf.readUInt32LE(cursor + 20);
+    const uncompressedSize = buf.readUInt32LE(cursor + 24);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+
+    const nameStart = cursor + 46;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > buf.length) {
+      throw new Error('اسم ملف مبتور داخل أرشيف ZIP.');
+    }
+
+    const rawName = buf.subarray(nameStart, nameEnd).toString('utf8');
+    cursor = nameEnd + extraLen + commentLen;
+
+    const { normalized, isDir } = sanitizeZipEntryPath(rawName);
+    if (!normalized || isDir) {
+      entries.push({
+        name: normalized,
+        isDir: true,
+        method: 0,
+        flags: 0,
+        expectedCrc: 0,
+        compressedSize: 0,
+        uncompressedSize: 0,
+        dataStart: 0,
+        dataEnd: 0,
+        corrupt: false,
+        error: null
+      });
+      continue;
+    }
+
+    if (uncompressedSize > maxEntryBytes) {
+      throw new Error(`حجم الملف «${normalized}» داخل ZIP يتجاوز الحد المسموح.`);
+    }
+    totalUncompressedBytes += uncompressedSize;
+    totalCompressedBytes += compressedSize;
+    if (totalUncompressedBytes > maxTotalBytes) {
+      throw new Error('إجمالي الحجم بعد فك ضغط أرشيف ZIP يتجاوز الحد الأمني المسموح.');
+    }
+
+    if ((flags & 0x01) !== 0) {
+      if (!tolerant) {
+        throw new Error(`الملف «${normalized}» مشفر بكلمة مرور داخل الأرشيف.`);
+      }
+      entries.push({
+        name: normalized,
+        isDir: false,
+        method,
+        flags,
+        expectedCrc,
+        compressedSize,
+        uncompressedSize,
+        dataStart: 0,
+        dataEnd: 0,
+        corrupt: true,
+        error: 'encrypted'
+      });
+      continue;
+    }
+
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== SIG_LOCAL_FILE) {
+      if (!tolerant) throw new Error(`ترويسة الملف «${normalized}» داخل ZIP غير صالحة.`);
+      entries.push({
+        name: normalized,
+        isDir: false,
+        method,
+        flags,
+        expectedCrc,
+        compressedSize,
+        uncompressedSize,
+        dataStart: 0,
+        dataEnd: 0,
+        corrupt: true,
+        error: 'bad_local_header'
+      });
+      continue;
+    }
+
+    const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+
+    if (dataEnd > buf.length) {
+      if (!tolerant) throw new Error(`بيانات الملف «${normalized}» مبتورة داخل ZIP.`);
+      entries.push({
+        name: normalized,
+        isDir: false,
+        method,
+        flags,
+        expectedCrc,
+        compressedSize,
+        uncompressedSize,
+        dataStart,
+        dataEnd,
+        corrupt: true,
+        error: 'truncated'
+      });
+      continue;
+    }
+
+    entries.push({
+      name: normalized,
+      isDir: false,
+      method,
+      flags,
+      expectedCrc,
+      compressedSize,
+      uncompressedSize,
+      dataStart,
+      dataEnd,
+      corrupt: false,
+      error: null
+    });
+  }
+
+  return {
+    entries,
+    totalEntries,
+    totalUncompressedBytes,
+    totalCompressedBytes
+  };
+}
+
+/**
+ * Extracts a single entry from a ZIP buffer asynchronously using metadata returned by `inspectZipDirectory`.
+ * Allows streaming entry-by-entry restore without inflating all archive files into memory simultaneously.
+ */
+async function extractZipEntryBufferAsync(rawBuffer, entryMeta, opts = {}) {
+  if (!entryMeta || entryMeta.isDir) {
+    return { name: entryMeta ? entryMeta.name : '', isDir: true, data: Buffer.alloc(0), size: 0, corrupt: false, error: null };
+  }
+  const tolerant = opts.tolerant !== false;
+  const maxEntryBytes = opts.maxEntryBytes || DEFAULT_MAX_ENTRY_BYTES;
+
+  if (entryMeta.corrupt) {
+    if (!tolerant) {
+      throw new Error(`الملف «${entryMeta.name}» تالف داخل الأرشيف (${entryMeta.error || 'corrupt'}).`);
+    }
+    return {
+      name: entryMeta.name,
+      isDir: false,
+      data: Buffer.alloc(0),
+      size: 0,
+      corrupt: true,
+      error: entryMeta.error || 'corrupt'
+    };
+  }
+
+  const buf = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || []);
+  const compressedSlice = buf.subarray(entryMeta.dataStart, entryMeta.dataEnd);
+  let data = Buffer.alloc(0);
+  let corrupt = false;
+  let error = null;
+
+  try {
+    if (entryMeta.method === 0) {
+      data = Buffer.from(compressedSlice);
+    } else if (entryMeta.method === 8) {
+      data = await inflateRawAsync(compressedSlice, { maxOutputLength: maxEntryBytes });
+    } else {
+      throw new Error(`طريقة ضغط غير مدعومة (${entryMeta.method})`);
+    }
+
+    if (data.length > maxEntryBytes) {
+      throw new Error('تجاوز حجم الملف الحد الأقصى بعد فك الضغط');
+    }
+
+    if (data.length > 0 && entryMeta.expectedCrc !== 0 && crc32(data) !== entryMeta.expectedCrc) {
+      corrupt = true;
+      error = 'crc_mismatch';
+    }
+  } catch (err) {
+    if (!tolerant) {
+      throw new Error(`تعذر فك ضغط الملف «${entryMeta.name}»: ${err.message}`);
+    }
+    corrupt = true;
+    error = err.message;
+    data = Buffer.alloc(0);
+  }
+
+  return {
+    name: entryMeta.name,
+    isDir: false,
+    data,
+    size: data.length,
+    corrupt,
+    error
+  };
+}
+
 module.exports = {
   crc32,
   isZipBuffer,
   sanitizeZipEntryPath,
   createZipBuffer,
   readZipEntries,
-  readZipEntriesAsync
+  readZipEntriesAsync,
+  inspectZipDirectory,
+  extractZipEntryBufferAsync
 };

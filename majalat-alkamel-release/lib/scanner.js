@@ -3,12 +3,101 @@
 const fs = require('fs');
 const path = require('path');
 const mime = require('mime-types');
-const { recordScanError, clearSectionScanErrors, buildItemSearchFields } = require('./db');
+const { recordScanError, clearSectionScanErrors, buildItemSearchFields, normalizePathNorm } = require('./db');
 
 const MAX_SCAN_DEPTH = 18;
 
+// ============================================================================
+// Per-Path Concurrency Lock (Mutex / FIFO Queue)
+// Prevents overlapping full/fallback indexing runs from colliding on the same path.
+// ============================================================================
+const activePathScanLocks = new Map(); // pathNormKey -> { owner, acquiredAtMs }
+const pathScanQueues = new Map(); // pathNormKey -> Promise tail
+
+function makePathLockKey(rawPath) {
+  const norm = normalizePathNorm(rawPath);
+  if (norm) return norm;
+  return canonicalPathKey(rawPath);
+}
+
+function isPathScanLocked(rawPath) {
+  const key = makePathLockKey(rawPath);
+  if (!key) return false;
+  return activePathScanLocks.has(key);
+}
+
+function tryAcquirePathScanLock(rawPath, owner = 'scan') {
+  const key = makePathLockKey(rawPath);
+  if (!key) return { acquired: true, key: '' };
+  if (activePathScanLocks.has(key)) {
+    return { acquired: false, key, holder: activePathScanLocks.get(key) };
+  }
+  activePathScanLocks.set(key, { owner: String(owner || 'scan'), acquiredAtMs: Date.now() });
+  return { acquired: true, key };
+}
+
+function releasePathScanLock(rawPathOrKey) {
+  if (!rawPathOrKey) return;
+  if (activePathScanLocks.has(rawPathOrKey)) {
+    activePathScanLocks.delete(rawPathOrKey);
+    return;
+  }
+  const key = makePathLockKey(rawPathOrKey);
+  if (key) activePathScanLocks.delete(key);
+}
+
+async function withPathScanLock(rawPath, taskFn, owner = 'async-scan') {
+  const key = makePathLockKey(rawPath);
+  if (!key || typeof taskFn !== 'function') {
+    return typeof taskFn === 'function' ? taskFn() : undefined;
+  }
+  const prevTail = pathScanQueues.get(key) || Promise.resolve();
+  let releaseQueue;
+  const currentDone = new Promise((resolve) => { releaseQueue = resolve; });
+  const nextTail = prevTail.catch(() => {}).then(() => currentDone);
+  pathScanQueues.set(key, nextTail);
+
+  try {
+    await prevTail.catch(() => {});
+    activePathScanLocks.set(key, { owner: String(owner || 'async-scan'), acquiredAtMs: Date.now() });
+    return await taskFn();
+  } finally {
+    activePathScanLocks.delete(key);
+    releaseQueue();
+    if (pathScanQueues.get(key) === nextTail) {
+      pathScanQueues.delete(key);
+    }
+  }
+}
+
+function getActivePathScanLocks() {
+  return Array.from(activePathScanLocks.entries()).map(([pathKey, meta]) => ({
+    pathKey,
+    owner: meta.owner,
+    acquiredAtMs: meta.acquiredAtMs
+  }));
+}
+
+const NON_PLAYABLE_HELPER_SUBDIR_RE = /^(?:sample|samples|extras?|featurettes?|trailers?|proof|nfo|artwork|posters?|covers?|thumbs?|thumbnails?|backdrops?|fanart|metadata|screenshots?|screens|cd\s*covers?|scans?|@eadir|#recycle|system volume information)$/i;
+
+function isNonPlayableEmptyHelperDir(entryName, fullPath) {
+  const lower = String(entryName || '').normalize('NFC').trim().toLowerCase();
+  if (!lower) return true;
+  if (SUBTITLE_SUBDIR_NAMES.has(lower)) return true;
+  if (NON_PLAYABLE_HELPER_SUBDIR_RE.test(lower)) {
+    return !directoryContainsVideo(fullPath, 1);
+  }
+  // Ignore completely empty folders (0 files & 0 subdirs) during on-demand fallback so users never see empty dead-end cards
+  try {
+    const entries = fs.readdirSync(fullPath, { withFileTypes: true });
+    const useful = entries.filter((e) => !e.isSymbolicLink() && !shouldIgnoreEntry(e.name));
+    if (useful.length === 0) return true;
+  } catch (_e) { /* unreadable handled by caller */ }
+  return false;
+}
+
 const VIDEO_EXTENSIONS = new Set([
-  '.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp'
+  '.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.ogv', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rm', '.rmvb'
 ]);
 const SUBTITLE_EXTENSIONS = new Set([
   '.srt', '.ass', '.ssa', '.sub', '.vtt'
@@ -58,6 +147,8 @@ const CUSTOM_MIME_MAP = {
   '.wmv': 'video/x-ms-wmv',
   '.mpg': 'video/mpeg',
   '.mpeg': 'video/mpeg',
+  '.rm': 'application/vnd.rn-realmedia',
+  '.rmvb': 'application/vnd.rn-realmedia',
   '.3gp': 'video/3gpp',
   '.srt': 'application/x-subrip; charset=utf-8',
   '.ass': 'text/x-ssa; charset=utf-8',
@@ -773,7 +864,7 @@ function syncSection(db, sectionRow, options = {}) {
   const insertAutoItem = db.prepare(`
     INSERT INTO library_items (
       section_id, parent_item_id, source_type, item_type, title, custom_title, subtitle,
-      description, article_body, full_path, external_url, relative_path, raw_name,
+      description, article_body, full_path, path_norm, external_url, relative_path, raw_name,
       disk_poster_path, custom_poster_path, media_assets_json,
       selected_video_path, selected_subtitle_path, selected_poster_path,
       file_size, mime_type, extension,
@@ -781,7 +872,7 @@ function syncSection(db, sectionRow, options = {}) {
       child_count, views, disk_mtime_ms, latest_activity_ms, first_seen_at, updated_at
     ) VALUES (
       @section_id, @parent_item_id, 'auto', @item_type, @title, '', @subtitle,
-      '', '', @full_path, '', @relative_path, @raw_name,
+      '', '', @full_path, @path_norm, '', @relative_path, @raw_name,
       @disk_poster_path, '', @media_assets_json,
       @selected_video_path, @selected_subtitle_path, @selected_poster_path,
       @file_size, @mime_type, @extension,
@@ -796,6 +887,7 @@ function syncSection(db, sectionRow, options = {}) {
       title = @title,
       subtitle = @subtitle,
       full_path = @full_path,
+      path_norm = @path_norm,
       relative_path = @relative_path,
       raw_name = @raw_name,
       disk_poster_path = @disk_poster_path,
@@ -823,25 +915,32 @@ function syncSection(db, sectionRow, options = {}) {
     'INSERT OR REPLACE INTO search_tokens (token, item_id, section_id, weight) VALUES (?, ?, ?, ?)'
   );
 
-  // Build canonical path lookup map to prevent any duplicate entries on Arabic/Windows re-scans
+  // Build canonical + path_norm lookup maps to prevent any duplicate entries on Arabic/Windows/symbol-drifted re-scans
   const existingAutoRows = db
     .prepare("SELECT * FROM library_items WHERE section_id = ? AND source_type = 'auto' ORDER BY id ASC")
     .all(sectionRow.id);
   const existingByKey = new Map();
+  const existingByPathNorm = new Map();
   const duplicateRowIds = [];
   for (const row of existingAutoRows) {
     const key = canonicalPathKey(row.full_path);
+    const pNorm = row.path_norm || normalizePathNorm(row.full_path);
     if (!key) continue;
     if (existingByKey.has(key)) {
       duplicateRowIds.push(row.id);
     } else {
       existingByKey.set(key, row);
+      if (pNorm && !existingByPathNorm.has(pNorm)) {
+        existingByPathNorm.set(pNorm, row);
+      }
     }
   }
 
   const seenKeys = new Set();
+  const seenRowIds = new Set();
   const accessibleRoots = [];
   const offlineRoots = [];
+  const lockedSkippedPaths = [];
   const forceFullScan = options.forceFullScan === true;
   const priorScanErrCount = Number(
     db.prepare('SELECT COUNT(*) AS c FROM scan_errors WHERE section_id = ?').get(sectionRow.id)?.c || 0
@@ -883,8 +982,9 @@ function syncSection(db, sectionRow, options = {}) {
 
     function upsertAuto(payload) {
       const key = canonicalPathKey(payload.full_path);
+      const pathNorm = normalizePathNorm(payload.full_path);
       if (seenKeys.has(key)) {
-        const already = existingByKey.get(key);
+        const already = existingByKey.get(key) || (pathNorm ? existingByPathNorm.get(pathNorm) : null);
         return {
           id: already ? already.id : 0,
           activityMs: payload.disk_mtime_ms,
@@ -896,11 +996,21 @@ function syncSection(db, sectionRow, options = {}) {
       }
       seenKeys.add(key);
 
-      const existing = existingByKey.get(key);
+      let existing = existingByKey.get(key);
+      if (!existing && pathNorm) {
+        const normMatch = existingByPathNorm.get(pathNorm);
+        if (normMatch && !seenRowIds.has(normMatch.id)) {
+          existing = normMatch;
+        }
+      }
+      if (existing) seenRowIds.add(existing.id);
+
       if (existing && !payload.disk_poster_path && existing.disk_poster_path && fs.existsSync(existing.disk_poster_path)) {
         payload = { ...payload, disk_poster_path: existing.disk_poster_path };
       }
-      if (isExistingUnchanged(existing, payload)) {
+      const sameFullPath = existing && canonicalPathKey(existing.full_path) === key;
+      const hasPathNorm = existing && String(existing.path_norm || '') === pathNorm;
+      if (sameFullPath && hasPathNorm && isExistingUnchanged(existing, payload)) {
         summary.unchangedCount += 1;
         return {
           id: existing.id,
@@ -921,6 +1031,7 @@ function syncSection(db, sectionRow, options = {}) {
       }, sectionRow);
       const enrichedPayload = {
         ...payload,
+        path_norm: pathNorm,
         category: searchFields.category,
         release_year: searchFields.release_year,
         title_norm: searchFields.title_norm,
@@ -933,6 +1044,8 @@ function syncSection(db, sectionRow, options = {}) {
         for (const [tok, w] of searchFields.tokenWeights.entries()) {
           insSearchTokenStmt.run(tok, existing.id, sectionRow.id, w);
         }
+        existingByKey.set(key, { ...existing, ...enrichedPayload });
+        if (pathNorm) existingByPathNorm.set(pathNorm, { ...existing, ...enrichedPayload });
         summary.updatedCount += 1;
         dbMutated = true;
         contentMutated = true;
@@ -954,6 +1067,8 @@ function syncSection(db, sectionRow, options = {}) {
       const inserted = {
         id: res.lastInsertRowid,
         first_seen_at: new Date(insertedNowMs).toISOString(),
+        full_path: payload.full_path,
+        path_norm: pathNorm,
         selected_video_path: payload.selected_video_path,
         selected_subtitle_path: payload.selected_subtitle_path,
         selected_poster_path: payload.selected_poster_path,
@@ -962,7 +1077,9 @@ function syncSection(db, sectionRow, options = {}) {
         child_count: 0,
         latest_activity_ms: insertedActivityMs
       };
+      seenRowIds.add(inserted.id);
       existingByKey.set(key, inserted);
+      if (pathNorm) existingByPathNorm.set(pathNorm, inserted);
       summary.addedCount += 1;
       dbMutated = true;
       contentMutated = true;
@@ -1307,8 +1424,17 @@ function syncSection(db, sectionRow, options = {}) {
         continue;
       }
 
-      accessibleRoots.push(normalized);
-      scanDir(normalized, null, 0, '');
+      const lockRes = tryAcquirePathScanLock(normalized, `section:${sectionRow.id}`);
+      if (!lockRes.acquired) {
+        lockedSkippedPaths.push(normalized);
+        continue;
+      }
+      try {
+        accessibleRoots.push(normalized);
+        scanDir(normalized, null, 0, '');
+      } finally {
+        releasePathScanLock(lockRes.key);
+      }
     }
 
     if (updatedScanPaths) {
@@ -1321,12 +1447,13 @@ function syncSection(db, sectionRow, options = {}) {
     }
 
     // Prune ONLY auto-scanned items from currently accessible roots;
-    // NEVER touch manual items AND NEVER wipe items whose external drive (e.g. H:\) is offline!
-    if (accessibleRoots.length > 0) {
+    // NEVER touch manual items AND NEVER wipe items whose external drive (e.g. H:\) is offline or locked!
+    if (accessibleRoots.length > 0 && lockedSkippedPaths.length === 0) {
       const currentAuto = db
         .prepare("SELECT id, full_path FROM library_items WHERE section_id = ? AND source_type = 'auto'")
         .all(sectionRow.id);
       for (const row of currentAuto) {
+        if (seenRowIds.has(row.id)) continue;
         const key = canonicalPathKey(row.full_path);
         if (seenKeys.has(key)) continue;
         const belongsToOffline = offlineRoots.some((r) => isPathInsideRoot(row.full_path, r));
@@ -1359,6 +1486,7 @@ function syncSection(db, sectionRow, options = {}) {
   summary.changed = contentMutated;
   summary.accessibleRoots = accessibleRoots;
   summary.offlineRoots = offlineRoots;
+  summary.lockedSkippedPaths = lockedSkippedPaths;
   summary.durationMs = Date.now() - startedAt;
   return summary;
 }
@@ -1998,12 +2126,38 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
     }
   } catch (_relinkErr) { /* non-fatal */ }
 
-  // Step 2: Direct targeted disk scan of ONLY this folder (fast O(entries-in-folder))
+  // Step 2: Direct targeted disk scan of ONLY this folder (fast O(entries-in-folder), protected by per-path lock)
   if (resolvedDir) {
+    // Auto-heal symbol-drifted folderItem.full_path / path_norm immediately in DB
+    try {
+      const nextNorm = normalizePathNorm(resolvedDir);
+      if (
+        canonicalPathKey(folderItem.full_path) !== canonicalPathKey(resolvedDir) ||
+        String(folderItem.path_norm || '') !== nextNorm
+      ) {
+        db.prepare("UPDATE library_items SET full_path = ?, path_norm = ?, updated_at = datetime('now') WHERE id = ?")
+          .run(resolvedDir, nextNorm, folderItem.id);
+        folderItem.full_path = resolvedDir;
+        folderItem.path_norm = nextNorm;
+        result.changed = true;
+      }
+    } catch (_healSelfErr) { /* non-fatal */ }
+
+    const folderLock = tryAcquirePathScanLock(resolvedDir, `folder:${folderItem.id}`);
+    if (!folderLock.acquired) {
+      result.locked = true;
+      result.childrenCount = Number(
+        db.prepare('SELECT COUNT(*) AS c FROM library_items WHERE parent_item_id = ? AND is_hidden = 0').get(folderItem.id)?.c || 0
+      );
+      result.ok = result.childrenCount > 0;
+      return result;
+    }
+
+    try {
     const insertAutoItem = db.prepare(`
       INSERT INTO library_items (
         section_id, parent_item_id, source_type, item_type, title, custom_title, subtitle,
-        description, article_body, full_path, external_url, relative_path, raw_name,
+        description, article_body, full_path, path_norm, external_url, relative_path, raw_name,
         disk_poster_path, custom_poster_path, media_assets_json,
         selected_video_path, selected_subtitle_path, selected_poster_path,
         file_size, mime_type, extension,
@@ -2011,7 +2165,7 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
         child_count, views, disk_mtime_ms, latest_activity_ms, first_seen_at, updated_at
       ) VALUES (
         @section_id, @parent_item_id, 'auto', @item_type, @title, '', @subtitle,
-        '', '', @full_path, '', @relative_path, @raw_name,
+        '', '', @full_path, @path_norm, '', @relative_path, @raw_name,
         @disk_poster_path, '', @media_assets_json,
         @selected_video_path, @selected_subtitle_path, @selected_poster_path,
         @file_size, @mime_type, @extension,
@@ -2026,6 +2180,7 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
         title = @title,
         subtitle = @subtitle,
         full_path = @full_path,
+        path_norm = @path_norm,
         relative_path = @relative_path,
         raw_name = @raw_name,
         disk_poster_path = @disk_poster_path,
@@ -2053,15 +2208,19 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
       .prepare('SELECT * FROM library_items WHERE section_id = ?')
       .all(sectionRow.id);
     const existingByKey = new Map();
+    const existingByPathNorm = new Map();
     for (const r of existingSectionRows) {
       const k = canonicalPathKey(r.full_path);
+      const pn = r.path_norm || normalizePathNorm(r.full_path);
       if (k && !existingByKey.has(k)) existingByKey.set(k, r);
+      if (pn && !existingByPathNorm.has(pn)) existingByPathNorm.set(pn, r);
     }
 
     const upsertChild = (payload) => {
       const key = canonicalPathKey(payload.full_path);
+      const pathNorm = normalizePathNorm(payload.full_path);
       if (!key) return null;
-      const existing = existingByKey.get(key);
+      const existing = existingByKey.get(key) || (pathNorm ? existingByPathNorm.get(pathNorm) : null);
       if (existing && String(existing.source_type || '') === 'manual') {
         if (Number(existing.parent_item_id || 0) !== Number(payload.parent_item_id || 0)) {
           db.prepare("UPDATE library_items SET parent_item_id = ?, updated_at = datetime('now') WHERE id = ?")
@@ -2072,7 +2231,7 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
         return existing.id;
       }
 
-      const finalPayload = { ...payload };
+      const finalPayload = { ...payload, path_norm: pathNorm };
       if (existing && !finalPayload.disk_poster_path && existing.disk_poster_path && fs.existsSync(existing.disk_poster_path)) {
         finalPayload.disk_poster_path = existing.disk_poster_path;
       }
@@ -2097,6 +2256,8 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
         for (const [tok, w] of searchFields.tokenWeights.entries()) {
           insSearchTokenStmt.run(tok, existing.id, sectionRow.id, w);
         }
+        existingByKey.set(key, { ...existing, ...enriched });
+        if (pathNorm) existingByPathNorm.set(pathNorm, { ...existing, ...enriched });
         result.updatedCount += 1;
         result.changed = true;
         return existing.id;
@@ -2108,7 +2269,9 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
       for (const [tok, w] of searchFields.tokenWeights.entries()) {
         insSearchTokenStmt.run(tok, ins.lastInsertRowid, sectionRow.id, w);
       }
-      existingByKey.set(key, { id: ins.lastInsertRowid, ...enriched });
+      const createdRow = { id: ins.lastInsertRowid, ...enriched };
+      existingByKey.set(key, createdRow);
+      if (pathNorm) existingByPathNorm.set(pathNorm, createdRow);
       result.addedCount += 1;
       result.changed = true;
       return ins.lastInsertRowid;
@@ -2146,8 +2309,7 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
         const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
 
         if (entry.isDirectory()) {
-          const lower = entry.name.normalize('NFC').toLowerCase();
-          if (SUBTITLE_SUBDIR_NAMES.has(lower)) continue;
+          if (isNonPlayableEmptyHelperDir(entry.name, fullPath)) continue;
           let st;
           try { st = fs.statSync(fullPath); } catch (_e) { continue; }
           const mtimeMs = Math.round(st.mtimeMs || Date.now());
@@ -2364,6 +2526,12 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
       if (options.logger && typeof options.logger.warn === 'function') {
         options.logger.warn('ON_DEMAND_FOLDER_SYNC_WARN', err.message, { folderId: folderItem.id, resolvedDir });
       }
+    } finally {
+      releasePathScanLock(folderLock.key);
+    }
+    } catch (_outerLockErr) {
+      releasePathScanLock(folderLock.key);
+      throw _outerLockErr;
     }
   } else {
     result.childrenCount = Number(
@@ -2386,6 +2554,7 @@ module.exports = {
   classifyFileExtension,
   isWindowsDrivePath,
   normalizeDiskPath,
+  normalizePathNorm,
   canonicalPathKey,
   isPathInsideRoot,
   isStrictSubPath,
@@ -2411,6 +2580,11 @@ module.exports = {
   resolveExistingDiskPathFuzzy,
   resolveSubSectionDiskFolder,
   resolveDiskFolderForItem,
+  isPathScanLocked,
+  tryAcquirePathScanLock,
+  releasePathScanLock,
+  withPathScanLock,
+  getActivePathScanLocks,
   syncFolderOnDemand,
   syncSection,
   syncAllAutoSections,

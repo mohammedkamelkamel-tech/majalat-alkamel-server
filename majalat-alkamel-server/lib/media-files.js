@@ -8,7 +8,7 @@ const path = require('path');
 // ============================================================================
 
 const DEFAULT_ALLOWED_DOWNLOAD_EXTENSIONS = [
-  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp',
+  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rm', '.rmvb',
   '.mp3', '.m4a', '.wav', '.ogg', '.flac', '.aac',
   '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif',
   '.pdf', '.txt', '.md', '.csv', '.json', '.xml',
@@ -47,7 +47,7 @@ const AUDIO_EXTENSIONS = new Set([
 ]);
 
 const VIDEO_EXTENSIONS = new Set([
-  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp'
+  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.ogv', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rm', '.rmvb'
 ]);
 
 // Bounded LRU cache for image metadata (dimensions + ETag + stat) — NEVER stores image bytes in RAM
@@ -436,17 +436,44 @@ const STRICT_VIDEO_MIME_MAP = {
   '.wmv': 'video/x-ms-wmv',
   '.mpg': 'video/mpeg',
   '.mpeg': 'video/mpeg',
+  '.rm': 'application/vnd.rn-realmedia',
+  '.rmvb': 'application/vnd.rn-realmedia',
   '.3gp': 'video/3gpp'
 };
 
-const UNSUPPORTED_WEB_VIDEO_EXTS = new Set(['.mkv', '.avi', '.wmv', '.flv', '.ts', '.m2ts', '.mpg', '.mpeg', '.3gp']);
+const UNSUPPORTED_WEB_VIDEO_EXTS = new Set(['.mkv', '.avi', '.wmv', '.flv', '.ts', '.m2ts', '.mpg', '.mpeg', '.3gp', '.rm', '.rmvb']);
 const HEVC_FILENAME_RE = /(?:^|[\s._\-\(\[])(?:hevc|h\.?265|x265|10bit|hi10p)(?=$|[\s._\-\)\]])/i;
-const LEGACY_CODEC_FILENAME_RE = /(?:^|[\s._\-\(\[])(?:xvid|divx|mpeg2|wmv)(?=$|[\s._\-\)\]])/i;
+const LEGACY_CODEC_FILENAME_RE = /(?:^|[\s._\-\(\[])(?:xvid|divx|mpeg2|wmv|rmvb|realvideo)(?=$|[\s._\-\)\]])/i;
 
 function scanVideoHeaderForCodec(headBuf, tailBuf, ext) {
   const combined = tailBuf && tailBuf.length > 0 ? Buffer.concat([headBuf, tailBuf]) : headBuf;
   if (!combined || combined.length < 16) return { codec: '', incompatible: false, reasonCode: 'ok' };
   const ascii = combined.toString('latin1');
+
+  // RealMedia (.RMF header: 0x2E 0x52 0x4D 0x46) or .rm / .rmvb extension
+  const isRealMedia = headBuf[0] === 0x2e && headBuf[1] === 0x52 && headBuf[2] === 0x4d && headBuf[3] === 0x46;
+  if (isRealMedia || ext === '.rm' || ext === '.rmvb') {
+    return {
+      codec: ext === '.rmvb' ? 'RealVideo (RMVB)' : 'RealMedia (RM)',
+      incompatible: true,
+      reasonCode: 'unsupported_container'
+    };
+  }
+
+  // AVI container (RIFF....AVI )
+  const isAvi = headBuf[0] === 0x52 && headBuf[1] === 0x49 && headBuf[2] === 0x46 && headBuf[3] === 0x46 && ascii.slice(8, 12) === 'AVI ';
+  if (isAvi || ext === '.avi') {
+    if (ascii.includes('XVID') || ascii.includes('xvid') || ascii.includes('DX50') || ascii.includes('DIVX')) {
+      return { codec: 'AVI (Xvid / DivX)', incompatible: true, reasonCode: 'unsupported_container' };
+    }
+    return { codec: 'AVI', incompatible: true, reasonCode: 'unsupported_container' };
+  }
+
+  // MPEG-1 / MPEG-2 Program Stream (0x00 0x00 0x01 0xBA or 0xB3)
+  const isMpegPs = headBuf[0] === 0x00 && headBuf[1] === 0x00 && headBuf[2] === 0x01 && (headBuf[3] === 0xba || headBuf[3] === 0xb3);
+  if (isMpegPs || ext === '.mpg' || ext === '.mpeg') {
+    return { codec: 'MPEG-1/2', incompatible: true, reasonCode: 'unsupported_container' };
+  }
 
   // Matroska / WebM EBML header check (0x1A 0x45 0xDF 0xA3)
   const isEbml = headBuf[0] === 0x1a && headBuf[1] === 0x45 && headBuf[2] === 0xdf && headBuf[3] === 0xa3;
