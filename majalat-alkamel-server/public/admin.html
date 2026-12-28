@@ -7543,7 +7543,10 @@
       if (bodyWrap) bodyWrap.innerHTML = renderBackupSnapshotsSectionBody(snapshots, initialCount);
       const dirsNote = document.getElementById('backupScannedDirsNote');
       if (dirsNote && Array.isArray(bData.scannedDirs) && bData.scannedDirs.length > 0) {
-        dirsNote.textContent = `المسارات المفحوصة (${bData.scannedDirs.length}): ${bData.scannedDirs.join('  •  ')}`;
+        const formattedDirs = bData.scannedDirs
+          .map((entry) => (typeof entry === 'string' ? entry : String(entry?.dir || entry?.label || '').trim()))
+          .filter(Boolean);
+        dirsNote.textContent = `المسارات المفحوصة (${formattedDirs.length}): ${formattedDirs.join('  •  ')}`;
       }
       toast(snapshots.length > 0
         ? `تم إعادة فحص مجلدات النسخ — تم العثور على ${snapshots.length} نسخة`
@@ -7579,9 +7582,15 @@
     ]);
     if (d && !state.dashboardData) state.dashboardData = d;
     const snapshots = bData.snapshots || [];
-    const scannedDirs = Array.isArray(bData.scannedDirs) ? bData.scannedDirs : [bData.backupsDir].filter(Boolean);
+    const scannedDirs = (Array.isArray(bData.scannedDirs) ? bData.scannedDirs : [bData.backupsDir])
+      .map((entry) => (typeof entry === 'string' ? entry : String(entry?.dir || entry?.label || '').trim()))
+      .filter(Boolean);
     const initialCount = Math.min(snapshots.length, ADMIN_BACKUPS_PAGE_STEP);
     state._backupsLazy = { list: snapshots, shown: initialCount };
+    const syncState = bData.postRestoreSyncStatus || state.postRestoreSyncStatus || null;
+    if (syncState && syncState.status && syncState.status !== 'idle') {
+      state.postRestoreSyncStatus = syncState;
+    }
 
     el.innerHTML = `
       <div class="page-head">
@@ -7590,6 +7599,8 @@
           <div class="page-desc">قاعدة بيانات محلية دائمة (SQLite) تعمل دون إنترنت مع نسخ احتياطي فوري واستعادة آمنة</div>
         </div>
       </div>
+
+      <div id="postRestoreSyncBannerWrap">${renderPostRestoreSyncBannerHtml(state.postRestoreSyncStatus)}</div>
 
       <div class="panel">
         <div class="panel-title"><span>حالة قاعدة البيانات الحالية</span><span class="pill pill-green">${esc(bData.dbSizeFormatted)}</span></div>
@@ -7653,6 +7664,9 @@
         ` : ''}
       </div>
     `;
+    if (state.postRestoreSyncStatus && state.postRestoreSyncStatus.status === 'running') {
+      startPostRestoreSyncMonitor(state.postRestoreSyncStatus);
+    }
   }
 
   function syncNotificationAdminCountersUi(stats) {
@@ -7734,6 +7748,129 @@
       }
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }
+  }
+
+  function renderPostRestoreSyncBannerHtml(sync) {
+    if (!sync || !sync.status || sync.status === 'idle') return '';
+    const isRunning = sync.status === 'running' || Boolean(sync.active);
+    const isError = sync.status === 'error';
+    const total = Number(sync.totalSections || 0);
+    const processed = Number(sync.processedSections || 0);
+    const pct = isRunning
+      ? (total > 0 ? Math.min(96, Math.max(8, Math.round((processed / total) * 100))) : 25)
+      : 100;
+    const bg = isError
+      ? 'rgba(239,68,68,0.12)'
+      : isRunning
+        ? 'rgba(14,165,233,0.12)'
+        : 'rgba(16,185,129,0.12)';
+    const border = isError
+      ? 'rgba(248,113,113,0.45)'
+      : isRunning
+        ? 'rgba(56,189,248,0.45)'
+        : 'rgba(16,185,129,0.42)';
+    const pillClass = isError ? 'pill-red' : isRunning ? 'pill-sky' : 'pill-green';
+    const badgeText = isError
+      ? '⚠ خطأ في المزامنة'
+      : isRunning
+        ? '🔄 جاري التحقق من الأقراص'
+        : '✅ مكتمل';
+    const headingText = isError
+      ? 'تعذر إكمال مزامنة الأقراص بعد الاستعادة'
+      : isRunning
+        ? 'مزامنة تلقائية للأقراص بعد الاستعادة (في الخلفية)'
+        : 'اكتملت مزامنة الأقراص بعد الاستعادة تلقائياً';
+    const msg = String(sync.message || (isRunning ? 'جاري التحقق من الأقراص...' : 'مكتمل')).trim();
+    const relinked = Number(sync.relinkedPathsCount || 0);
+
+    return `
+      <div id="postRestoreSyncBanner" class="panel" style="background:${bg}; border:1px solid ${border}; margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="pill ${pillClass}" id="postRestoreSyncBadge">${badgeText}</span>
+            <strong style="font-size:13.5px;">${headingText}</strong>
+          </div>
+          ${!isRunning ? `<button type="button" class="btn btn-sm btn-slate" onclick="dismissPostRestoreSyncBanner()">إخفاء</button>` : ''}
+        </div>
+        <div id="postRestoreSyncMessage" style="font-size:13px; color:#e2e8f0; margin-bottom:8px;">${esc(msg)}</div>
+        ${isRunning ? `
+          <div style="width:100%; height:7px; border-radius:999px; background:rgba(15,23,42,0.75); overflow:hidden; margin-bottom:8px;">
+            <div style="width:${pct}%; height:100%; background:linear-gradient(90deg, #0ea5e9, #10b981); transition:width 0.25s ease;"></div>
+          </div>
+        ` : ''}
+        <div style="display:flex; gap:8px; flex-wrap:wrap; font-size:12px;">
+          <span class="pill pill-slate">الأقسام المفحوصة: ${Number(sync.sectionsSynced || 0)}${total > 0 ? ` / ${total}` : ''}</span>
+          <span class="pill pill-green">جديد: ${Number(sync.addedCount || 0)}</span>
+          <span class="pill pill-sky">محدّث: ${Number(sync.updatedCount || 0)}</span>
+          ${relinked > 0 ? `<span class="pill pill-purple">مسارات مُصلَحة: ${relinked}</span>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function updatePostRestoreSyncBannerDom(sync) {
+    state.postRestoreSyncStatus = sync || null;
+    const wrap = document.getElementById('postRestoreSyncBannerWrap');
+    if (wrap) {
+      wrap.innerHTML = renderPostRestoreSyncBannerHtml(sync);
+    }
+  }
+
+  function dismissPostRestoreSyncBanner() {
+    if (state._postRestoreSyncPollTimer) {
+      clearInterval(state._postRestoreSyncPollTimer);
+      state._postRestoreSyncPollTimer = null;
+    }
+    updatePostRestoreSyncBannerDom(null);
+  }
+
+  function startPostRestoreSyncMonitor(initialSync) {
+    if (state._postRestoreSyncPollTimer) {
+      clearInterval(state._postRestoreSyncPollTimer);
+      state._postRestoreSyncPollTimer = null;
+    }
+    if (initialSync && initialSync.status && initialSync.status !== 'idle') {
+      updatePostRestoreSyncBannerDom(initialSync);
+      if (initialSync.status !== 'running' && !initialSync.active) {
+        return;
+      }
+    }
+    let ticks = 0;
+    let inFlight = false;
+    state._postRestoreSyncPollTimer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      ticks += 1;
+      try {
+        const res = await fetch('/api/admin/database/post-restore-sync/status', {
+          credentials: 'same-origin',
+          cache: 'no-store'
+        });
+        if (!res.ok) {
+          if (ticks > 120) {
+            clearInterval(state._postRestoreSyncPollTimer);
+            state._postRestoreSyncPollTimer = null;
+          }
+          return;
+        }
+        const data = await res.json();
+        const sync = data && data.sync ? data.sync : null;
+        if (sync && sync.status && sync.status !== 'idle') {
+          updatePostRestoreSyncBannerDom(sync);
+          if (sync.status === 'completed' || sync.status === 'error' || !sync.active) {
+            clearInterval(state._postRestoreSyncPollTimer);
+            state._postRestoreSyncPollTimer = null;
+            if (sync.status === 'completed') {
+              state.dashboardData = null;
+              state.sectionsCache = null;
+              toast(sync.message || 'اكتملت مزامنة الأقراص بعد الاستعادة بنجاح');
+            }
+          }
+        }
+      } catch (_e) { /* keep polling */ } finally {
+        inFlight = false;
+      }
+    }, 1200);
   }
 
   function formatRestoreSuccessMessage(res) {
@@ -7939,8 +8076,15 @@
         : startRes;
       setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false);
       resetClientDataCachesAfterRestore(finalRes);
+      const syncStatus = finalRes?.postRestoreSyncStatus || finalRes?.postRestoreSync || null;
+      if (syncStatus && syncStatus.status && syncStatus.status !== 'idle') {
+        state.postRestoreSyncStatus = syncStatus;
+      }
       toast(formatRestoreSuccessMessage(finalRes));
-      renderCurrentView();
+      await renderCurrentView();
+      if (syncStatus && syncStatus.status === 'running') {
+        startPostRestoreSyncMonitor(syncStatus);
+      }
     } catch (err) {
       setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true);
       toast(err.message, 'err');
@@ -8024,9 +8168,16 @@
 
       setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false);
       resetClientDataCachesAfterRestore(finalData);
+      const syncStatus = finalData?.postRestoreSyncStatus || finalData?.postRestoreSync || null;
+      if (syncStatus && syncStatus.status && syncStatus.status !== 'idle') {
+        state.postRestoreSyncStatus = syncStatus;
+      }
       if (input) input.value = '';
       toast(formatRestoreSuccessMessage(finalData));
-      renderCurrentView();
+      await renderCurrentView();
+      if (syncStatus && syncStatus.status === 'running') {
+        startPostRestoreSyncMonitor(syncStatus);
+      }
     } catch (err) {
       setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true);
       toast(err.message, 'err');

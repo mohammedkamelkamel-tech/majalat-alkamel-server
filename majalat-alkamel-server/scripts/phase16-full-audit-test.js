@@ -4637,7 +4637,158 @@ async function run() {
     assert.strictEqual(browseMovieByItemId.status, 200, `Browsing movie item by itemId must return 200, got ${browseMovieByItemId.status}`);
     assert.strictEqual((browseMovieByItemId.json.items || []).length, 1, 'Browsing movie item by itemId must return the playable movie card');
 
-    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock, Codec Fallback, High-Speed Browsing, Backup Discovery & Subfolder Fallback Verified');
+    // 22i. Symbol-Drifted Folder Matching ("2026 هندي@" vs "2026 هندي" / "أفلام هندي 2026"), Itlu Me Yedhava (2025) Subfolder Fallback & Automatic Post-Restore Disk Sync
+    const hindiSymRoot = path.join(tmpDir22, 'hindi_symbol_root');
+    const hindiAtDir = path.join(hindiSymRoot, '2026 هندي@');
+    const itluDir = path.join(hindiAtDir, 'Itlu Me Yedhava (2025)');
+    const itluNestedSubDir = path.join(itluDir, '1080p');
+    const directSymMovieDir = path.join(hindiAtDir, 'DirectSymFilm (2026)');
+    fs.mkdirSync(itluNestedSubDir, { recursive: true });
+    fs.mkdirSync(directSymMovieDir, { recursive: true });
+    fs.writeFileSync(path.join(itluNestedSubDir, 'Itlu Me Yedhava (2025).mp4'), Buffer.alloc(160, 11));
+    fs.writeFileSync(path.join(itluDir, 'poster.webp'), validWebpBuf);
+    fs.writeFileSync(path.join(directSymMovieDir, 'DirectSymFilm (2026).mp4'), Buffer.alloc(160, 12));
+
+    // A) Section configured with stale non-'@' path (`.../2026 هندي`) must auto-heal to `.../2026 هندي@` on first browse
+    const staleAtSecRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'أفلام هندي 2026',
+        sectionType: 'mixed',
+        contentMode: 'hybrid',
+        autoScanEnabled: false,
+        scanPaths: [path.join(hindiSymRoot, '2026 هندي')],
+        syncNow: false
+      })
+    });
+    assert.strictEqual(staleAtSecRes.status, 201, `Create stale non-@ section failed: ${staleAtSecRes.body}`);
+    const staleAtSecId = staleAtSecRes.json.section.id;
+    const browseStaleAtSec = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${staleAtSecId}` });
+    assert.strictEqual(browseStaleAtSec.status, 200);
+    const itluCard = (browseStaleAtSec.json.items || []).find((it) => String(it.title || '').includes('Itlu Me Yedhava'));
+    const directSymCard = (browseStaleAtSec.json.items || []).find((it) => String(it.title || '').includes('DirectSymFilm'));
+    assert.ok(itluCard && directSymCard, `Section pointing to "2026 هندي" must heal to "2026 هندي@" and list both films, got ${JSON.stringify(browseStaleAtSec.json.items)}`);
+
+    // B) Opening Itlu Me Yedhava (2025) where video lives in direct child subfolder `1080p/` must return child subfolder & playable file (never empty)
+    const browseItlu = await httpRequest({ port: p22, reqPath: `/api/library/browse?itemId=${itluCard.id}` });
+    assert.strictEqual(browseItlu.status, 200);
+    assert.ok(
+      Array.isArray(browseItlu.json.items) && browseItlu.json.items.length >= 1,
+      `Itlu Me Yedhava (2025) must never show empty state when media exists in direct child subfolder, got ${JSON.stringify(browseItlu.json)}`
+    );
+    const itluSubCard = browseItlu.json.items[0];
+    if (itluSubCard.type === 'folder') {
+      const browseItluInner = await httpRequest({ port: p22, reqPath: `/api/library/browse?itemId=${itluSubCard.id}` });
+      assert.strictEqual(browseItluInner.status, 200);
+      assert.ok(
+        (browseItluInner.json.items || []).some((it) => String(it.title || '').includes('Itlu Me Yedhava') && it.type === 'video'),
+        `Direct child subfolder inside Itlu Me Yedhava (2025) must immediately list playable video, got ${JSON.stringify(browseItluInner.json.items)}`
+      );
+    }
+
+    // C) Sub-section named "أفلام هندي 2026" with empty scanPaths under parent pointing to hindiSymRoot must resolve "2026 هندي@" (token-order + symbol-stripped match!)
+    const symParentRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'هندي رئيسي للرموز',
+        sectionType: 'movies',
+        contentMode: 'auto',
+        autoScanEnabled: true,
+        scanPaths: [hindiSymRoot],
+        syncNow: false
+      })
+    });
+    assert.strictEqual(symParentRes.status, 201);
+    const symSubRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'أفلام هندي 2026',
+        parentId: symParentRes.json.section.id,
+        sectionType: 'movies',
+        contentMode: 'auto',
+        autoScanEnabled: true,
+        scanPaths: [],
+        syncNow: false
+      })
+    });
+    assert.strictEqual(symSubRes.status, 201);
+    const browseSymSub = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${symSubRes.json.section.id}` });
+    assert.strictEqual(browseSymSub.status, 200);
+    assert.ok(
+      (browseSymSub.json.items || []).some((it) => String(it.title || '').includes('DirectSymFilm')),
+      `Sub-section "أفلام هندي 2026" must match "2026 هندي@" on disk despite word order and "@" symbol, got ${JSON.stringify(browseSymSub.json.items)}`
+    );
+
+    // D) Automatic Post-Restore Disk Sync + Live Status Endpoint + Admin Status Banner
+    const preRestoreSnapRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/database/backups',
+      headers: headers22Post,
+      body: JSON.stringify({ label: 'before-post-restore-sync-test', format: 'db' })
+    });
+    assert.strictEqual(preRestoreSnapRes.status, 201, `Create backup before restore test failed: ${preRestoreSnapRes.body}`);
+    const preRestoreSnapName = preRestoreSnapRes.json.snapshot.name;
+
+    // Add a brand-new movie file on disk AFTER the backup was taken (so it does NOT exist in the backup DB)
+    const postRestoreNewDir = path.join(hindiAtDir, 'FreshAfterBackup (2026)');
+    fs.mkdirSync(postRestoreNewDir, { recursive: true });
+    fs.writeFileSync(path.join(postRestoreNewDir, 'FreshAfterBackup (2026).mp4'), Buffer.alloc(160, 15));
+
+    // Restore the older snapshot — automatic post-restore disk sync must immediately discover FreshAfterBackup (2026) WITHOUT any manual library scan!
+    const restoreSyncRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: headers22Post,
+      body: JSON.stringify({ backupName: preRestoreSnapName })
+    });
+    assert.strictEqual(restoreSyncRes.status, 200, `Restore with automatic post-restore disk sync failed: ${restoreSyncRes.body}`);
+
+    // Wait briefly if background continuation is still running, polling the live status API
+    let postSyncStatus = restoreSyncRes.json.postRestoreSyncStatus || null;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const stRes = await httpRequest({
+        port: p22,
+        reqPath: '/api/admin/database/post-restore-sync/status',
+        headers: { Cookie: cookie22 }
+      });
+      assert.strictEqual(stRes.status, 200, `Post-restore sync status endpoint failed: ${stRes.body}`);
+      postSyncStatus = stRes.json.sync;
+      if (postSyncStatus && postSyncStatus.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    assert.ok(postSyncStatus && postSyncStatus.status === 'completed', `Post-restore disk sync must reach completed status, got ${JSON.stringify(postSyncStatus)}`);
+    assert.ok(Number(postSyncStatus.sectionsSynced || 0) >= 1, 'Post-restore sync must scan registered disk sections');
+    assert.ok(String(postSyncStatus.message || '').includes('مكتمل'), `Post-restore sync status message must indicate completion in Arabic, got ${postSyncStatus.message}`);
+
+    const browseAfterRestore = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${staleAtSecId}` });
+    assert.strictEqual(browseAfterRestore.status, 200);
+    assert.ok(
+      (browseAfterRestore.json.items || []).some((it) => String(it.title || '').includes('FreshAfterBackup')),
+      `Post-restore automatic disk sync must discover new disk files without manual rescan, got ${JSON.stringify(browseAfterRestore.json.items)}`
+    );
+
+    const freshAdminHtml22 = fs.readFileSync(path.join(repoRoot22, 'public', 'admin.html'), 'utf8');
+    assert.ok(
+      freshAdminHtml22.includes('id="postRestoreSyncBanner"') &&
+      freshAdminHtml22.includes('startPostRestoreSyncMonitor') &&
+      freshAdminHtml22.includes('/api/admin/database/post-restore-sync/status') &&
+      freshAdminHtml22.includes('جاري التحقق من الأقراص') &&
+      freshAdminHtml22.includes('مكتمل'),
+      'admin.html must display clear post-restore disk sync status banner ("جاري التحقق من الأقراص" / "مكتمل") and poll status endpoint'
+    );
+
+    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock, Codec Fallback, High-Speed Browsing, Backup Discovery, Symbol-Drift Subfolder Fallback & Auto Post-Restore Sync Verified');
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

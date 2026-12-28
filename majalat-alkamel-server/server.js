@@ -142,6 +142,7 @@ const {
   convertSubtitleBufferToVtt,
   findFolderPosterFile,
   listAvailableDrives,
+  resolveExistingDiskPathFuzzy,
   resolveSubSectionDiskFolder,
   resolveDiskFolderForItem,
   syncFolderOnDemand,
@@ -338,7 +339,25 @@ const serverRuntime = {
   extraBackupDirs: [],
   restoreInProgress: false,
   activeRestoreJobId: '',
-  activeRestoreToken: ''
+  activeRestoreToken: '',
+  postRestoreSyncState: {
+    active: false,
+    status: 'idle',
+    jobId: '',
+    startedAt: '',
+    finishedAt: '',
+    totalSections: 0,
+    processedSections: 0,
+    sectionsSynced: 0,
+    currentSection: '',
+    addedCount: 0,
+    updatedCount: 0,
+    unchangedCount: 0,
+    removedCount: 0,
+    relinkedPathsCount: 0,
+    message: '',
+    error: ''
+  }
 };
 
 function getBackupDiscoveryDirs() {
@@ -4890,6 +4909,42 @@ app.get('/api/library/browse', (req, res) => {
 
     // If a movie folder item is opened via ?itemId= (e.g. from cached bookmark/navigation), gracefully return its playable movie card instead of 404
     if (folderItem.item_type === 'movie') {
+      // Heal moved/symbol-drifted movie paths (e.g. "2026 هندي" -> "2026 هندي@") automatically
+      if (folderItem.full_path && !fs.existsSync(folderItem.full_path)) {
+        const healedMovieDir = resolveDiskFolderForItem(db, sectionRow, folderItem);
+        if (healedMovieDir) {
+          const healedVid = folderItem.selected_video_path
+            ? resolveExistingDiskPathFuzzy(folderItem.selected_video_path, { requireDir: false })
+            : '';
+          const healedSub = folderItem.selected_subtitle_path
+            ? resolveExistingDiskPathFuzzy(folderItem.selected_subtitle_path, { requireDir: false })
+            : '';
+          const healedPoster = folderItem.selected_poster_path
+            ? resolveExistingDiskPathFuzzy(folderItem.selected_poster_path, { requireDir: false })
+            : '';
+          try {
+            db.prepare(`
+              UPDATE library_items
+              SET full_path = ?,
+                  selected_video_path = CASE WHEN ? != '' THEN ? ELSE selected_video_path END,
+                  selected_subtitle_path = CASE WHEN ? != '' THEN ? ELSE selected_subtitle_path END,
+                  selected_poster_path = CASE WHEN ? != '' THEN ? ELSE selected_poster_path END,
+                  disk_poster_path = CASE WHEN ? != '' THEN ? ELSE disk_poster_path END,
+                  updated_at = datetime('now')
+              WHERE id = ?
+            `).run(
+              healedMovieDir,
+              healedVid, healedVid,
+              healedSub, healedSub,
+              healedPoster, healedPoster,
+              healedPoster, healedPoster,
+              folderItem.id
+            );
+            if (typeof db.persist === 'function') db.persist();
+            folderItem = db.prepare('SELECT * FROM library_items WHERE id = ?').get(folderItem.id) || folderItem;
+          } catch (_mvHealErr) { /* non-fatal */ }
+        }
+      }
       const parentOfMovie = folderItem.parent_item_id
         ? db.prepare('SELECT * FROM library_items WHERE id = ?').get(folderItem.parent_item_id)
         : null;
@@ -5026,30 +5081,68 @@ app.get('/api/library/browse', (req, res) => {
         'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
       ).all(secId);
 
-      // Non-blocking on-demand relink: resolves inherited sub-section folder path if scan_paths_json is empty,
+      // Non-blocking on-demand relink: heals symbol/name-drifted paths (e.g. "2026 هندي" -> "2026 هندي@"),
+      // resolves inherited sub-section folder path if scan_paths_json is empty or stale,
       // syncs small/medium sections (<=80 entries) fast inline, and large HDD roots asynchronously in background
       if (topItems.length === 0 && subSections.length === 0 && !serverRuntime.restoreInProgress) {
         let scanPaths = parseScanPaths(sectionRow.scan_paths_json);
-        if (scanPaths.length === 0) {
+        let pathsChanged = false;
+        let hasExistingDiskRoot = false;
+        const healedScanPaths = [];
+
+        for (const p of scanPaths) {
+          const norm = normalizeDiskPath(p);
+          if (!norm || isBlockedSystemPath(norm)) {
+            healedScanPaths.push(p);
+            continue;
+          }
+          if (fs.existsSync(norm)) {
+            hasExistingDiskRoot = true;
+            healedScanPaths.push(norm);
+          } else {
+            const healed = resolveExistingDiskPathFuzzy(norm, { requireDir: true });
+            if (healed) {
+              hasExistingDiskRoot = true;
+              healedScanPaths.push(healed);
+              pathsChanged = true;
+              try {
+                db.prepare('UPDATE library_paths SET disk_path = ? WHERE section_id = ? AND disk_path = ?')
+                  .run(healed, secId, norm);
+              } catch (_lpHealErr) { /* non-fatal */ }
+            } else {
+              healedScanPaths.push(p);
+            }
+          }
+        }
+        if (pathsChanged) {
+          scanPaths = healedScanPaths;
+        }
+
+        if (scanPaths.length === 0 || !hasExistingDiskRoot) {
           const resolvedSubDir = resolveSubSectionDiskFolder(db, sectionRow);
           if (resolvedSubDir) {
             scanPaths = [resolvedSubDir];
-            try {
-              const nextJson = JSON.stringify(scanPaths);
-              db.prepare("UPDATE sections SET scan_paths_json = ?, updated_at = datetime('now') WHERE id = ?")
-                .run(nextJson, secId);
-              if (typeof db.persist === 'function') db.persist();
-              sectionRow = { ...sectionRow, scan_paths_json: nextJson };
-            } catch (_subPathErr) { /* non-fatal */ }
+            hasExistingDiskRoot = true;
+            pathsChanged = true;
           }
+        }
+
+        if (pathsChanged) {
+          try {
+            const nextJson = JSON.stringify(scanPaths);
+            db.prepare("UPDATE sections SET scan_paths_json = ?, updated_at = datetime('now') WHERE id = ?")
+              .run(nextJson, secId);
+            if (typeof db.persist === 'function') db.persist();
+            sectionRow = { ...sectionRow, scan_paths_json: nextJson };
+          } catch (_subPathErr) { /* non-fatal */ }
         }
 
         const relinkKey = `section:${secId}`;
         const lastAttempt = Number(serverRuntime.browseRelinkCooldown.get(relinkKey) || 0);
-        if (Date.now() - lastAttempt > 10000) {
+        if (pathsChanged || Date.now() - lastAttempt > 10000) {
           serverRuntime.browseRelinkCooldown.set(relinkKey, Date.now());
           let totalRootEntries = 0;
-          let hasExistingDiskRoot = false;
+          hasExistingDiskRoot = false;
           for (const p of scanPaths) {
             const norm = normalizeDiskPath(p);
             if (norm && !isBlockedSystemPath(norm) && fs.existsSync(norm)) {
@@ -6981,7 +7074,8 @@ app.get('/api/admin/dashboard', requireAdminAuth, (_req, res) => {
       scanErrors: Number(scanErrCnt?.cnt || 0)
     },
     recentNews,
-    recentLogs
+    recentLogs,
+    postRestoreSyncStatus: serverRuntime.postRestoreSyncState
   });
 });
 
@@ -8610,7 +8704,16 @@ app.get('/api/admin/database/backups', requireAdminAuth, requirePermission('data
     dbSizeFormatted: formatFileSize(dbSizeBytes) || '0 B',
     backupsDir: activeBackupsDir,
     scannedDirs: discovered.scannedDirs,
+    postRestoreSyncStatus: serverRuntime.postRestoreSyncState,
     snapshots
+  });
+});
+
+app.get('/api/admin/database/post-restore-sync/status', requireAdminAuth, requirePermission('database'), (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    sync: serverRuntime.postRestoreSyncState
   });
 });
 
@@ -8744,14 +8847,76 @@ function setRestoreJobProgress(jobId, payload) {
   }
 }
 
+function updatePostRestoreSyncState(patch) {
+  serverRuntime.postRestoreSyncState = {
+    ...serverRuntime.postRestoreSyncState,
+    ...patch
+  };
+  return serverRuntime.postRestoreSyncState;
+}
+
+function collectPostRestoreSyncTargets(dbRef) {
+  const allSections = dbRef
+    .prepare("SELECT * FROM sections WHERE content_mode != 'manual' ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END, sort_order ASC, id ASC")
+    .all();
+
+  const libPathsBySec = new Map();
+  try {
+    const lpRows = dbRef.prepare('SELECT section_id, disk_path FROM library_paths WHERE is_enabled = 1 AND section_id IS NOT NULL').all();
+    for (const lp of lpRows) {
+      const sid = Number(lp.section_id || 0);
+      const norm = normalizeDiskPath(lp.disk_path);
+      if (!sid || !norm) continue;
+      if (!libPathsBySec.has(sid)) libPathsBySec.set(sid, []);
+      const arr = libPathsBySec.get(sid);
+      if (!arr.some((p) => canonicalPathKey(p) === canonicalPathKey(norm))) arr.push(norm);
+    }
+  } catch (_lpErr) { /* non-fatal */ }
+
+  const targets = [];
+  for (const sec of allSections) {
+    let paths = parseScanPaths(sec.scan_paths_json);
+    if (paths.length === 0 && libPathsBySec.has(Number(sec.id))) {
+      paths = libPathsBySec.get(Number(sec.id));
+      try {
+        const nextJson = JSON.stringify(paths);
+        dbRef.prepare("UPDATE sections SET scan_paths_json = ?, updated_at = datetime('now') WHERE id = ?")
+          .run(nextJson, sec.id);
+        sec.scan_paths_json = nextJson;
+      } catch (_e) { /* non-fatal */ }
+    }
+    if (paths.length === 0 && sec.parent_id) {
+      const resolvedSub = resolveSubSectionDiskFolder(dbRef, sec);
+      if (resolvedSub) {
+        paths = [resolvedSub];
+        try {
+          const nextJson = JSON.stringify(paths);
+          dbRef.prepare("UPDATE sections SET scan_paths_json = ?, updated_at = datetime('now') WHERE id = ?")
+            .run(nextJson, sec.id);
+          sec.scan_paths_json = nextJson;
+        } catch (_e) { /* non-fatal */ }
+      }
+    }
+    if (paths.length > 0) {
+      targets.push(sec);
+    }
+  }
+  return targets;
+}
+
 async function syncAutoSectionsNonBlocking(dbRef, options = {}) {
   const startedAt = Date.now();
   const budgetMs = Number(options.budgetMs || 2500);
-  const sections = dbRef
-    .prepare("SELECT * FROM sections WHERE auto_scan_enabled = 1 AND content_mode != 'manual' ORDER BY sort_order ASC, id ASC")
-    .all();
+  const jobId = String(options.jobId || `prs_${Date.now()}`);
+  const actorUsername = String(options.actorUsername || 'admin');
+  const sections = collectPostRestoreSyncTargets(dbRef);
+  const totalSections = sections.length;
 
   const aggregate = {
+    jobId,
+    status: totalSections === 0 ? 'completed' : 'running',
+    totalSections,
+    processedSections: 0,
     sectionsSynced: 0,
     moviesIndexed: 0,
     foldersIndexed: 0,
@@ -8762,24 +8927,53 @@ async function syncAutoSectionsNonBlocking(dbRef, options = {}) {
     updatedCount: 0,
     unchangedCount: 0,
     removedCount: 0,
+    relinkedPathsCount: 0,
     deferredSections: 0,
     errors: [],
     errorDetails: [],
-    finishedAt: new Date().toISOString()
+    startedAt: new Date(startedAt).toISOString(),
+    finishedAt: ''
   };
+
+  updatePostRestoreSyncState({
+    active: totalSections > 0,
+    status: totalSections > 0 ? 'running' : 'completed',
+    jobId,
+    startedAt: aggregate.startedAt,
+    finishedAt: totalSections > 0 ? '' : new Date().toISOString(),
+    totalSections,
+    processedSections: 0,
+    sectionsSynced: 0,
+    currentSection: '',
+    addedCount: 0,
+    updatedCount: 0,
+    unchangedCount: 0,
+    removedCount: 0,
+    relinkedPathsCount: 0,
+    message: totalSections > 0
+      ? `جاري التحقق من الأقراص ومزامنة الملفات بعد الاستعادة (0 / ${totalSections})...`
+      : 'مكتمل — لا توجد مسارات أقراص مسجلة للمزامنة.',
+    error: ''
+  });
 
   const remainingSections = [];
   for (let i = 0; i < sections.length; i++) {
     const sec = sections[i];
-    const paths = parseScanPaths(sec.scan_paths_json);
-    if (paths.length === 0) continue;
-
     if (Date.now() - startedAt > budgetMs) {
       remainingSections.push(...sections.slice(i));
       break;
     }
 
+    updatePostRestoreSyncState({
+      active: true,
+      status: 'running',
+      processedSections: i,
+      currentSection: sec.name,
+      message: `جاري التحقق من الأقراص: «${sec.name}» (${i + 1} / ${totalSections})...`
+    });
+
     const res = syncSection(dbRef, sec, { ...options, deferPersist: true });
+    aggregate.processedSections += 1;
     if (!res.skipped) {
       aggregate.sectionsSynced += 1;
       aggregate.moviesIndexed += res.moviesIndexed || 0;
@@ -8791,40 +8985,129 @@ async function syncAutoSectionsNonBlocking(dbRef, options = {}) {
       aggregate.updatedCount += res.updatedCount || 0;
       aggregate.unchangedCount += res.unchangedCount || 0;
       aggregate.removedCount += res.removedCount || 0;
+      aggregate.relinkedPathsCount += res.relinkedPathsCount || 0;
       if (res.errors && res.errors.length) aggregate.errors.push(...res.errors);
       if (res.errorDetails && res.errorDetails.length) aggregate.errorDetails.push(...res.errorDetails);
     }
+    updatePostRestoreSyncState({
+      processedSections: aggregate.processedSections,
+      sectionsSynced: aggregate.sectionsSynced,
+      addedCount: aggregate.addedCount,
+      updatedCount: aggregate.updatedCount,
+      unchangedCount: aggregate.unchangedCount,
+      removedCount: aggregate.removedCount,
+      relinkedPathsCount: aggregate.relinkedPathsCount
+    });
     await new Promise((resolve) => setImmediate(resolve));
   }
 
-  if (aggregate.addedCount + aggregate.updatedCount + aggregate.removedCount > 0 && typeof dbRef.persist === 'function') {
+  if (aggregate.addedCount + aggregate.updatedCount + aggregate.removedCount + aggregate.relinkedPathsCount > 0 && typeof dbRef.persist === 'function') {
     try { dbRef.persist(); } catch (_pErr) { /* non-fatal */ }
   }
 
+  let continueInBackground = null;
   if (remainingSections.length > 0) {
     aggregate.deferredSections = remainingSections.length;
-    setImmediate(async () => {
-      let bgChanged = false;
-      for (const sec of remainingSections) {
-        if (!db || serverRuntime.restoreInProgress) break;
-        const paths = parseScanPaths(sec.scan_paths_json);
-        if (paths.length === 0) continue;
-        try {
-          const r = syncSection(db, sec, { ...options, deferPersist: true });
-          if (r && r.changed) bgChanged = true;
-        } catch (_bgErr) { /* non-fatal */ }
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      if (db && !serverRuntime.restoreInProgress && bgChanged) {
-        try { await relinkRestoredPostersInDbAsync(db, activePostersDir, POSTERS_DIR, activeAnnouncementsDir, activeBannersDir); } catch (_e) { /* ignore */ }
-        try { bumpMediaAssetRevision(); invalidateQueryCache(); invalidateSearchCache(); clearImageMetaCache(); db.persist(true); } catch (_e) { /* ignore */ }
-      }
+    aggregate.status = 'running';
+    updatePostRestoreSyncState({
+      active: true,
+      status: 'running',
+      message: `جاري التحقق من الأقراص في الخلفية (${aggregate.processedSections} / ${totalSections})...`
     });
+
+    // Returned as an explicit continuation so the caller invokes it AFTER releaseRestoreLock()
+    // (preventing restoreInProgress === true from prematurely aborting background sync!)
+    continueInBackground = () => {
+      setImmediate(async () => {
+        let bgChanged = false;
+        try {
+          for (const sec of remainingSections) {
+            if (!db || serverRuntime.restoreInProgress) break;
+            updatePostRestoreSyncState({
+              active: true,
+              status: 'running',
+              currentSection: sec.name,
+              message: `جاري التحقق من الأقراص: «${sec.name}» (${aggregate.processedSections + 1} / ${totalSections})...`
+            });
+            try {
+              const r = syncSection(db, sec, { ...options, deferPersist: true });
+              aggregate.processedSections += 1;
+              if (r && !r.skipped) {
+                aggregate.sectionsSynced += 1;
+                aggregate.addedCount += r.addedCount || 0;
+                aggregate.updatedCount += r.updatedCount || 0;
+                aggregate.unchangedCount += r.unchangedCount || 0;
+                aggregate.removedCount += r.removedCount || 0;
+                aggregate.relinkedPathsCount += r.relinkedPathsCount || 0;
+                if (r.changed || r.relinkedPathsCount > 0) bgChanged = true;
+              }
+            } catch (_bgErr) { /* non-fatal */ }
+            updatePostRestoreSyncState({
+              processedSections: aggregate.processedSections,
+              sectionsSynced: aggregate.sectionsSynced,
+              addedCount: aggregate.addedCount,
+              updatedCount: aggregate.updatedCount,
+              unchangedCount: aggregate.unchangedCount,
+              removedCount: aggregate.removedCount,
+              relinkedPathsCount: aggregate.relinkedPathsCount
+            });
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+
+          if (db && !serverRuntime.restoreInProgress) {
+            if (bgChanged) {
+              try { await relinkRestoredPostersInDbAsync(db, activePostersDir, POSTERS_DIR, activeAnnouncementsDir, activeBannersDir); } catch (_e) { /* ignore */ }
+              try { rebuildAllSearchIndexes(db); } catch (_e) { /* ignore */ }
+              try { bumpMediaAssetRevision(); invalidateQueryCache(); invalidateSearchCache(); clearImageMetaCache(); db.persist(true); } catch (_e) { /* ignore */ }
+            }
+            const doneAt = new Date().toISOString();
+            const relinkPart = aggregate.relinkedPathsCount > 0 ? `، مسارات مُصلَحة: ${aggregate.relinkedPathsCount}` : '';
+            const doneMsg = `مكتمل — تم التحقق من ${aggregate.sectionsSynced} قسم على الأقراص (جديد: ${aggregate.addedCount}، محدّث: ${aggregate.updatedCount}${relinkPart})`;
+            updatePostRestoreSyncState({
+              active: false,
+              status: 'completed',
+              currentSection: '',
+              finishedAt: doneAt,
+              message: doneMsg,
+              error: ''
+            });
+            serverRuntime.lastSyncSummary = { ...aggregate, status: 'completed', finishedAt: doneAt };
+            try { logActivity(db, actorUsername, 'مزامنة الأقراص بعد الاستعادة', doneMsg); } catch (_e) { /* ignore */ }
+            try { chatEngine.broadcastSystemEvent('library:post_restore_synced', { sync: serverRuntime.postRestoreSyncState }); } catch (_e) { /* ignore */ }
+          }
+        } catch (err) {
+          updatePostRestoreSyncState({
+            active: false,
+            status: 'error',
+            finishedAt: new Date().toISOString(),
+            error: err?.message || 'تعذر إكمال مزامنة الأقراص بعد الاستعادة',
+            message: `تعذر إكمال التحقق من الأقراص: ${err?.message || 'خطأ غير متوقع'}`
+          });
+        }
+      });
+    };
+  } else {
+    const doneAt = new Date().toISOString();
+    aggregate.status = 'completed';
+    aggregate.finishedAt = doneAt;
+    const relinkPart = aggregate.relinkedPathsCount > 0 ? `، مسارات مُصلَحة: ${aggregate.relinkedPathsCount}` : '';
+    const doneMsg = totalSections > 0
+      ? `مكتمل — تم التحقق من ${aggregate.sectionsSynced} قسم على الأقراص (جديد: ${aggregate.addedCount}، محدّث: ${aggregate.updatedCount}${relinkPart})`
+      : 'مكتمل — لا توجد مسارات أقراص مسجلة للمزامنة.';
+    updatePostRestoreSyncState({
+      active: false,
+      status: 'completed',
+      currentSection: '',
+      finishedAt: doneAt,
+      message: doneMsg,
+      error: ''
+    });
+    try { chatEngine.broadcastSystemEvent('library:post_restore_synced', { sync: serverRuntime.postRestoreSyncState }); } catch (_e) { /* ignore */ }
   }
 
   aggregate.durationMs = Date.now() - startedAt;
-  aggregate.finishedAt = new Date().toISOString();
-  return aggregate;
+  if (!aggregate.finishedAt) aggregate.finishedAt = new Date().toISOString();
+  return { aggregate, continueInBackground };
 }
 
 app.get('/api/admin/database/restore/progress/:jobId', (req, res) => {
@@ -9013,17 +9296,24 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
         } catch (_preserveSessErr) { /* non-fatal */ }
       }
 
-      // Batched post-restore recovery (non-blocking poster relink + fast incremental sync + cache bust)
+      // Batched post-restore recovery (non-blocking disk sync + poster relink + cache bust)
       if (rawJobId) {
-        setRestoreJobProgress(rawJobId, { stage: 'sync', percent: 93, processed: lastProgress.processed, total: lastProgress.total, message: 'جاري فهرسة الصور والبنرات تدريجياً وتحديث الكاش...', ownerToken: callerToken });
+        setRestoreJobProgress(rawJobId, { stage: 'sync', percent: 93, processed: lastProgress.processed, total: lastProgress.total, message: 'جاري التحقق من الأقراص ومزامنة الملفات والصور...', ownerToken: callerToken });
       }
       await new Promise((resolve) => setImmediate(resolve));
 
       let relinkStats = { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, announcementsRelinked: 0, bannersRelinked: 0, totalRelinked: 0 };
-      let postRestoreSync = { sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, deferredSections: 0, errors: [] };
+      let postRestoreSync = { sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, deferredSections: 0, addedCount: 0, updatedCount: 0, relinkedPathsCount: 0, status: 'completed', errors: [] };
       try { syncLibraryPathsFromSections(); } catch (_lpErr) { /* non-fatal */ }
       try {
-        postRestoreSync = await syncAutoSectionsNonBlocking(db, { logger, budgetMs: wantAsync ? 1200 : 2500 });
+        const syncOutcome = await syncAutoSectionsNonBlocking(db, {
+          logger,
+          budgetMs: wantAsync ? 1200 : 2500,
+          jobId: rawJobId || `prs_${Date.now()}`,
+          actorUsername
+        });
+        postRestoreSync = syncOutcome.aggregate;
+        pendingPostRestoreContinuation = syncOutcome.continueInBackground;
         serverRuntime.lastSyncSummary = postRestoreSync;
       } catch (_syncErr) {
         serverRuntime.lastSyncSummary = null;
@@ -9090,6 +9380,7 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
         relinkedPostersCount: relinkStats.totalRelinked,
         relinkedPosters: relinkStats,
         postRestoreSync,
+        postRestoreSyncStatus: serverRuntime.postRestoreSyncState,
         mediaRevision: mediaRev,
         announcementImagesRestored: Number(result.announcementImagesRestored || 0),
         bannerImagesRestored: Number(result.bannerImagesRestored || 0),
@@ -9134,6 +9425,7 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     }
   };
 
+  let pendingPostRestoreContinuation = null;
   const releaseRestoreLock = () => {
     if (db && typeof db.endRestoreFreeze === 'function') {
       db.endRestoreFreeze();
@@ -9146,6 +9438,11 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
         const savedMins = Number.parseInt(getSetting(db, 'auto_scan_interval_minutes', '0'), 10) || 0;
         configurePeriodicScan(savedMins);
       } catch (_timerErr) { /* non-fatal */ }
+    }
+    if (typeof pendingPostRestoreContinuation === 'function') {
+      const nextFn = pendingPostRestoreContinuation;
+      pendingPostRestoreContinuation = null;
+      nextFn();
     }
   };
 

@@ -1263,20 +1263,35 @@ function syncSection(db, sectionRow, options = {}) {
       return { childCount, latestActivityMs: maxActivityMs };
     }
 
-    for (const rawPath of rawPaths) {
-      const normalized = normalizeDiskPath(rawPath);
+    let updatedScanPaths = null;
+    for (let rawIdx = 0; rawIdx < rawPaths.length; rawIdx++) {
+      const rawPath = rawPaths[rawIdx];
+      let normalized = normalizeDiskPath(rawPath);
       if (!normalized || isBlockedSystemPath(normalized) || !isWithinAllowedEnvRoots(normalized)) {
         reportError(rawPath, 'PATH_BLOCKED', `مسار محظور أو غير صالح: ${rawPath}`);
         continue;
       }
       if (!fs.existsSync(normalized)) {
-        offlineRoots.push(normalized);
-        reportError(
-          normalized,
-          'DRIVE_OFFLINE',
-          `القرص أو المسار غير متصل حالياً (تم الاحتفاظ بالفهرس السابق دون حذف): ${rawPath}`
-        );
-        continue;
+        const healedPath = resolveExistingDiskPathFuzzy(normalized, { requireDir: true });
+        if (healedPath) {
+          if (!updatedScanPaths) updatedScanPaths = rawPaths.slice();
+          updatedScanPaths[rawIdx] = healedPath;
+          try {
+            db.prepare('UPDATE library_paths SET disk_path = ? WHERE section_id = ? AND disk_path = ?')
+              .run(healedPath, sectionRow.id, normalized);
+          } catch (_lpUpdErr) { /* non-fatal */ }
+          normalized = healedPath;
+          summary.relinkedPathsCount = (summary.relinkedPathsCount || 0) + 1;
+          dbMutated = true;
+        } else {
+          offlineRoots.push(normalized);
+          reportError(
+            normalized,
+            'DRIVE_OFFLINE',
+            `القرص أو المسار غير متصل حالياً (تم الاحتفاظ بالفهرس السابق دون حذف): ${rawPath}`
+          );
+          continue;
+        }
       }
       let st;
       try {
@@ -1294,6 +1309,15 @@ function syncSection(db, sectionRow, options = {}) {
 
       accessibleRoots.push(normalized);
       scanDir(normalized, null, 0, '');
+    }
+
+    if (updatedScanPaths) {
+      try {
+        const nextScanJson = JSON.stringify(updatedScanPaths);
+        db.prepare("UPDATE sections SET scan_paths_json = ?, updated_at = datetime('now') WHERE id = ?")
+          .run(nextScanJson, sectionRow.id);
+        sectionRow.scan_paths_json = nextScanJson;
+      } catch (_secUpdErr) { /* non-fatal */ }
     }
 
     // Prune ONLY auto-scanned items from currently accessible roots;
@@ -1485,6 +1509,11 @@ async function syncAllAutoSectionsAsync(db, options = {}) {
   return aggregate;
 }
 
+const FOLDER_GENERIC_NOISE_TOKENS = new Set([
+  'افلام', 'فيلم', 'مسلسلات', 'مسلسل', 'قسم', 'مجلد', 'قائمه', 'مكتبه',
+  'movies', 'movie', 'films', 'film', 'series', 'shows', 'tv', 'folder', 'section'
+]);
+
 /**
  * Normalizes a folder/file name for resilient Arabic + Unicode + punctuation matching
  * when database paths and live disk entries differ slightly (NFC/NFD, spaces, Arabic variants).
@@ -1494,6 +1523,9 @@ function normalizeFolderMatchKey(name) {
     .normalize('NFC')
     .trim()
     .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
     .replace(/[أإآٱ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
@@ -1502,15 +1534,54 @@ function normalizeFolderMatchKey(name) {
 }
 
 /**
- * Matches an expected directory child name against real entries in `parentDir`
- * (handles exact match, NFC/case-insensitive match, and Arabic/space-normalized match).
+ * Symbol-stripped folder key: removes decorative/special symbols such as `@`, `#`, `!`,
+ * `$`, `%`, `*`, `_`, `-`, `.`, brackets, etc. so `"2026 هندي@"` matches `"2026 هندي"`
+ * and `"Itlu_Me_Yedhava_[2025]@"` matches `"Itlu Me Yedhava (2025)"`.
+ */
+function normalizeFolderLooseKey(name) {
+  return normalizeFolderMatchKey(name)
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractFolderCoreTokens(name, stripGenericNoise = false) {
+  const loose = normalizeFolderLooseKey(name);
+  if (!loose) return [];
+  const rawTokens = loose.split(' ').filter(Boolean);
+  if (!stripGenericNoise) return rawTokens;
+  const filtered = rawTokens.filter((t) => !FOLDER_GENERIC_NOISE_TOKENS.has(t));
+  return filtered.length > 0 ? filtered : rawTokens;
+}
+
+function areTokenSetsEquivalent(aTokens, bTokens) {
+  if (!aTokens.length || !bTokens.length) return false;
+  const aNums = aTokens.filter((t) => /^\d+$/.test(t)).sort().join(',');
+  const bNums = bTokens.filter((t) => /^\d+$/.test(t)).sort().join(',');
+  if (aNums !== bNums) return false;
+  const aSet = new Set(aTokens);
+  const bSet = new Set(bTokens);
+  if (aSet.size !== bSet.size) return false;
+  for (const t of aSet) {
+    if (!bSet.has(t)) return false;
+  }
+  return true;
+}
+
+/**
+ * Matches an expected directory child name against real entries in `parentDir`.
+ * Multi-tier matching (strictest first):
+ * 1. Exact path / NFC case-insensitive match
+ * 2. Arabic + diacritic + space normalized match
+ * 3. Symbol-stripped match (e.g. `"2026 هندي"` <-> `"2026 هندي@"`)
+ * 4. Order-independent token-set match with strict digit/year equality (e.g. `"أفلام هندي 2026"` <-> `"2026 هندي@"`)
  */
 function matchDirEntryName(parentDir, expectedName, requireDir = true) {
   const normParent = normalizeDiskPath(parentDir);
   const rawExpected = String(expectedName || '').trim();
   if (!normParent || !rawExpected) return '';
 
-  // Fast path: direct exact join
+  // Tier 0: direct exact join
   try {
     const direct = path.join(normParent, rawExpected);
     if (fs.existsSync(direct)) {
@@ -1528,7 +1599,14 @@ function matchDirEntryName(parentDir, expectedName, requireDir = true) {
 
   const targetNfc = rawExpected.normalize('NFC').toLowerCase();
   const targetKey = normalizeFolderMatchKey(rawExpected);
-  let fallbackNormMatch = '';
+  const targetLoose = normalizeFolderLooseKey(rawExpected);
+  const targetTokens = extractFolderCoreTokens(rawExpected, false);
+  const targetCoreTokens = extractFolderCoreTokens(rawExpected, true);
+
+  let tier2NormMatch = '';
+  let tier3LooseMatch = '';
+  let tier4TokenMatch = '';
+  let tier5CoreTokenMatch = '';
 
   for (const entry of entries) {
     if (entry.isSymbolicLink() || shouldIgnoreEntry(entry.name)) continue;
@@ -1537,11 +1615,30 @@ function matchDirEntryName(parentDir, expectedName, requireDir = true) {
     if (entryNfc === targetNfc) {
       return path.join(normParent, entry.name);
     }
-    if (!fallbackNormMatch && targetKey && normalizeFolderMatchKey(entry.name) === targetKey) {
-      fallbackNormMatch = path.join(normParent, entry.name);
+    if (!tier2NormMatch && targetKey && normalizeFolderMatchKey(entry.name) === targetKey) {
+      tier2NormMatch = path.join(normParent, entry.name);
+      continue;
+    }
+    const entryLoose = normalizeFolderLooseKey(entry.name);
+    if (!tier3LooseMatch && targetLoose && entryLoose === targetLoose) {
+      tier3LooseMatch = path.join(normParent, entry.name);
+      continue;
+    }
+    if (!tier4TokenMatch && targetTokens.length >= 2) {
+      const entryTokens = extractFolderCoreTokens(entry.name, false);
+      if (areTokenSetsEquivalent(targetTokens, entryTokens)) {
+        tier4TokenMatch = path.join(normParent, entry.name);
+        continue;
+      }
+    }
+    if (!tier5CoreTokenMatch && targetCoreTokens.length >= 1) {
+      const entryCoreTokens = extractFolderCoreTokens(entry.name, true);
+      if (areTokenSetsEquivalent(targetCoreTokens, entryCoreTokens)) {
+        tier5CoreTokenMatch = path.join(normParent, entry.name);
+      }
     }
   }
-  return fallbackNormMatch;
+  return tier2NormMatch || tier3LooseMatch || tier4TokenMatch || tier5CoreTokenMatch || '';
 }
 
 function isReadableExistingDir(dirPath) {
@@ -1553,11 +1650,67 @@ function isReadableExistingDir(dirPath) {
   return '';
 }
 
+/**
+ * Multi-level path healer: given a stored disk path whose leaf OR intermediate folder name
+ * drifted on disk (e.g. `.../افلام هندي/2026 هندي/Itlu Me Yedhava (2025)` while disk has
+ * `.../افلام هندي/2026 هندي@/Itlu Me Yedhava (2025)`), walks up until an existing ancestor
+ * directory is found (max 6 levels) and resolves each missing segment downward via `matchDirEntryName`.
+ */
+function resolveExistingDiskPathFuzzy(rawPath, options = {}) {
+  const requireDir = options.requireDir !== false;
+  const maxAscend = Math.max(1, Math.min(8, Number(options.maxAscend || 6)));
+  const norm = normalizeDiskPath(rawPath);
+  if (!norm || isBlockedSystemPath(norm) || !isWithinAllowedEnvRoots(norm)) return '';
+
+  try {
+    if (fs.existsSync(norm)) {
+      const st = fs.statSync(norm);
+      if (!requireDir || st.isDirectory()) return norm;
+    }
+  } catch (_e) { /* continue to fuzzy resolution */ }
+
+  const pendingSegments = [];
+  let cursor = norm;
+  let existingAnchor = '';
+  for (let step = 0; step < maxAscend; step++) {
+    const parent = path.dirname(cursor);
+    const base = path.basename(cursor);
+    if (!base || !parent || parent === cursor) break;
+    pendingSegments.unshift(base);
+    cursor = parent;
+    const verified = isReadableExistingDir(cursor);
+    if (verified) {
+      existingAnchor = verified;
+      break;
+    }
+  }
+  if (!existingAnchor || pendingSegments.length === 0) return '';
+
+  let resolved = existingAnchor;
+  for (let i = 0; i < pendingSegments.length; i++) {
+    const isLast = i === pendingSegments.length - 1;
+    const needDir = isLast ? requireDir : true;
+    const matched = matchDirEntryName(resolved, pendingSegments[i], needDir);
+    if (!matched) return '';
+    const normMatched = normalizeDiskPath(matched);
+    if (!normMatched || isBlockedSystemPath(normMatched) || !isWithinAllowedEnvRoots(normMatched)) return '';
+    resolved = normMatched;
+  }
+
+  try {
+    if (fs.existsSync(resolved)) {
+      const st = fs.statSync(resolved);
+      if (!requireDir || st.isDirectory()) return resolved;
+    }
+  } catch (_e) { /* ignore */ }
+  return '';
+}
+
 function collectSectionCandidateRoots(db, sectionRow) {
   const roots = [];
   const seen = new Set();
   const pushRoot = (raw) => {
-    const norm = isReadableExistingDir(raw);
+    const norm = isReadableExistingDir(raw) || resolveExistingDiskPathFuzzy(raw, { requireDir: true });
     if (!norm) return;
     const key = canonicalPathKey(norm);
     if (!key || seen.has(key)) return;
@@ -1585,16 +1738,13 @@ function collectSectionCandidateRoots(db, sectionRow) {
 
 /**
  * Resolves the real on-disk directory for a sub-section even if its own `scan_paths_json`
- * is empty or slightly out of sync with its parent section's disk root (e.g. "2026 هندي").
+ * is empty or drifted on disk with symbols/spacing (e.g. `"2026 هندي"` / `"أفلام هندي 2026"` -> `"2026 هندي@"`).
  */
 function resolveSubSectionDiskFolder(db, sectionRow) {
   if (!sectionRow) return '';
   for (const p of parseScanPaths(sectionRow.scan_paths_json)) {
-    const direct = isReadableExistingDir(p);
-    if (direct) return direct;
-    const parentMatched = matchDirEntryName(path.dirname(p), path.basename(p), true);
-    const verified = isReadableExistingDir(parentMatched);
-    if (verified) return verified;
+    const healed = resolveExistingDiskPathFuzzy(p, { requireDir: true });
+    if (healed) return healed;
   }
 
   if (!sectionRow.parent_id || !sectionRow.name) return '';
@@ -1613,13 +1763,31 @@ function resolveSubSectionDiskFolder(db, sectionRow) {
     const segments = ancestorChain.slice(i + 1).map((s) => String(s.name || '').trim()).filter(Boolean);
     if (segments.length === 0) continue;
     for (const root of ancPaths) {
-      let currentDir = isReadableExistingDir(root);
+      let currentDir = resolveExistingDiskPathFuzzy(root, { requireDir: true });
       if (!currentDir) continue;
       for (const seg of segments) {
         currentDir = isReadableExistingDir(matchDirEntryName(currentDir, seg, true));
         if (!currentDir) break;
       }
       if (currentDir) return currentDir;
+    }
+  }
+
+  // Fallback: check direct child of any ancestor root matching the leaf section's name (handles "أفلام هندي 2026" -> "2026 هندي@")
+  const leafName = String(sectionRow.name || '').trim();
+  if (leafName) {
+    for (const root of collectSectionCandidateRoots(db, sectionRow)) {
+      const directChild = isReadableExistingDir(matchDirEntryName(root, leafName, true));
+      if (directChild) return directChild;
+      // Also probe 1 level down inside ancestor root (e.g. H:\افلام -> افلام هندي -> 2026 هندي@)
+      try {
+        const subEntries = fs.readdirSync(root, { withFileTypes: true });
+        for (const se of subEntries) {
+          if (!se.isDirectory() || se.isSymbolicLink() || shouldIgnoreEntry(se.name)) continue;
+          const nestedMatch = isReadableExistingDir(matchDirEntryName(path.join(root, se.name), leafName, true));
+          if (nestedMatch) return nestedMatch;
+        }
+      } catch (_e) { /* non-fatal */ }
     }
   }
   return '';
@@ -1629,7 +1797,7 @@ function resolveSubSectionDiskFolder(db, sectionRow) {
  * Resolves the real on-disk directory for a `library_items` folder/movie record.
  * Handles:
  * - Direct existing `full_path`
- * - Minor Unicode/Arabic/case/slash differences in `full_path`
+ * - Multi-level ancestor/leaf symbol & Unicode drift (e.g. `2026 هندي` -> `2026 هندي@`)
  * - Reconstructing from parent folder `full_path` + `raw_name`/`title`
  * - Reconstructing from section (or parent section) `scan_paths_json` + `relative_path` or ancestor chain
  * If a valid folder is resolved at a refreshed path, persists the updated `full_path`.
@@ -1649,20 +1817,16 @@ function resolveDiskFolderForItem(db, sectionRow, folderItem) {
     return valid;
   };
 
-  // 1. Direct full_path check
+  // 1. Direct full_path check + multi-level fuzzy path healing (handles `2026 هندي` -> `2026 هندي@` in any ancestor segment!)
   if (folderItem.full_path) {
     const direct = isReadableExistingDir(folderItem.full_path);
     if (direct) return direct;
 
-    // 2. Same parent directory with normalized/Unicode-safe basename match
-    const normFull = normalizeDiskPath(folderItem.full_path);
-    if (normFull) {
-      const matchedSibling = matchDirEntryName(path.dirname(normFull), path.basename(normFull), true);
-      if (matchedSibling) return persistIfMoved(matchedSibling);
-    }
+    const fuzzyFull = resolveExistingDiskPathFuzzy(folderItem.full_path, { requireDir: true });
+    if (fuzzyFull) return persistIfMoved(fuzzyFull);
   }
 
-  // 3. Walk ancestor item chain (for arbitrarily nested subfolders)
+  // 2. Walk ancestor item chain (for arbitrarily nested subfolders)
   const itemChain = [];
   let curItem = folderItem;
   const seenItemIds = new Set();
@@ -1693,9 +1857,9 @@ function resolveDiskFolderForItem(db, sectionRow, folderItem) {
     return list;
   };
 
-  // 3a. Try stepping down from the deepest ancestor whose `full_path` exists on disk
+  // 2a. Try stepping down from the deepest ancestor whose `full_path` exists (or fuzzy-heals) on disk
   for (let i = itemChain.length - 2; i >= 0; i--) {
-    const ancDir = isReadableExistingDir(itemChain[i].full_path);
+    const ancDir = resolveExistingDiskPathFuzzy(itemChain[i].full_path, { requireDir: true });
     if (!ancDir) continue;
     let curDir = ancDir;
     for (let j = i + 1; j < itemChain.length; j++) {
@@ -1710,7 +1874,7 @@ function resolveDiskFolderForItem(db, sectionRow, folderItem) {
     if (curDir) return persistIfMoved(curDir);
   }
 
-  // 4. Try resolving from section & ancestor-section scan paths via relative_path or ancestor names
+  // 3. Try resolving from section & ancestor-section scan paths via relative_path or ancestor names
   const candidateRoots = [];
   const subSecDir = resolveSubSectionDiskFolder(db, sectionRow);
   if (subSecDir) candidateRoots.push(subSecDir);
@@ -1726,7 +1890,7 @@ function resolveDiskFolderForItem(db, sectionRow, folderItem) {
     .filter(Boolean);
 
   for (const root of candidateRoots) {
-    // 4a. Segment-by-segment using relative_path
+    // 3a. Segment-by-segment using relative_path
     if (relSegments.length > 0) {
       let curDir = root;
       for (const seg of relSegments) {
@@ -1736,7 +1900,7 @@ function resolveDiskFolderForItem(db, sectionRow, folderItem) {
       if (curDir) return persistIfMoved(curDir);
     }
 
-    // 4b. Segment-by-segment using itemChain names
+    // 3b. Segment-by-segment using itemChain names
     let curDir = root;
     for (const node of itemChain) {
       let nextDir = '';
@@ -1749,11 +1913,24 @@ function resolveDiskFolderForItem(db, sectionRow, folderItem) {
     }
     if (curDir) return persistIfMoved(curDir);
 
-    // 4c. Direct child of root (handles flat sub-section roots like "2026 هندي" -> "Kara (2026)")
+    // 3c. Direct child of root (handles flat sub-section roots like "2026 هندي@" -> "Itlu Me Yedhava (2025)")
     for (const cand of folderNameCandidates(folderItem)) {
       const matched = isReadableExistingDir(matchDirEntryName(root, cand, true));
       if (matched) return persistIfMoved(matched);
     }
+
+    // 3d. 1-level nested under root (e.g. parent root "أفلام هندي" -> "2026 هندي@" -> "Itlu Me Yedhava (2025)")
+    try {
+      const rootSubs = fs.readdirSync(root, { withFileTypes: true });
+      for (const rs of rootSubs) {
+        if (!rs.isDirectory() || rs.isSymbolicLink() || shouldIgnoreEntry(rs.name)) continue;
+        const subPath = path.join(root, rs.name);
+        for (const cand of folderNameCandidates(folderItem)) {
+          const matched = isReadableExistingDir(matchDirEntryName(subPath, cand, true));
+          if (matched) return persistIfMoved(matched);
+        }
+      }
+    } catch (_e) { /* non-fatal */ }
   }
 
   return '';
@@ -2130,9 +2307,10 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
         directFilesCount += 1;
       }
 
-      // If no direct media files were found and only wrapper subfolders exist (e.g. Kara (2026)/1080p/Kara.mkv),
-      // pre-index 1 level inside up to 6 immediate child folders so clicking them works immediately too.
-      if (allowNestedWrapper && directFilesCount === 0 && childFolders.length > 0 && childFolders.length <= 6) {
+      // Always pre-index 1 level inside direct child subfolders (up to 24 subfolders) when no direct media
+      // files exist at top level (e.g. Itlu Me Yedhava (2025)/1080p/Itlu.mkv or Season 1/EP01.mp4),
+      // so both this folder AND its immediate subfolders open with playable items immediately.
+      if (allowNestedWrapper && childFolders.length > 0 && childFolders.length <= 24) {
         for (const cf of childFolders) {
           const existingKids = Number(
             db.prepare('SELECT COUNT(*) AS c FROM library_items WHERE parent_item_id = ? AND is_hidden = 0').get(cf.id)?.c || 0
@@ -2142,6 +2320,7 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
             if (subRes.count > 0) {
               db.prepare('UPDATE library_items SET child_count = ?, latest_activity_ms = ? WHERE id = ?')
                 .run(subRes.count, Math.max(latestMs, subRes.latestMs), cf.id);
+              latestMs = Math.max(latestMs, subRes.latestMs);
             }
           }
         }
@@ -2227,7 +2406,9 @@ module.exports = {
   convertSubtitleBufferToVtt,
   listAvailableDrives,
   normalizeFolderMatchKey,
+  normalizeFolderLooseKey,
   matchDirEntryName,
+  resolveExistingDiskPathFuzzy,
   resolveSubSectionDiskFolder,
   resolveDiskFolderForItem,
   syncFolderOnDemand,
