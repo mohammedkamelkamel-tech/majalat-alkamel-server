@@ -8369,11 +8369,13 @@ async function relinkRestoredPostersInDbAsync(
 
   let itemRows = [];
   try {
-    itemRows = dbRef.prepare(`
-      SELECT id, item_type, full_path, custom_poster_path, disk_poster_path, selected_poster_path
-      FROM library_items
-      WHERE is_hidden = 0
-    `).all();
+    itemRows = dbRef.prepare(options.includeDiskItems === false
+      ? "SELECT id, custom_poster_path FROM library_items WHERE is_hidden = 0"
+      : `
+        SELECT id, item_type, full_path, custom_poster_path, disk_poster_path, selected_poster_path
+        FROM library_items
+        WHERE is_hidden = 0
+      `).all();
   } catch (_e) { itemRows = []; }
 
   const sidecarExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
@@ -8410,7 +8412,9 @@ async function relinkRestoredPostersInDbAsync(
       }
     }
 
-    const fullPath = String(it.full_path || '').trim();
+    // Disk sidecar poster discovery is optional: backup restore disables it to avoid
+    // probing every movie/folder path on potentially slow or disconnected drives.
+    const fullPath = options.includeDiskItems === false ? '' : String(it.full_path || '').trim();
     if (fullPath) {
       const curSelected = String(it.selected_poster_path || '').trim();
       const curDisk = String(it.disk_poster_path || '').trim();
@@ -9317,7 +9321,15 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
           ownerToken: callerToken
         });
       }
-      const relinkStats = { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, announcementsRelinked: 0, bannersRelinked: 0, totalRelinked: 0 };
+      let relinkStats = { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, announcementsRelinked: 0, bannersRelinked: 0, totalRelinked: 0 };
+      try {
+        // Only reconcile image files that belong to the backup bundle itself.
+        // Never inspect media-library paths or sidecar posters during restore.
+        relinkStats = await relinkRestoredPostersInDbAsync(
+          db, activePostersDir, POSTERS_DIR, activeAnnouncementsDir, activeBannersDir,
+          { batchSize: 40, includeDiskItems: false }
+        );
+      } catch (_relinkErr) { /* non-fatal; the database and uploaded images are already restored */ }
       const postRestoreSync = {
         sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, deferredSections: 0,
         addedCount: 0, updatedCount: 0, relinkedPathsCount: 0,
