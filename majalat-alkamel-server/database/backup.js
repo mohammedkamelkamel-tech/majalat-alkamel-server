@@ -1629,7 +1629,10 @@ function importEstra7ahJsonIntoDb(db, normalized, imageMapsInput) {
     `);
     for (const [k, v] of Object.entries(normalized.settings || {})) {
       const key = String(k || '').trim();
-      if (!SAFE_SETTINGS_ALLOWLIST.has(key)) continue;
+      // Restore every exported non-sensitive control-panel setting, including settings
+      // introduced by newer admin modules. Sensitive keys remain blocked unless explicitly
+      // present in the audited allowlist.
+      if (/secret|token|password|hash|key/i.test(key) && !SAFE_SETTINGS_ALLOWLIST.has(key)) continue;
       if (v === undefined || v === null) continue;
       let safeVal = String(v);
       if (key === 'app_promo_url') {
