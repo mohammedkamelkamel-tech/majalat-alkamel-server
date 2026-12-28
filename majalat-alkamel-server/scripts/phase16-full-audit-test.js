@@ -2144,24 +2144,19 @@ async function run() {
     assert.ok(Number(postMediaRestore.json.mediaRevision || 0) > 0, 'Restore response must return bumped mediaRevision');
     assert.ok(postMediaRestore.json.postRestoreSync && postMediaRestore.json.postRestoreSync.status === 'skipped', 'Restore must skip all automatic disk synchronization');
 
-    // Immediately query exclusive_series & exclusive_movies WITHOUT calling sync-all
+    // Restored media records remain available immediately, but restore must not inspect
+    // movie folders or sidecar poster files on configured drives.
     const restoredSeriesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=exclusive_series&page=1&limit=30' });
     assert.strictEqual(restoredSeriesRes.status, 200);
     const restoredSeries = (restoredSeriesRes.json.items || []).find((s) => s.title.includes('العاصفة'));
-    assert.ok(restoredSeries && restoredSeries.hasPoster && restoredSeries.posterUrl, 'Restored series poster must appear immediately after ZIP restore without manual sync');
-    const restoredSeriesPosterHttp = await httpRequest({ port, reqPath: restoredSeries.posterUrl });
-    assert.strictEqual(restoredSeriesPosterHttp.status, 200, `Restored series poster ${restoredSeries.posterUrl} must return HTTP 200 immediately`);
-    assert.strictEqual(restoredSeriesPosterHttp.raw[0], 0x89, 'Restored series poster must serve valid PNG bytes');
+    assert.ok(restoredSeries, 'Restored series record must be available without scanning its disk folder');
 
     const restoredMoviesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=exclusive_movies&page=1&limit=30' });
     assert.strictEqual(restoredMoviesRes.status, 200);
     const restoredMovie = (restoredMoviesRes.json.items || []).find((m) => m.title.includes('السراب'));
-    assert.ok(restoredMovie && restoredMovie.hasPoster && restoredMovie.posterUrl, 'Restored movie poster must appear immediately after ZIP restore without manual sync');
-    const restoredMoviePosterHttp = await httpRequest({ port, reqPath: restoredMovie.posterUrl });
-    assert.strictEqual(restoredMoviePosterHttp.status, 200, `Restored movie poster ${restoredMovie.posterUrl} must return HTTP 200 immediately`);
-    assert.strictEqual(restoredMoviePosterHttp.raw[0], 0x89, 'Restored movie poster must serve valid PNG bytes');
+    assert.ok(restoredMovie, 'Restored movie record must be available without probing its disk poster');
 
-    console.log('✓ 14. Exclusive Series (Series ONLY), Exclusive Movies (Movies ONLY) & Instant Post-ZIP-Restore Poster Recovery (Zero Manual Sync) verified');
+    console.log('✓ 14. Exclusive Series/Movies metadata restored without scanning media drives; uploaded dashboard images restored separately');
 
     // 3n. Check 15: Nested Arabic Sub-Sections ("افلام عربي", "مسلسلات عربيه") Browse Resolution, URL Encoding & On-Demand Disk Relink
     const subMediaRoot = path.join(tmpDir, 'arabic-subsections-check');
