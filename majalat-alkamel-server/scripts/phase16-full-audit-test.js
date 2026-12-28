@@ -3868,12 +3868,16 @@ async function run() {
   fs.writeFileSync(existingMovieFile22, Buffer.alloc(64, 8));
   fs.writeFileSync(existingPosterFile22, validWebpBuf);
 
+  const tmpLegacyBackups22 = path.join(tmpDir22, 'legacy-backups');
+  fs.mkdirSync(tmpLegacyBackups22, { recursive: true });
+
   const serverModule22 = require(path.join(repoRoot22, 'server.js'));
   const inst22 = await serverModule22.startServer({
     port: 0,
     host: '127.0.0.1',
     dbPath: tmpDb22,
     backupsDir: path.join(tmpDir22, 'backups'),
+    extraBackupDirs: [{ dir: tmpLegacyBackups22, label: 'مسار نسخ احتياطي سابق', includeSubdirs: true }],
     postersDir: path.join(tmpDir22, 'posters'),
     skipPidFile: true,
     disableSignalHandlers: true,
@@ -4464,7 +4468,176 @@ async function run() {
       'Theme 3 app.js must include unified asset URL resolution, section poster fallbacks, browse timeout/retry UI, session cache, request sequencing, and lazy card loading'
     );
 
-    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock, Codec Fallback & High-Speed Browsing/Section Posters Verified');
+    // 22h. Backup Multi-Directory Discovery / Rescan & Nested Movie Subfolder On-Demand Disk Fallback
+    const primaryBackupsDir22 = path.join(tmpDir22, 'backups');
+    const nestedBackupsSub22 = path.join(primaryBackupsDir22, 'archive-old');
+    fs.mkdirSync(nestedBackupsSub22, { recursive: true });
+    // Minimal valid ZIP magic header (PK\x03\x04) & SQLite magic header ("SQLite format 3\0")
+    const fakeZipHeader = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(60, 0x20)]);
+    const fakeSqliteHeader = Buffer.concat([Buffer.from('SQLite format 3\0', 'utf8'), Buffer.alloc(96, 0x00)]);
+    const arabicBackupName = 'نسخة احتياطية استراحة الكامل (2026).zip';
+    const nestedBackupName = 'Alkamel Backup (Old 1).db';
+    const legacyBackupName = 'alkamel-straha-legacy (2025).zip';
+    fs.writeFileSync(path.join(primaryBackupsDir22, arabicBackupName), fakeZipHeader);
+    fs.writeFileSync(path.join(nestedBackupsSub22, nestedBackupName), fakeSqliteHeader);
+    fs.writeFileSync(path.join(tmpLegacyBackups22, legacyBackupName), fakeZipHeader);
+
+    const backupsRes22 = await httpRequest({
+      port: p22,
+      reqPath: '/api/admin/database/backups?rescan=1',
+      headers: { Cookie: cookie22 }
+    });
+    assert.strictEqual(backupsRes22.status, 200, `Backups rescan failed: ${backupsRes22.body}`);
+    assert.strictEqual(backupsRes22.json.rescanned, true, 'Rescan query param must set rescanned: true');
+    assert.ok(Array.isArray(backupsRes22.json.scannedDirs) && backupsRes22.json.scannedDirs.length >= 2, 'scannedDirs must report primary + legacy backup dirs');
+    const snapList22 = backupsRes22.json.snapshots || [];
+    const arabicSnap = snapList22.find((s) => s.name === arabicBackupName);
+    const nestedSnap = snapList22.find((s) => s.name === nestedBackupName);
+    const legacySnap = snapList22.find((s) => s.name === legacyBackupName);
+    assert.ok(arabicSnap && arabicSnap.sizeBytes > 0 && arabicSnap.createdAt, 'Arabic + spaces + parentheses ZIP backup must be discovered');
+    assert.ok(nestedSnap && nestedSnap.relPath === `archive-old/${nestedBackupName}`, 'Nested 1-level subfolder backup must be discovered');
+    assert.ok(legacySnap && legacySnap.isPrimaryDir === false && legacySnap.sourceId, 'Legacy extra backup directory snapshot must be discovered with sourceId');
+
+    // Download both Arabic primary backup and legacy extra-dir backup
+    const dlArabicRes = await httpRequest({
+      port: p22,
+      reqPath: arabicSnap.downloadUrl,
+      headers: { Cookie: cookie22 }
+    });
+    assert.strictEqual(dlArabicRes.status, 200, `Arabic backup download failed: ${dlArabicRes.status}`);
+    const dlLegacyRes = await httpRequest({
+      port: p22,
+      reqPath: legacySnap.downloadUrl,
+      headers: { Cookie: cookie22 }
+    });
+    assert.strictEqual(dlLegacyRes.status, 200, `Legacy extra-dir backup download failed: ${dlLegacyRes.status}`);
+
+    // Path traversal must be rejected on download and delete
+    const travDlRes = await httpRequest({
+      port: p22,
+      reqPath: `/api/admin/database/backups/${encodeURIComponent('..')}/download?rel=${encodeURIComponent('../magazine.db')}`,
+      headers: { Cookie: cookie22 }
+    });
+    assert.ok(travDlRes.status === 403 || travDlRes.status === 404, `Path traversal backup download must be rejected with 403/404, got ${travDlRes.status}`);
+
+    // Delete legacy backup using sourceId + relPath
+    const delLegacyRes = await httpRequest({
+      port: p22,
+      method: 'DELETE',
+      reqPath: `/api/admin/database/backups/${encodeURIComponent(legacySnap.name)}?source=${encodeURIComponent(legacySnap.sourceId)}&rel=${encodeURIComponent(legacySnap.relPath)}`,
+      headers: { Cookie: cookie22 }
+    });
+    assert.strictEqual(delLegacyRes.status, 200, `Legacy backup delete failed: ${delLegacyRes.body}`);
+    assert.strictEqual(fs.existsSync(path.join(tmpLegacyBackups22, legacyBackupName)), false, 'Deleted legacy backup file must be removed');
+
+    assert.ok(
+      adminHtml22.includes('id="rescanBackupsBtn"') &&
+      adminHtml22.includes('rescanServerBackups') &&
+      adminHtml22.includes('إعادة فحص مجلد النسخ') &&
+      adminHtml22.includes('backupScannedDirsNote'),
+      'admin.html must include rescan backups button ("إعادة فحص مجلد النسخ") and scanned directories feedback'
+    );
+
+    // Nested movie folder fallback test: "2026 هندي" -> "Kara (2026)"
+    const hindiRoot22 = path.join(tmpDir22, 'hindi_movies_root');
+    const hindi2026Dir = path.join(hindiRoot22, '2026 هندي');
+    const karaDir = path.join(hindi2026Dir, 'Kara (2026)');
+    fs.mkdirSync(karaDir, { recursive: true });
+    // Start with Kara (2026) EMPTY so initial scan indexes it as a folder with 0 children
+    const hindiMixedSecRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: '2026 هندي مجلدات',
+        sectionType: 'mixed',
+        contentMode: 'hybrid',
+        autoScanEnabled: false,
+        scanPaths: [hindi2026Dir],
+        syncNow: false
+      })
+    });
+    assert.strictEqual(hindiMixedSecRes.status, 201, `Create 2026 هندي mixed section failed: ${hindiMixedSecRes.body}`);
+    const hindiMixedSecId = hindiMixedSecRes.json.section.id;
+    const initialSyncMixed = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: `/api/admin/sections/${hindiMixedSecId}/sync`,
+      headers: headers22Post,
+      body: '{}'
+    });
+    assert.strictEqual(initialSyncMixed.status, 200);
+
+    const browseHindiMixed = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${hindiMixedSecId}` });
+    assert.strictEqual(browseHindiMixed.status, 200);
+    const karaFolderCard = (browseHindiMixed.json.items || []).find((it) => String(it.title || '').includes('Kara (2026)'));
+    assert.ok(karaFolderCard && karaFolderCard.type === 'folder', `Expected Kara (2026) folder card, got ${JSON.stringify(browseHindiMixed.json.items)}`);
+
+    // First browse while truly empty must NOT cache empty result permanently
+    const karaEmptyBrowse = await httpRequest({ port: p22, reqPath: `/api/library/browse?itemId=${karaFolderCard.id}` });
+    assert.strictEqual(karaEmptyBrowse.status, 200);
+    assert.strictEqual((karaEmptyBrowse.json.items || []).length, 0);
+
+    // Now place movie + poster + subtitle inside Kara (2026) WITHOUT running any manual admin scan
+    fs.writeFileSync(path.join(karaDir, 'Kara (2026).mp4'), Buffer.alloc(128, 9));
+    fs.writeFileSync(path.join(karaDir, 'poster.webp'), validWebpBuf);
+    fs.writeFileSync(path.join(karaDir, 'Kara (2026).srt'), '1\n00:00:01,000 --> 00:00:03,000\nمرحبا\n', 'utf8');
+
+    // Immediately browse Kara (2026) — surgical on-demand disk fallback must discover & return Kara (2026).mp4 on the VERY FIRST request!
+    const karaFilledBrowse = await httpRequest({ port: p22, reqPath: `/api/library/browse?itemId=${karaFolderCard.id}` });
+    assert.strictEqual(karaFilledBrowse.status, 200, `Kara (2026) browse failed: ${karaFilledBrowse.body}`);
+    assert.ok(
+      Array.isArray(karaFilledBrowse.json.items) && karaFilledBrowse.json.items.length >= 1,
+      `Kara (2026) must return disk files immediately via surgical fallback instead of empty state, got ${JSON.stringify(karaFilledBrowse.json)}`
+    );
+    const karaVideoCard = karaFilledBrowse.json.items.find((it) => String(it.title || '').includes('Kara'));
+    assert.ok(karaVideoCard && karaVideoCard.type === 'video', `Expected playable video card for Kara (2026), got ${JSON.stringify(karaFilledBrowse.json.items)}`);
+
+    // Also verify sub-section "2026 هندي" with empty scanPaths inherits path from parent movies section & opens Kara (2026) as playable movie even via ?itemId=
+    const hindiParentSecRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'أفلام هندي رئيسي',
+        sectionType: 'movies',
+        contentMode: 'auto',
+        autoScanEnabled: true,
+        scanPaths: [hindiRoot22],
+        syncNow: false
+      })
+    });
+    assert.strictEqual(hindiParentSecRes.status, 201);
+    const hindiSubSecRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: '2026 هندي',
+        parentId: hindiParentSecRes.json.section.id,
+        sectionType: 'movies',
+        contentMode: 'auto',
+        autoScanEnabled: true,
+        scanPaths: [],
+        syncNow: false
+      })
+    });
+    assert.strictEqual(hindiSubSecRes.status, 201);
+    const hindiSubSecId = hindiSubSecRes.json.section.id;
+    const browseHindiSub = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${hindiSubSecId}` });
+    assert.strictEqual(browseHindiSub.status, 200);
+    const karaMovieCard = (browseHindiSub.json.items || []).find((it) => String(it.title || '').includes('Kara (2026)'));
+    assert.ok(karaMovieCard && karaMovieCard.type === 'movie', `Sub-section "2026 هندي" must auto-resolve disk folder & list Kara (2026), got ${JSON.stringify(browseHindiSub.json.items)}`);
+
+    // Calling /api/library/browse?itemId=<movieId> must gracefully return the playable movie instead of 404
+    const browseMovieByItemId = await httpRequest({ port: p22, reqPath: `/api/library/browse?itemId=${karaMovieCard.id}` });
+    assert.strictEqual(browseMovieByItemId.status, 200, `Browsing movie item by itemId must return 200, got ${browseMovieByItemId.status}`);
+    assert.strictEqual((browseMovieByItemId.json.items || []).length, 1, 'Browsing movie item by itemId must return the playable movie card');
+
+    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock, Codec Fallback, High-Speed Browsing, Backup Discovery & Subfolder Fallback Verified');
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

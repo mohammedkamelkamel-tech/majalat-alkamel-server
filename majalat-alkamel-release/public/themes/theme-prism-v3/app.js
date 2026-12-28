@@ -1730,8 +1730,17 @@
             <button type="button" class="pr-btn-watch" data-retry-browse="1">إعادة المحاولة الآن</button>
           </div>
         `;
+      } else if (filter === 'favorites') {
+        grid.innerHTML = `<div class="pr-empty-note">قائمة المفضلة فارغة حالياً — اضغط «المفضلة ❤️» على أي عرض لإضافته.</div>`;
       } else {
-        grid.innerHTML = `<div class="pr-empty-note">${filter === 'favorites' ? 'قائمة المفضلة فارغة حالياً — اضغط «المفضلة ❤️» على أي عرض لإضافته.' : 'لا توجد عناصر متاحة في هذا القسم حالياً.'}</div>`;
+        grid.innerHTML = `
+          <div class="pr-empty-note">
+            <div>لا توجد عناصر متاحة في هذا القسم حالياً.</div>
+            <div style="margin-top:12px;">
+              <button type="button" class="pr-btn-watch" data-retry-browse="1">🔄 إعادة المحاولة</button>
+            </div>
+          </div>
+        `;
       }
     } else if (append) {
       const tmp = document.createElement('div');
@@ -1783,7 +1792,13 @@
     const memHit = canUseCache ? peekRouteCacheEntry(reqUrl) : null;
     const sessHit = (!memHit && canUseCache) ? readBrowseSessionCache(reqUrl) : null;
     const cachedEntry = memHit || sessHit;
-    const hasCachedInstant = Boolean(cachedEntry && cachedEntry.data && Array.isArray(cachedEntry.data.items));
+    const hasCachedInstant = Boolean(
+      cachedEntry &&
+      cachedEntry.data &&
+      Array.isArray(cachedEntry.data.items) &&
+      cachedEntry.data.items.length > 0 &&
+      !cachedEntry.data.syncingInBackground
+    );
     const isCacheFresh = Boolean(hasCachedInstant && (Date.now() - Number(cachedEntry.ts || 0) < 45000));
 
     if (!append && !backgroundRefresh) {
@@ -1841,8 +1856,12 @@
         throw new Error('استجابة غير مكتملة من الخادم.');
       }
       if (page === 1 && !append && filter !== 'favorites') {
-        routeCache.set(reqUrl, { ts: Date.now(), data });
-        writeBrowseSessionCache(reqUrl, data);
+        if (data.items.length > 0 && !data.syncingInBackground) {
+          routeCache.set(reqUrl, { ts: Date.now(), data });
+          writeBrowseSessionCache(reqUrl, data);
+        } else {
+          routeCache.delete(reqUrl);
+        }
       }
 
       const { nextItems, syncingInBackground } = renderBrowseData(data, {

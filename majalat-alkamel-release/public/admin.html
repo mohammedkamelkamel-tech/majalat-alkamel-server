@@ -7447,6 +7447,31 @@
 
   const ADMIN_BACKUPS_PAGE_STEP = 20;
 
+  function formatBackupDateDisplay(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    try {
+      return d.toLocaleString('ar-EG', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    } catch (_e) {
+      return String(iso).replace('T', ' ').slice(0, 19);
+    }
+  }
+
+  function buildBackupQueryString(s) {
+    const params = new URLSearchParams();
+    if (s && s.sourceId && s.sourceId !== 'primary') params.set('source', s.sourceId);
+    if (s && s.relPath && s.relPath !== s.name) params.set('rel', s.relPath);
+    const q = params.toString();
+    return q ? `?${q}` : '';
+  }
+
   function renderBackupSnapshotsRowsHtml(snapshots, limit) {
     return snapshots.slice(0, limit).map((s) => {
       const lowerName = String(s.name || '').toLowerCase();
@@ -7456,21 +7481,81 @@
       const badgeLabel = isZip
         ? 'ZIP'
         : (isPreRestore ? 'نسخة أمان (DB)' : (s.formatLabel || 'SQLite'));
+      const qs = buildBackupQueryString(s);
+      const srcIdAttr = escJsAttr(s.sourceId || 'primary');
+      const relAttr = escJsAttr(s.relPath || s.name || '');
+      const sourceNote = (!s.isPrimaryDir && s.sourceLabel)
+        ? `<div style="font-size:11px; color:#93c5fd; margin-top:3px;">📁 ${esc(s.sourceLabel)}</div>`
+        : '';
       return `
-      <tr data-backup-name="${esc(s.name)}">
-        <td class="ltr"><strong>${esc(s.name)}</strong></td>
+      <tr data-backup-name="${esc(s.name)}" data-backup-source="${esc(s.sourceId || 'primary')}">
+        <td>
+          <div class="ltr" style="word-break:break-all;"><strong>${esc(s.name)}</strong></div>
+          ${sourceNote}
+        </td>
         <td><span class="pill ${badgeClass}">${esc(badgeLabel)}</span></td>
         <td><span class="pill pill-slate">${esc(s.sizeFormatted)}</span></td>
-        <td class="ltr" style="font-size:12px; color:var(--muted);">${esc(s.createdAt)}</td>
+        <td style="font-size:12px; color:var(--muted);" title="${esc(s.createdAt)}">${esc(formatBackupDateDisplay(s.createdAt))}</td>
         <td>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="btn btn-sm btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backups/${encodeURIComponent(s.name)}/download', '${escJsAttr(s.name)}')">تنزيل</button>
-            <button class="btn btn-sm btn-amber" onclick="restoreServerBackup('${escJsAttr(s.name)}')">استعادة</button>
-            <button class="btn btn-sm btn-red" onclick="deleteServerBackup('${escJsAttr(s.name)}')">حذف</button>
+            <button class="btn btn-sm btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backups/${encodeURIComponent(s.name)}/download${qs}', '${escJsAttr(s.name)}')">تنزيل</button>
+            <button class="btn btn-sm btn-amber" onclick="restoreServerBackup('${escJsAttr(s.name)}', '${srcIdAttr}', '${relAttr}')">استعادة</button>
+            <button class="btn btn-sm btn-red" onclick="deleteServerBackup('${escJsAttr(s.name)}', '${srcIdAttr}', '${relAttr}')">حذف</button>
           </div>
         </td>
       </tr>`;
     }).join('');
+  }
+
+  function renderBackupSnapshotsSectionBody(snapshots, initialCount) {
+    if (!snapshots || snapshots.length === 0) {
+      return `
+        <div class="empty-state">
+          لا توجد نسخ احتياطية محفوظة بعد — اضغط «إنشاء نسخة احتياطية» أو «تصدير وحفظ نسخة ZIP» أعلاه، أو اضغط «إعادة فحص مجلد النسخ» للتحقق من وجود ملفات <code class="ltr">.zip / .db</code> محفوظة مسبقاً.
+        </div>`;
+    }
+    return `
+      <div class="table-wrap"><table>
+        <thead><tr><th>اسم الملف</th><th>الصيغة</th><th>الحجم</th><th>تاريخ الإنشاء</th><th>إجراءات</th></tr></thead>
+        <tbody id="backupSnapshotsTbody">${renderBackupSnapshotsRowsHtml(snapshots, initialCount)}</tbody>
+      </table></div>
+      <div id="backupSnapshotsLoadMore" class="admin-load-more" style="${initialCount < snapshots.length ? '' : 'display:none;'}">
+        <span class="admin-load-more-meta">عرض ${initialCount} من أصل ${snapshots.length} نسخة</span>
+        <button type="button" class="btn btn-primary btn-sm" onclick="loadMoreBackupSnapshots()">عرض المزيد</button>
+      </div>`;
+  }
+
+  async function rescanServerBackups() {
+    const btn = document.getElementById('rescanBackupsBtn');
+    const prevText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ جاري الفحص...';
+    }
+    try {
+      const bData = await api(`/api/admin/database/backups?rescan=1&_t=${Date.now()}`);
+      const snapshots = bData.snapshots || [];
+      const initialCount = Math.min(snapshots.length, ADMIN_BACKUPS_PAGE_STEP);
+      state._backupsLazy = { list: snapshots, shown: initialCount };
+      const titleEl = document.getElementById('backupSnapshotsTitle');
+      if (titleEl) titleEl.textContent = `النسخ الاحتياطية المحفوظة على السيرفر (${snapshots.length})`;
+      const bodyWrap = document.getElementById('backupSnapshotsBodyWrap');
+      if (bodyWrap) bodyWrap.innerHTML = renderBackupSnapshotsSectionBody(snapshots, initialCount);
+      const dirsNote = document.getElementById('backupScannedDirsNote');
+      if (dirsNote && Array.isArray(bData.scannedDirs) && bData.scannedDirs.length > 0) {
+        dirsNote.textContent = `المسارات المفحوصة (${bData.scannedDirs.length}): ${bData.scannedDirs.join('  •  ')}`;
+      }
+      toast(snapshots.length > 0
+        ? `تم إعادة فحص مجلدات النسخ — تم العثور على ${snapshots.length} نسخة`
+        : 'تم فحص مجلدات النسخ ولم يتم العثور على ملفات (.zip / .db) حتى الآن');
+    } catch (err) {
+      toast(err.message || 'تعذر إعادة فحص مجلد النسخ', 'err');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevText || '🔄 إعادة فحص مجلد النسخ';
+      }
+    }
   }
 
   function loadMoreBackupSnapshots() {
@@ -7490,10 +7575,11 @@
   async function renderDatabaseView(el) {
     const [d, bData] = await Promise.all([
       state.dashboardData ? Promise.resolve(state.dashboardData) : api('/api/admin/dashboard'),
-      api('/api/admin/database/backups')
+      api(`/api/admin/database/backups?_t=${Date.now()}`)
     ]);
     if (d && !state.dashboardData) state.dashboardData = d;
     const snapshots = bData.snapshots || [];
+    const scannedDirs = Array.isArray(bData.scannedDirs) ? bData.scannedDirs : [bData.backupsDir].filter(Boolean);
     const initialCount = Math.min(snapshots.length, ADMIN_BACKUPS_PAGE_STEP);
     state._backupsLazy = { list: snapshots, shown: initialCount };
 
@@ -7523,17 +7609,14 @@
       </div>
 
       <div class="panel">
-        <div class="panel-title"><span id="backupSnapshotsTitle">النسخ الاحتياطية المحفوظة على السيرفر (${snapshots.length})</span></div>
-        ${snapshots.length === 0 ? '<div class="empty-state">لا توجد نسخ احتياطية محفوظة بعد — اضغط «إنشاء نسخة احتياطية» أو «تصدير وحفظ نسخة ZIP» أعلاه.</div>' : `
-          <div class="table-wrap"><table>
-            <thead><tr><th>اسم الملف</th><th>الصيغة</th><th>الحجم</th><th>تاريخ الإنشاء</th><th>إجراءات</th></tr></thead>
-            <tbody id="backupSnapshotsTbody">${renderBackupSnapshotsRowsHtml(snapshots, initialCount)}</tbody>
-          </table></div>
-          <div id="backupSnapshotsLoadMore" class="admin-load-more" style="${initialCount < snapshots.length ? '' : 'display:none;'}">
-            <span class="admin-load-more-meta">عرض ${initialCount} من أصل ${snapshots.length} نسخة</span>
-            <button type="button" class="btn btn-primary btn-sm" onclick="loadMoreBackupSnapshots()">عرض المزيد</button>
-          </div>
-        `}
+        <div class="panel-title" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span id="backupSnapshotsTitle">النسخ الاحتياطية المحفوظة على السيرفر (${snapshots.length})</span>
+          <button type="button" id="rescanBackupsBtn" class="btn btn-sm btn-sky" onclick="rescanServerBackups()">🔄 إعادة فحص مجلد النسخ</button>
+        </div>
+        <div id="backupScannedDirsNote" class="ltr" style="font-size:11.5px; color:var(--muted); margin-bottom:10px; word-break:break-all;">
+          المسارات المفحوصة (${scannedDirs.length}): ${esc(scannedDirs.join('  •  '))}
+        </div>
+        <div id="backupSnapshotsBodyWrap">${renderBackupSnapshotsSectionBody(snapshots, initialCount)}</div>
       </div>
 
       <div class="panel">
@@ -7841,14 +7924,14 @@
     });
   }
 
-  async function restoreServerBackup(name) {
+  async function restoreServerBackup(name, sourceId = '', relPath = '') {
     if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم التحقق من صحة الملف وحفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
     const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setRestoreProgressUi(true, 8, `جاري تجهيز استعادة النسخة «${name}»...`, false);
     try {
       const startRes = await api('/api/admin/database/restore?async=1', {
         method: 'POST',
-        body: { backupName: name, jobId, async: true },
+        body: { backupName: name, sourceId: sourceId || '', relPath: relPath || '', jobId, async: true },
         timeoutMs: 30000
       });
       const finalRes = (startRes && startRes.async && startRes.jobId)
@@ -7864,13 +7947,14 @@
     }
   }
 
-  async function deleteServerBackup(name) {
+  async function deleteServerBackup(name, sourceId = '', relPath = '') {
     if (!confirm(`حذف ملف النسخة الاحتياطية «${name}»؟`)) return;
     try {
-      await api(`/api/admin/database/backups/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      const qs = buildBackupQueryString({ name, sourceId, relPath });
+      await api(`/api/admin/database/backups/${encodeURIComponent(name)}${qs}`, { method: 'DELETE' });
       toast('تم حذف النسخة الاحتياطية');
       if (state._backupsLazy && Array.isArray(state._backupsLazy.list)) {
-        state._backupsLazy.list = state._backupsLazy.list.filter((s) => s.name !== name);
+        state._backupsLazy.list = state._backupsLazy.list.filter((s) => !(s.name === name && (s.sourceId || 'primary') === (sourceId || 'primary')));
         state._backupsLazy.shown = Math.min(state._backupsLazy.shown, state._backupsLazy.list.length);
         const tbody = document.getElementById('backupSnapshotsTbody');
         const titleEl = document.getElementById('backupSnapshotsTitle');

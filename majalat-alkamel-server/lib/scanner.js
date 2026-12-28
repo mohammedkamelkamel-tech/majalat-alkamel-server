@@ -1485,6 +1485,720 @@ async function syncAllAutoSectionsAsync(db, options = {}) {
   return aggregate;
 }
 
+/**
+ * Normalizes a folder/file name for resilient Arabic + Unicode + punctuation matching
+ * when database paths and live disk entries differ slightly (NFC/NFD, spaces, Arabic variants).
+ */
+function normalizeFolderMatchKey(name) {
+  return String(name || '')
+    .normalize('NFC')
+    .trim()
+    .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Matches an expected directory child name against real entries in `parentDir`
+ * (handles exact match, NFC/case-insensitive match, and Arabic/space-normalized match).
+ */
+function matchDirEntryName(parentDir, expectedName, requireDir = true) {
+  const normParent = normalizeDiskPath(parentDir);
+  const rawExpected = String(expectedName || '').trim();
+  if (!normParent || !rawExpected) return '';
+
+  // Fast path: direct exact join
+  try {
+    const direct = path.join(normParent, rawExpected);
+    if (fs.existsSync(direct)) {
+      const st = fs.statSync(direct);
+      if (!requireDir || st.isDirectory()) return direct;
+    }
+  } catch (_e) { /* continue to readdir match */ }
+
+  let entries;
+  try {
+    entries = fs.readdirSync(normParent, { withFileTypes: true });
+  } catch (_e) {
+    return '';
+  }
+
+  const targetNfc = rawExpected.normalize('NFC').toLowerCase();
+  const targetKey = normalizeFolderMatchKey(rawExpected);
+  let fallbackNormMatch = '';
+
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || shouldIgnoreEntry(entry.name)) continue;
+    if (requireDir && !entry.isDirectory()) continue;
+    const entryNfc = String(entry.name || '').normalize('NFC').toLowerCase();
+    if (entryNfc === targetNfc) {
+      return path.join(normParent, entry.name);
+    }
+    if (!fallbackNormMatch && targetKey && normalizeFolderMatchKey(entry.name) === targetKey) {
+      fallbackNormMatch = path.join(normParent, entry.name);
+    }
+  }
+  return fallbackNormMatch;
+}
+
+function isReadableExistingDir(dirPath) {
+  const norm = normalizeDiskPath(dirPath);
+  if (!norm || isBlockedSystemPath(norm) || !isWithinAllowedEnvRoots(norm)) return '';
+  try {
+    if (fs.existsSync(norm) && fs.statSync(norm).isDirectory()) return norm;
+  } catch (_e) { /* ignore */ }
+  return '';
+}
+
+function collectSectionCandidateRoots(db, sectionRow) {
+  const roots = [];
+  const seen = new Set();
+  const pushRoot = (raw) => {
+    const norm = isReadableExistingDir(raw);
+    if (!norm) return;
+    const key = canonicalPathKey(norm);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    roots.push(norm);
+  };
+
+  let cur = sectionRow;
+  const visitedSecIds = new Set();
+  let depth = 0;
+  while (cur && depth < 6 && !visitedSecIds.has(Number(cur.id))) {
+    visitedSecIds.add(Number(cur.id));
+    for (const p of parseScanPaths(cur.scan_paths_json)) {
+      pushRoot(p);
+    }
+    if (cur.parent_id) {
+      cur = db.prepare('SELECT * FROM sections WHERE id = ?').get(cur.parent_id);
+    } else {
+      cur = null;
+    }
+    depth += 1;
+  }
+  return roots;
+}
+
+/**
+ * Resolves the real on-disk directory for a sub-section even if its own `scan_paths_json`
+ * is empty or slightly out of sync with its parent section's disk root (e.g. "2026 هندي").
+ */
+function resolveSubSectionDiskFolder(db, sectionRow) {
+  if (!sectionRow) return '';
+  for (const p of parseScanPaths(sectionRow.scan_paths_json)) {
+    const direct = isReadableExistingDir(p);
+    if (direct) return direct;
+    const parentMatched = matchDirEntryName(path.dirname(p), path.basename(p), true);
+    const verified = isReadableExistingDir(parentMatched);
+    if (verified) return verified;
+  }
+
+  if (!sectionRow.parent_id || !sectionRow.name) return '';
+  const ancestorChain = [];
+  let cur = sectionRow;
+  const visited = new Set();
+  while (cur && ancestorChain.length < 5 && !visited.has(Number(cur.id))) {
+    visited.add(Number(cur.id));
+    ancestorChain.unshift(cur);
+    cur = cur.parent_id ? db.prepare('SELECT * FROM sections WHERE id = ?').get(cur.parent_id) : null;
+  }
+
+  for (let i = ancestorChain.length - 2; i >= 0; i--) {
+    const anc = ancestorChain[i];
+    const ancPaths = parseScanPaths(anc.scan_paths_json);
+    const segments = ancestorChain.slice(i + 1).map((s) => String(s.name || '').trim()).filter(Boolean);
+    if (segments.length === 0) continue;
+    for (const root of ancPaths) {
+      let currentDir = isReadableExistingDir(root);
+      if (!currentDir) continue;
+      for (const seg of segments) {
+        currentDir = isReadableExistingDir(matchDirEntryName(currentDir, seg, true));
+        if (!currentDir) break;
+      }
+      if (currentDir) return currentDir;
+    }
+  }
+  return '';
+}
+
+/**
+ * Resolves the real on-disk directory for a `library_items` folder/movie record.
+ * Handles:
+ * - Direct existing `full_path`
+ * - Minor Unicode/Arabic/case/slash differences in `full_path`
+ * - Reconstructing from parent folder `full_path` + `raw_name`/`title`
+ * - Reconstructing from section (or parent section) `scan_paths_json` + `relative_path` or ancestor chain
+ * If a valid folder is resolved at a refreshed path, persists the updated `full_path`.
+ */
+function resolveDiskFolderForItem(db, sectionRow, folderItem) {
+  if (!folderItem) return '';
+
+  const persistIfMoved = (resolved) => {
+    const valid = isReadableExistingDir(resolved);
+    if (!valid) return '';
+    if (canonicalPathKey(valid) !== canonicalPathKey(folderItem.full_path || '')) {
+      try {
+        db.prepare("UPDATE library_items SET full_path = ?, updated_at = datetime('now') WHERE id = ?")
+          .run(valid, folderItem.id);
+      } catch (_e) { /* non-fatal */ }
+    }
+    return valid;
+  };
+
+  // 1. Direct full_path check
+  if (folderItem.full_path) {
+    const direct = isReadableExistingDir(folderItem.full_path);
+    if (direct) return direct;
+
+    // 2. Same parent directory with normalized/Unicode-safe basename match
+    const normFull = normalizeDiskPath(folderItem.full_path);
+    if (normFull) {
+      const matchedSibling = matchDirEntryName(path.dirname(normFull), path.basename(normFull), true);
+      if (matchedSibling) return persistIfMoved(matchedSibling);
+    }
+  }
+
+  // 3. Walk ancestor item chain (for arbitrarily nested subfolders)
+  const itemChain = [];
+  let curItem = folderItem;
+  const seenItemIds = new Set();
+  while (curItem && itemChain.length < 10 && !seenItemIds.has(Number(curItem.id))) {
+    seenItemIds.add(Number(curItem.id));
+    itemChain.unshift(curItem);
+    if (curItem.parent_item_id) {
+      curItem = db.prepare('SELECT * FROM library_items WHERE id = ?').get(curItem.parent_item_id);
+    } else {
+      curItem = null;
+    }
+  }
+
+  const folderNameCandidates = (item) => {
+    const list = [];
+    const push = (v) => {
+      const s = String(v || '').trim();
+      if (s && !list.includes(s)) list.push(s);
+    };
+    push(item.raw_name);
+    if (item.full_path) push(path.basename(String(item.full_path).replace(/[\\/]+$/, '')));
+    if (item.relative_path) {
+      const parts = String(item.relative_path).split(/[\\/]+/).filter(Boolean);
+      if (parts.length) push(parts[parts.length - 1]);
+    }
+    push(item.title);
+    push(item.custom_title);
+    return list;
+  };
+
+  // 3a. Try stepping down from the deepest ancestor whose `full_path` exists on disk
+  for (let i = itemChain.length - 2; i >= 0; i--) {
+    const ancDir = isReadableExistingDir(itemChain[i].full_path);
+    if (!ancDir) continue;
+    let curDir = ancDir;
+    for (let j = i + 1; j < itemChain.length; j++) {
+      let nextDir = '';
+      for (const cand of folderNameCandidates(itemChain[j])) {
+        nextDir = isReadableExistingDir(matchDirEntryName(curDir, cand, true));
+        if (nextDir) break;
+      }
+      curDir = nextDir;
+      if (!curDir) break;
+    }
+    if (curDir) return persistIfMoved(curDir);
+  }
+
+  // 4. Try resolving from section & ancestor-section scan paths via relative_path or ancestor names
+  const candidateRoots = [];
+  const subSecDir = resolveSubSectionDiskFolder(db, sectionRow);
+  if (subSecDir) candidateRoots.push(subSecDir);
+  for (const r of collectSectionCandidateRoots(db, sectionRow)) {
+    if (!candidateRoots.some((c) => canonicalPathKey(c) === canonicalPathKey(r))) {
+      candidateRoots.push(r);
+    }
+  }
+
+  const relSegments = String(folderItem.relative_path || '')
+    .split(/[\\/]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const root of candidateRoots) {
+    // 4a. Segment-by-segment using relative_path
+    if (relSegments.length > 0) {
+      let curDir = root;
+      for (const seg of relSegments) {
+        curDir = isReadableExistingDir(matchDirEntryName(curDir, seg, true));
+        if (!curDir) break;
+      }
+      if (curDir) return persistIfMoved(curDir);
+    }
+
+    // 4b. Segment-by-segment using itemChain names
+    let curDir = root;
+    for (const node of itemChain) {
+      let nextDir = '';
+      for (const cand of folderNameCandidates(node)) {
+        nextDir = isReadableExistingDir(matchDirEntryName(curDir, cand, true));
+        if (nextDir) break;
+      }
+      curDir = nextDir;
+      if (!curDir) break;
+    }
+    if (curDir) return persistIfMoved(curDir);
+
+    // 4c. Direct child of root (handles flat sub-section roots like "2026 هندي" -> "Kara (2026)")
+    for (const cand of folderNameCandidates(folderItem)) {
+      const matched = isReadableExistingDir(matchDirEntryName(root, cand, true));
+      if (matched) return persistIfMoved(matched);
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Surgical, low-latency on-demand sync for a SINGLE folder item (e.g. "Kara (2026)" inside "2026 هندي").
+ * Unlike full `syncSection()`, this NEVER traverses sibling folders or stalls on large HDD roots:
+ * 1. Resolves the folder's real path on disk (even after ZIP restore / path normalization drift).
+ * 2. Re-links any existing orphaned DB rows whose direct parent path matches this folder.
+ * 3. Reads ONLY this folder's direct entries on disk, indexing playable videos/audio/files,
+ *    attaching folder posters & subtitles, and indexing nested subfolders (plus 1-level wrapper
+ *    folders if no direct media files exist at top level).
+ * 4. Strictly READ-ONLY on disk.
+ */
+function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
+  const result = {
+    ok: false,
+    resolvedDir: '',
+    relinkedCount: 0,
+    addedCount: 0,
+    updatedCount: 0,
+    childrenCount: 0,
+    changed: false
+  };
+  if (!db || !sectionRow || !folderItem) return result;
+
+  const resolvedDir = resolveDiskFolderForItem(db, sectionRow, folderItem);
+  result.resolvedDir = resolvedDir;
+  const resolvedDirKey = resolvedDir ? canonicalPathKey(resolvedDir) : '';
+  const folderRelClean = String(folderItem.relative_path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const isMoviesSection = String(sectionRow.section_type || '').toLowerCase() === 'movies';
+
+  // Step 1: Re-link orphaned existing DB items in this section whose parent path is this folder
+  try {
+    const candidates = db.prepare(
+      'SELECT id, parent_item_id, full_path, relative_path FROM library_items WHERE section_id = ? AND id != ? AND is_hidden = 0'
+    ).all(sectionRow.id, folderItem.id);
+    const relinkStmt = db.prepare(
+      "UPDATE library_items SET parent_item_id = ?, updated_at = datetime('now') WHERE id = ?"
+    );
+    for (const row of candidates) {
+      if (Number(row.parent_item_id || 0) === Number(folderItem.id)) continue;
+      let isDirectChild = false;
+      if (resolvedDirKey && row.full_path) {
+        const rowParentKey = canonicalPathKey(path.dirname(normalizeDiskPath(row.full_path)));
+        if (rowParentKey && rowParentKey === resolvedDirKey) {
+          isDirectChild = true;
+        }
+      }
+      if (!isDirectChild && folderRelClean && row.relative_path) {
+        const rowRel = String(row.relative_path).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        if (rowRel.toLowerCase().startsWith(folderRelClean.toLowerCase() + '/')) {
+          const rest = rowRel.slice(folderRelClean.length + 1);
+          if (rest && !rest.includes('/')) {
+            isDirectChild = true;
+          }
+        }
+      }
+      if (isDirectChild) {
+        relinkStmt.run(folderItem.id, row.id);
+        result.relinkedCount += 1;
+        result.changed = true;
+      }
+    }
+  } catch (_relinkErr) { /* non-fatal */ }
+
+  // Step 2: Direct targeted disk scan of ONLY this folder (fast O(entries-in-folder))
+  if (resolvedDir) {
+    const insertAutoItem = db.prepare(`
+      INSERT INTO library_items (
+        section_id, parent_item_id, source_type, item_type, title, custom_title, subtitle,
+        description, article_body, full_path, external_url, relative_path, raw_name,
+        disk_poster_path, custom_poster_path, media_assets_json,
+        selected_video_path, selected_subtitle_path, selected_poster_path,
+        file_size, mime_type, extension,
+        category, release_year, title_norm, search_text_norm,
+        child_count, views, disk_mtime_ms, latest_activity_ms, first_seen_at, updated_at
+      ) VALUES (
+        @section_id, @parent_item_id, 'auto', @item_type, @title, '', @subtitle,
+        '', '', @full_path, '', @relative_path, @raw_name,
+        @disk_poster_path, '', @media_assets_json,
+        @selected_video_path, @selected_subtitle_path, @selected_poster_path,
+        @file_size, @mime_type, @extension,
+        @category, @release_year, @title_norm, @search_text_norm,
+        0, 0, @disk_mtime_ms, @latest_activity_ms, datetime('now'), datetime('now')
+      )
+    `);
+    const updateAutoItem = db.prepare(`
+      UPDATE library_items SET
+        parent_item_id = @parent_item_id,
+        item_type = @item_type,
+        title = @title,
+        subtitle = @subtitle,
+        full_path = @full_path,
+        relative_path = @relative_path,
+        raw_name = @raw_name,
+        disk_poster_path = @disk_poster_path,
+        media_assets_json = @media_assets_json,
+        selected_video_path = @selected_video_path,
+        selected_subtitle_path = @selected_subtitle_path,
+        selected_poster_path = @selected_poster_path,
+        file_size = @file_size,
+        mime_type = @mime_type,
+        extension = @extension,
+        category = @category,
+        release_year = @release_year,
+        title_norm = @title_norm,
+        search_text_norm = @search_text_norm,
+        disk_mtime_ms = @disk_mtime_ms,
+        updated_at = datetime('now')
+      WHERE id = @id
+    `);
+    const delSearchTokensStmt = db.prepare('DELETE FROM search_tokens WHERE item_id = ?');
+    const insSearchTokenStmt = db.prepare(
+      'INSERT OR REPLACE INTO search_tokens (token, item_id, section_id, weight) VALUES (?, ?, ?, ?)'
+    );
+
+    const existingSectionRows = db
+      .prepare('SELECT * FROM library_items WHERE section_id = ?')
+      .all(sectionRow.id);
+    const existingByKey = new Map();
+    for (const r of existingSectionRows) {
+      const k = canonicalPathKey(r.full_path);
+      if (k && !existingByKey.has(k)) existingByKey.set(k, r);
+    }
+
+    const upsertChild = (payload) => {
+      const key = canonicalPathKey(payload.full_path);
+      if (!key) return null;
+      const existing = existingByKey.get(key);
+      if (existing && String(existing.source_type || '') === 'manual') {
+        if (Number(existing.parent_item_id || 0) !== Number(payload.parent_item_id || 0)) {
+          db.prepare("UPDATE library_items SET parent_item_id = ?, updated_at = datetime('now') WHERE id = ?")
+            .run(payload.parent_item_id, existing.id);
+          result.updatedCount += 1;
+          result.changed = true;
+        }
+        return existing.id;
+      }
+
+      const finalPayload = { ...payload };
+      if (existing && !finalPayload.disk_poster_path && existing.disk_poster_path && fs.existsSync(existing.disk_poster_path)) {
+        finalPayload.disk_poster_path = existing.disk_poster_path;
+      }
+      const searchFields = buildItemSearchFields({
+        ...finalPayload,
+        custom_title: existing?.custom_title || '',
+        description: existing?.description || '',
+        category: existing?.category || '',
+        release_year: existing?.release_year || null
+      }, sectionRow);
+      const enriched = {
+        ...finalPayload,
+        category: searchFields.category,
+        release_year: searchFields.release_year,
+        title_norm: searchFields.title_norm,
+        search_text_norm: searchFields.search_text_norm
+      };
+
+      if (existing) {
+        updateAutoItem.run({ ...enriched, id: existing.id });
+        delSearchTokensStmt.run(existing.id);
+        for (const [tok, w] of searchFields.tokenWeights.entries()) {
+          insSearchTokenStmt.run(tok, existing.id, sectionRow.id, w);
+        }
+        result.updatedCount += 1;
+        result.changed = true;
+        return existing.id;
+      }
+
+      const insertedNowMs = Date.now();
+      const insertedActivityMs = Math.max(Number(finalPayload.disk_mtime_ms || 0), insertedNowMs);
+      const ins = insertAutoItem.run({ ...enriched, latest_activity_ms: insertedActivityMs });
+      for (const [tok, w] of searchFields.tokenWeights.entries()) {
+        insSearchTokenStmt.run(tok, ins.lastInsertRowid, sectionRow.id, w);
+      }
+      existingByKey.set(key, { id: ins.lastInsertRowid, ...enriched });
+      result.addedCount += 1;
+      result.changed = true;
+      return ins.lastInsertRowid;
+    };
+
+    const scanSingleDirectory = (targetDir, targetParentId, relBase, allowNestedWrapper) => {
+      let entries;
+      try {
+        entries = fs.readdirSync(targetDir, { withFileTypes: true });
+      } catch (_readErr) {
+        return { count: 0, latestMs: 0 };
+      }
+
+      const inspection = inspectMovieDirectory(targetDir, entries, () => {});
+      const folderPoster = findFolderPosterFile(entries, targetDir);
+      const defaultSubtitle = selectBestSubtitleFile(inspection.subtitles);
+      const activeSubPath = defaultSubtitle ? defaultSubtitle.path : '';
+      const imageLookup = new Map();
+      for (const e of entries) {
+        if (!e.isFile() || e.isSymbolicLink() || shouldIgnoreEntry(e.name)) continue;
+        const ext = path.extname(e.name).toLowerCase();
+        if (IMAGE_EXTENSIONS.has(ext)) {
+          const base = path.basename(e.name, ext).normalize('NFC').toLowerCase();
+          if (!imageLookup.has(base)) imageLookup.set(base, path.join(targetDir, e.name));
+        }
+      }
+
+      const childFolders = [];
+      let directFilesCount = 0;
+      let latestMs = Number(folderItem.disk_mtime_ms || 0);
+
+      for (const entry of entries) {
+        if (entry.isSymbolicLink() || shouldIgnoreEntry(entry.name)) continue;
+        const fullPath = path.join(targetDir, entry.name);
+        const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+
+        if (entry.isDirectory()) {
+          const lower = entry.name.normalize('NFC').toLowerCase();
+          if (SUBTITLE_SUBDIR_NAMES.has(lower)) continue;
+          let st;
+          try { st = fs.statSync(fullPath); } catch (_e) { continue; }
+          const mtimeMs = Math.round(st.mtimeMs || Date.now());
+          latestMs = Math.max(latestMs, mtimeMs);
+
+          let subInspection = null;
+          if (isMoviesSection) {
+            try {
+              const subEntries = fs.readdirSync(fullPath, { withFileTypes: true });
+              subInspection = inspectMovieDirectory(fullPath, subEntries, () => {});
+            } catch (_subReadErr) {
+              subInspection = null;
+            }
+          }
+          const hasNestedVideoSubdirs = isMoviesSection && subInspection
+            ? subInspection.otherSubdirs.some((sd) => directoryContainsVideo(path.join(fullPath, sd.name), 2))
+            : false;
+
+          if (isMoviesSection && subInspection && subInspection.videos.length > 0 && !hasNestedVideoSubdirs) {
+            const bestVid = selectBestVideoFile(subInspection.videos);
+            const bestSub = selectBestSubtitleFile(subInspection.subtitles);
+            const bestImg = selectBestPosterImage(subInspection.images);
+            const actVid = bestVid ? bestVid.path : '';
+            const actSub = bestSub ? bestSub.path : '';
+            const actImg = bestImg ? bestImg.path : '';
+            const assetsBundle = {
+              videos: subInspection.videos.map((v) => ({ ...v, isDefault: canonicalPathKey(v.path) === canonicalPathKey(actVid) })),
+              subtitles: subInspection.subtitles.map((s) => ({ ...s, isDefault: canonicalPathKey(s.path) === canonicalPathKey(actSub) })),
+              images: subInspection.images.map((img) => ({ ...img, isDefault: canonicalPathKey(img.path) === canonicalPathKey(actImg) }))
+            };
+            const subParts = [];
+            if (bestVid) {
+              const extLbl = bestVid.ext.replace('.', '').toUpperCase();
+              if (extLbl) subParts.push(extLbl);
+              if (bestVid.sizeFormatted) subParts.push(bestVid.sizeFormatted);
+            }
+            if (subInspection.subtitles.length > 0) {
+              subParts.push(subInspection.subtitles.length === 1 ? 'مترجم' : `${subInspection.subtitles.length} ترجمات`);
+            }
+            upsertChild({
+              section_id: sectionRow.id,
+              parent_item_id: targetParentId,
+              item_type: 'movie',
+              title: String(entry.name || '').normalize('NFC').trim() || cleanDisplayTitle(entry.name, true),
+              subtitle: subParts.join(' • ') || sectionRow.name,
+              full_path: fullPath,
+              relative_path: relPath,
+              raw_name: entry.name,
+              disk_poster_path: actImg,
+              media_assets_json: JSON.stringify(assetsBundle),
+              selected_video_path: actVid,
+              selected_subtitle_path: actSub,
+              selected_poster_path: actImg,
+              file_size: bestVid ? bestVid.size : 0,
+              mime_type: bestVid ? bestVid.mimeType : 'video/mp4',
+              extension: bestVid ? bestVid.ext : '',
+              disk_mtime_ms: Math.max(mtimeMs, subInspection.latestMtimeMs || 0),
+              latest_activity_ms: Math.max(mtimeMs, subInspection.latestMtimeMs || 0)
+            });
+            directFilesCount += 1;
+          } else {
+            let subPoster = '';
+            try {
+              const subFolderEntries = fs.readdirSync(fullPath, { withFileTypes: true });
+              subPoster = findFolderPosterFile(subFolderEntries, fullPath);
+            } catch (_subPErr) { subPoster = ''; }
+            const subId = upsertChild({
+              section_id: sectionRow.id,
+              parent_item_id: targetParentId,
+              item_type: 'folder',
+              title: cleanDisplayTitle(entry.name, true),
+              subtitle: sectionRow.name,
+              full_path: fullPath,
+              relative_path: relPath,
+              raw_name: entry.name,
+              disk_poster_path: subPoster,
+              media_assets_json: '{}',
+              selected_video_path: '',
+              selected_subtitle_path: '',
+              selected_poster_path: subPoster,
+              file_size: 0,
+              mime_type: '',
+              extension: '',
+              disk_mtime_ms: mtimeMs,
+              latest_activity_ms: mtimeMs
+            });
+            if (subId) {
+              childFolders.push({ id: subId, fullPath, relPath });
+            }
+          }
+          continue;
+        }
+
+        if (!entry.isFile()) continue;
+        const ext = path.extname(entry.name).toLowerCase();
+        if (IMAGE_EXTENSIONS.has(ext) || SUBTITLE_EXTENSIONS.has(ext)) continue;
+        const itemType = classifyFileExtension(ext);
+        if (!itemType) continue;
+
+        let st;
+        try { st = fs.statSync(fullPath); } catch (_e) { continue; }
+        const mtimeMs = Math.round(st.mtimeMs || Date.now());
+        latestMs = Math.max(latestMs, mtimeMs);
+        const baseLower = path.basename(entry.name, ext).normalize('NFC').toLowerCase();
+        const sidecarPoster = imageLookup.get(baseLower) || folderPoster || '';
+        const mimeType = getMimeType(fullPath);
+
+        let assetsJson = '{}';
+        let selSub = '';
+        if (itemType === 'video' && inspection.subtitles.length > 0) {
+          const matchingSub = inspection.subtitles.find(
+            (s) => path.basename(s.name, s.ext).normalize('NFC').toLowerCase() === baseLower
+          ) || defaultSubtitle;
+          selSub = matchingSub ? matchingSub.path : activeSubPath;
+          assetsJson = JSON.stringify({
+            videos: [{
+              name: entry.name.normalize('NFC'),
+              displayName: cleanDisplayTitle(entry.name, false),
+              path: fullPath,
+              ext,
+              size: st.size,
+              sizeFormatted: formatFileSize(st.size),
+              mimeType,
+              isDefault: true
+            }],
+            subtitles: inspection.subtitles.map((s) => ({
+              ...s,
+              isDefault: canonicalPathKey(s.path) === canonicalPathKey(selSub)
+            })),
+            images: inspection.images.map((img) => ({
+              ...img,
+              isDefault: canonicalPathKey(img.path) === canonicalPathKey(sidecarPoster)
+            }))
+          });
+        }
+
+        upsertChild({
+          section_id: sectionRow.id,
+          parent_item_id: targetParentId,
+          item_type: itemType,
+          title: cleanDisplayTitle(entry.name, false),
+          subtitle: `${ext.replace('.', '').toUpperCase()} • ${formatFileSize(st.size)}${selSub ? ' • مترجم' : ''}`,
+          full_path: fullPath,
+          relative_path: relPath,
+          raw_name: entry.name,
+          disk_poster_path: sidecarPoster,
+          media_assets_json: assetsJson,
+          selected_video_path: itemType === 'video' ? fullPath : '',
+          selected_subtitle_path: selSub,
+          selected_poster_path: sidecarPoster,
+          file_size: st.size,
+          mime_type: mimeType,
+          extension: ext,
+          disk_mtime_ms: mtimeMs,
+          latest_activity_ms: mtimeMs
+        });
+        directFilesCount += 1;
+      }
+
+      // If no direct media files were found and only wrapper subfolders exist (e.g. Kara (2026)/1080p/Kara.mkv),
+      // pre-index 1 level inside up to 6 immediate child folders so clicking them works immediately too.
+      if (allowNestedWrapper && directFilesCount === 0 && childFolders.length > 0 && childFolders.length <= 6) {
+        for (const cf of childFolders) {
+          const existingKids = Number(
+            db.prepare('SELECT COUNT(*) AS c FROM library_items WHERE parent_item_id = ? AND is_hidden = 0').get(cf.id)?.c || 0
+          );
+          if (existingKids === 0) {
+            const subRes = scanSingleDirectory(cf.fullPath, cf.id, cf.relPath, false);
+            if (subRes.count > 0) {
+              db.prepare('UPDATE library_items SET child_count = ?, latest_activity_ms = ? WHERE id = ?')
+                .run(subRes.count, Math.max(latestMs, subRes.latestMs), cf.id);
+            }
+          }
+        }
+      }
+
+      return { count: directFilesCount + childFolders.length, latestMs, folderPoster };
+    };
+
+    const runFolderTx = db.transaction(() => {
+      const scanRes = scanSingleDirectory(resolvedDir, folderItem.id, folderRelClean, true);
+      const totalChildren = Number(
+        db.prepare('SELECT COUNT(*) AS c FROM library_items WHERE parent_item_id = ? AND is_hidden = 0').get(folderItem.id)?.c || 0
+      );
+      result.childrenCount = totalChildren;
+      if (totalChildren !== Number(folderItem.child_count || 0) || scanRes.latestMs > Number(folderItem.latest_activity_ms || 0)) {
+        const nextPoster = (!folderItem.disk_poster_path || !fs.existsSync(folderItem.disk_poster_path))
+          ? (scanRes.folderPoster || '')
+          : folderItem.disk_poster_path;
+        db.prepare(`
+          UPDATE library_items
+          SET child_count = ?,
+              latest_activity_ms = ?,
+              disk_poster_path = CASE WHEN ? != '' THEN ? ELSE disk_poster_path END,
+              updated_at = datetime('now')
+          WHERE id = ?
+        `).run(
+          totalChildren,
+          Math.max(Number(folderItem.latest_activity_ms || 0), scanRes.latestMs || Date.now()),
+          nextPoster || '',
+          nextPoster || '',
+          folderItem.id
+        );
+        result.changed = true;
+      }
+    });
+
+    try {
+      runFolderTx();
+      result.ok = true;
+    } catch (err) {
+      if (options.logger && typeof options.logger.warn === 'function') {
+        options.logger.warn('ON_DEMAND_FOLDER_SYNC_WARN', err.message, { folderId: folderItem.id, resolvedDir });
+      }
+    }
+  } else {
+    result.childrenCount = Number(
+      db.prepare('SELECT COUNT(*) AS c FROM library_items WHERE parent_item_id = ? AND is_hidden = 0').get(folderItem.id)?.c || 0
+    );
+    result.ok = result.childrenCount > 0;
+  }
+
+  if (result.changed && !options.deferPersist && typeof db.persist === 'function') {
+    db.persist();
+  }
+  return result;
+}
+
 module.exports = {
   VIDEO_EXTENSIONS,
   SUBTITLE_EXTENSIONS,
@@ -1512,7 +2226,13 @@ module.exports = {
   findFolderPosterFile,
   convertSubtitleBufferToVtt,
   listAvailableDrives,
+  normalizeFolderMatchKey,
+  matchDirEntryName,
+  resolveSubSectionDiskFolder,
+  resolveDiskFolderForItem,
+  syncFolderOnDemand,
   syncSection,
   syncAllAutoSections,
   syncAllAutoSectionsAsync
 };
+

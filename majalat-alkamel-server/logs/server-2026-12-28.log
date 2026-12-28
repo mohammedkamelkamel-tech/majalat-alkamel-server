@@ -232,3 +232,710 @@
 [2026-12-28T00:12:56.670Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798416776607_b7sdf","title":"مسلسل الصحراء الكبرى (2026) [1080p]","contentKind":"series","cleanedQuery":"الصحراء الكبرى","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
 [2026-12-28T00:12:56.822Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798416776812_l0oax","title":"Agent Shaan Elite Pursuit (2026)","contentKind":"movie","cleanedQuery":"Agent Shaan","source":"mock-stage3-agent","status":"ok","reason":"","note":"تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد (المرحلة 3: Agent Shaan)"}
 [2026-12-28T00:12:56.980Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:44:53.169Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:53.178Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:53.247Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":55253,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:44:53.577Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:44:54.157Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:54.164Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:54.224Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":61267,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:44:55.006Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:55.009Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:55.101Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:55.103Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:55.137Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:44:55.173Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:55.176Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:55.188Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":56701,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:44:58.119Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.125Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.127Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.129Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.132Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.134Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.138Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.140Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.196Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.290Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.297Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.352Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:44:58.990Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:58.997Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:59.059Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":45178,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:44:59.253Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:59.256Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:59.319Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:59.376Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:59.463Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:59.600Z] [WARN] SCAN_ERROR
+[2026-12-28T00:44:59.688Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:00.371Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:00.379Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:00.450Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":21423,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:00.897Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:00.929Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:00.933Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:00.950Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":19302,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:00.992Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:01.628Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:01.634Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:01.702Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":30360,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:02.686Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:02.715Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:02.718Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:02.739Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":53932,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:02.840Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:03.497Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:03.504Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:03.564Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":37056,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:04.853Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:04.880Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:04.882Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:04.900Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":26996,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:04.906Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:05.495Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:05.502Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:05.561Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":51013,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:05.739Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:05.742Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:06.518Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:06.799Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:06.802Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:08.831Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":56728,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:11.164Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:11.831Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:11.838Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:11.907Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":53617,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:19.084Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:19.707Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:19.715Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:19.781Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":42481,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:20.558Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:20.591Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:20.595Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:20.642Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":28403,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:20.664Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:21.333Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:21.347Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:21.413Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":17407,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:22.097Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:22.126Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:22.128Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:22.150Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":16840,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:22.233Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:22.860Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:22.866Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:22.924Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":50095,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:23.205Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:23.235Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:23.239Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:23.260Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:23.544Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:24.172Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:24.179Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:24.232Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":41377,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:25.863Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:25.916Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:25.920Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:25.954Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":26380,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:26.047Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:26.050Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:26.210Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:32.572Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:32.574Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:32.606Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":22036,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:32.873Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418732860_afvju","title":"Inception 2010 1080p BluRay","contentKind":"series","cleanedQuery":"انسبشن","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:45:32.894Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418732860_afvju","title":"CorruptRemoteMovie 2026","contentKind":"series","cleanedQuery":"CorruptRemoteMovie","source":"custom","status":"not_found","reason":"DOWNLOAD_VALIDATION_FAILED","note":"تعذّر التحقق من سلامة ملف الصورة أو أبعادها"}
+[2026-12-28T00:45:32.915Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418732860_afvju","title":"مسلسل الصحراء الكبرى (2026) [1080p]","contentKind":"series","cleanedQuery":"الصحراء الكبرى","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:45:33.053Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418733042_8xo0o","title":"Agent Shaan Elite Pursuit (2026)","contentKind":"movie","cleanedQuery":"Agent Shaan","source":"mock-stage3-agent","status":"ok","reason":"","note":"تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد (المرحلة 3: Agent Shaan)"}
+[2026-12-28T00:45:33.209Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:53.430Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:53.437Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:53.506Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":60854,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:53.880Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:54.526Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:54.534Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:54.612Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":20469,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:55.492Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:55.497Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:55.592Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:55.595Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:55.624Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:55.658Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:55.662Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:55.673Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":48962,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:58.597Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.602Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.605Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.607Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.610Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.612Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.614Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.616Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.660Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.754Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.759Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:58.805Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:45:59.438Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:59.445Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:59.511Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":59710,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:45:59.680Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:59.683Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:59.747Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:59.798Z] [WARN] SCAN_ERROR
+[2026-12-28T00:45:59.877Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:00.006Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:00.083Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:00.706Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:00.712Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:00.780Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":49585,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:01.163Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:01.199Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:01.202Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:01.219Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":48253,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:01.255Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:01.823Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:01.829Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:01.886Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":46143,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:02.795Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:02.820Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:02.822Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:02.837Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":41401,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:02.926Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:03.459Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:03.465Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:03.523Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":26893,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:04.777Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:04.818Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:04.820Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:04.836Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":45327,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:04.848Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:05.462Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:05.469Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:05.524Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":46803,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:05.716Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:05.719Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:06.593Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:06.895Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:06.898Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:08.858Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":27531,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:11.214Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:11.914Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:11.922Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:11.993Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":44950,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:19.069Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:19.666Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:19.673Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:19.732Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":28538,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:20.459Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:20.487Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:20.490Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:20.507Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":45488,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:20.520Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:21.074Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:21.081Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:21.148Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":27918,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:21.803Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:21.833Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:21.836Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:21.853Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":48771,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:21.935Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:22.524Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:22.531Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:22.589Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":18168,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:22.867Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:22.889Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:22.894Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:22.919Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:23.166Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:23.804Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:23.811Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:23.879Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":56044,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:25.503Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:25.538Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:25.541Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:25.573Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":18071,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:25.680Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:25.683Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:25.830Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:46:32.217Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:32.222Z] [WARN] SCAN_ERROR
+[2026-12-28T00:46:32.261Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":40244,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:46:32.565Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418792550_6pgd5","title":"Inception 2010 1080p BluRay","contentKind":"series","cleanedQuery":"انسبشن","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:46:32.590Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418792550_6pgd5","title":"CorruptRemoteMovie 2026","contentKind":"series","cleanedQuery":"CorruptRemoteMovie","source":"custom","status":"not_found","reason":"DOWNLOAD_VALIDATION_FAILED","note":"تعذّر التحقق من سلامة ملف الصورة أو أبعادها"}
+[2026-12-28T00:46:32.613Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418792550_6pgd5","title":"مسلسل الصحراء الكبرى (2026) [1080p]","contentKind":"series","cleanedQuery":"الصحراء الكبرى","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:46:32.755Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418792745_auw87","title":"Agent Shaan Elite Pursuit (2026)","contentKind":"movie","cleanedQuery":"Agent Shaan","source":"mock-stage3-agent","status":"ok","reason":"","note":"تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد (المرحلة 3: Agent Shaan)"}
+[2026-12-28T00:46:32.951Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:22.893Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:22.901Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:22.973Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":48620,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:23.295Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:23.888Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:23.894Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:23.950Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":45839,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:24.741Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:24.745Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:24.851Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:24.854Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:24.894Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:24.921Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:24.923Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:24.934Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":27738,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:27.879Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:27.881Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:27.885Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:27.887Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:27.890Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:27.892Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:27.894Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:27.896Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:27.945Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:28.034Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:28.040Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:28.102Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:28.834Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:28.842Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:28.918Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":33692,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:29.095Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:29.098Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:29.164Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:29.210Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:29.289Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:29.422Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:29.507Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:30.183Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:30.193Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:30.282Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":37679,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:30.749Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:30.795Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:30.800Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:30.817Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":43466,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:30.881Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:31.506Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:31.516Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:31.574Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":18318,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:32.588Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:32.619Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:32.622Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:32.639Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":56178,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:32.754Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:33.397Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:33.403Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:33.456Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":37453,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:34.782Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:34.811Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:34.813Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:34.828Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":47768,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:34.835Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:35.467Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:35.474Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:35.532Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":48863,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:35.721Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:35.726Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:36.536Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:36.821Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:36.824Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:38.907Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":56179,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:41.495Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:42.240Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:42.246Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:42.323Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":24702,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:49.715Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:50.298Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:50.304Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:50.356Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":27565,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:51.042Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:51.071Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:51.073Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:51.090Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":61569,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:51.102Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:51.664Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:51.670Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:51.724Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":44502,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:52.344Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:52.370Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:52.372Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:52.391Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":30333,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:52.459Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:53.066Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:53.074Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:53.135Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":36986,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:53.427Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:53.453Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:53.456Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:53.479Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:53.723Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:54.393Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:54.400Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:54.458Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":49524,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:56.050Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:47:56.084Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:56.086Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:56.111Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":40711,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:47:56.221Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:56.224Z] [WARN] SCAN_ERROR
+[2026-12-28T00:47:56.372Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:02.604Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:02.608Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:02.639Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":23156,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:02.904Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418882890_3nzf5","title":"Inception 2010 1080p BluRay","contentKind":"series","cleanedQuery":"انسبشن","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:48:02.923Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418882890_3nzf5","title":"CorruptRemoteMovie 2026","contentKind":"series","cleanedQuery":"CorruptRemoteMovie","source":"custom","status":"not_found","reason":"DOWNLOAD_VALIDATION_FAILED","note":"تعذّر التحقق من سلامة ملف الصورة أو أبعادها"}
+[2026-12-28T00:48:02.948Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418882890_3nzf5","title":"مسلسل الصحراء الكبرى (2026) [1080p]","contentKind":"series","cleanedQuery":"الصحراء الكبرى","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:48:03.094Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418883083_h9h2f","title":"Agent Shaan Elite Pursuit (2026)","contentKind":"movie","cleanedQuery":"Agent Shaan","source":"mock-stage3-agent","status":"ok","reason":"","note":"تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد (المرحلة 3: Agent Shaan)"}
+[2026-12-28T00:48:03.288Z] [WARN] ON_DEMAND_FOLDER_SYNC_WARN
+[2026-12-28T00:48:03.291Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:32.662Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:32.669Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:32.742Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":51411,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:33.074Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:33.681Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:33.688Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:33.749Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":26933,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:34.522Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:34.525Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:34.610Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:34.612Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:34.643Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:34.670Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:34.672Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:34.684Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":21506,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:37.580Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.582Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.585Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.588Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.591Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.593Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.596Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.599Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.651Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.733Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.735Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:37.785Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:38.427Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:38.435Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:38.499Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":43012,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:38.660Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:38.663Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:38.723Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:38.769Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:38.834Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:38.954Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:39.041Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:39.621Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:39.629Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:39.684Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":37202,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:40.056Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:40.096Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:40.100Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:40.114Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":45704,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:40.159Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:40.800Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:40.807Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:40.860Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":65317,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:41.828Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:41.857Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:41.859Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:41.884Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":38113,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:42.021Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:42.696Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:42.707Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:42.773Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":32951,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:44.180Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:44.210Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:44.212Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:44.232Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":23799,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:44.241Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:44.879Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:44.886Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:44.941Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":28282,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:45.159Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:45.163Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:46.036Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:46.378Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:46.382Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:48.316Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":57438,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:50.650Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:51.324Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:51.331Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:51.390Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":59232,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:48:58.554Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:48:59.156Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:59.163Z] [WARN] SCAN_ERROR
+[2026-12-28T00:48:59.225Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":45071,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:49:00.070Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:49:00.100Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:00.103Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:00.120Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":40087,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:49:00.133Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:49:00.794Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:00.803Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:00.864Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":17005,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:49:01.599Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:49:01.625Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:01.628Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:01.646Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":16271,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:49:01.718Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:49:02.307Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:02.313Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:02.381Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":26694,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:49:02.663Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:02.687Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:02.692Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:02.715Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:02.979Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:49:03.726Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:03.733Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:03.806Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":16435,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:49:05.784Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:49:05.823Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:05.826Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:05.853Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":60060,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:49:05.950Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:05.952Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:06.093Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:49:12.562Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:12.566Z] [WARN] SCAN_ERROR
+[2026-12-28T00:49:12.596Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":61243,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:49:12.858Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418952846_bvrah","title":"Inception 2010 1080p BluRay","contentKind":"series","cleanedQuery":"انسبشن","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:49:12.877Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418952846_bvrah","title":"CorruptRemoteMovie 2026","contentKind":"series","cleanedQuery":"CorruptRemoteMovie","source":"custom","status":"not_found","reason":"DOWNLOAD_VALIDATION_FAILED","note":"تعذّر التحقق من سلامة ملف الصورة أو أبعادها"}
+[2026-12-28T00:49:12.900Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418952846_bvrah","title":"مسلسل الصحراء الكبرى (2026) [1080p]","contentKind":"series","cleanedQuery":"الصحراء الكبرى","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:49:13.043Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798418953033_cyu89","title":"Agent Shaan Elite Pursuit (2026)","contentKind":"movie","cleanedQuery":"Agent Shaan","source":"mock-stage3-agent","status":"ok","reason":"","note":"تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد (المرحلة 3: Agent Shaan)"}
+[2026-12-28T00:49:13.238Z] [WARN] ON_DEMAND_FOLDER_SYNC_WARN
+[2026-12-28T00:49:13.242Z] [WARN] ON_DEMAND_FOLDER_SYNC_WARN
+[2026-12-28T00:49:13.246Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:18.578Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:18.584Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:18.654Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":34402,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:18.999Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:19.641Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:19.649Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:19.710Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":60510,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:20.518Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:20.522Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:20.613Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:20.615Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:20.647Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:20.672Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:20.674Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:20.684Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":44199,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:23.563Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.565Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.568Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.571Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.574Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.576Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.578Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.580Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.615Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.697Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.702Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:23.737Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:24.321Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:24.328Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:24.383Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":54078,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:24.539Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:24.541Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:24.594Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:24.640Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:24.709Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:24.814Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:24.881Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:25.528Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:25.534Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:25.609Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":25468,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:26.031Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:26.074Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:26.083Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:26.100Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":45829,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:26.145Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:26.799Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:26.806Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:26.861Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":29317,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:27.848Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:27.875Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:27.878Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:27.895Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":34824,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:28.005Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:28.616Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:28.625Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:28.679Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":49852,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:29.960Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:30.003Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:30.005Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:30.020Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":47131,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:30.035Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:30.637Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:30.645Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:30.706Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":17769,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:30.914Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:30.918Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:31.835Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:32.118Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:32.121Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:34.303Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":32522,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:36.747Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:37.485Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:37.492Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:37.561Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":55902,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:40.034Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:40.609Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:40.616Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:40.674Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":31571,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:41.417Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:41.446Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:41.449Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:41.468Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":58737,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:41.495Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:42.110Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:42.119Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:42.173Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":51086,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:42.845Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:42.876Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:42.879Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:42.901Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":63880,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:42.980Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:43.647Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:43.656Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:43.723Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":48777,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:44.004Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:44.036Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:44.039Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:44.061Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:44.341Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:44.972Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:44.978Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:45.034Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":38980,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:46.635Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:46.667Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:46.670Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:46.695Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":22016,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:46.792Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:46.794Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:46.922Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:50:53.385Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:53.388Z] [WARN] SCAN_ERROR
+[2026-12-28T00:50:53.429Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":23802,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:50:53.730Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798419053716_uksnh","title":"Inception 2010 1080p BluRay","contentKind":"series","cleanedQuery":"انسبشن","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:50:53.751Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798419053716_uksnh","title":"CorruptRemoteMovie 2026","contentKind":"series","cleanedQuery":"CorruptRemoteMovie","source":"custom","status":"not_found","reason":"DOWNLOAD_VALIDATION_FAILED","note":"تعذّر التحقق من سلامة ملف الصورة أو أبعادها"}
+[2026-12-28T00:50:53.777Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798419053716_uksnh","title":"مسلسل الصحراء الكبرى (2026) [1080p]","contentKind":"series","cleanedQuery":"الصحراء الكبرى","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:50:53.947Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798419053935_lyrn7","title":"Agent Shaan Elite Pursuit (2026)","contentKind":"movie","cleanedQuery":"Agent Shaan","source":"mock-stage3-agent","status":"ok","reason":"","note":"تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد (المرحلة 3: Agent Shaan)"}
+[2026-12-28T00:50:54.166Z] [WARN] ON_DEMAND_FOLDER_SYNC_WARN
+[2026-12-28T00:50:54.180Z] [WARN] ON_DEMAND_FOLDER_SYNC_WARN
+[2026-12-28T00:50:54.186Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:51:48.538Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:48.544Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:48.614Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":23218,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:51:53.955Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:51:54.643Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:54.650Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:54.721Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":19473,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:51:55.596Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:55.600Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:55.731Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:55.733Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:55.765Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:51:55.796Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:55.798Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:55.810Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":46252,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:51:58.783Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.785Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.787Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.792Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.795Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.801Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.804Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.807Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.848Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.947Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.949Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:58.995Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:51:59.656Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:59.662Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:59.718Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":60991,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:51:59.902Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:59.906Z] [WARN] SCAN_ERROR
+[2026-12-28T00:51:59.974Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:00.021Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:00.094Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:00.215Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:00.294Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:00.924Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:00.933Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:00.996Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":29241,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:01.425Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:01.464Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:01.468Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:01.489Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":59834,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:01.537Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:02.220Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:02.228Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:02.286Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":50725,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:03.173Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:03.201Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:03.204Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:03.221Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":57720,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:03.326Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:03.942Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:03.948Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:04.013Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":56940,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:05.360Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:05.388Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:05.391Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:05.409Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":22603,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:05.422Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:06.037Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:06.045Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:06.123Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":43995,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:06.315Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:06.318Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:07.153Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:07.424Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:07.428Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:09.389Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":18736,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:11.940Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:12.660Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:12.666Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:12.746Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":28138,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:20.133Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:20.748Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:20.754Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:20.811Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":59649,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:21.584Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:21.614Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:21.616Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:21.634Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":33964,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:21.648Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:22.260Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:22.266Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:22.321Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":47922,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:22.924Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:22.957Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:22.960Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:22.981Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":59099,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:23.061Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:23.698Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:23.706Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:23.763Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":46807,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:24.050Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:24.077Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:24.080Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:24.103Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:24.384Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:25.059Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:25.066Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:25.140Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":26333,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:26.789Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:26.827Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:26.829Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:26.866Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":16651,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:26.975Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:26.977Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:27.130Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-28T00:52:33.680Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:33.683Z] [WARN] SCAN_ERROR
+[2026-12-28T00:52:33.712Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":36948,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-28T00:52:34.028Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798419154012_d1tfp","title":"Inception 2010 1080p BluRay","contentKind":"series","cleanedQuery":"انسبشن","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:52:34.076Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798419154012_d1tfp","title":"CorruptRemoteMovie 2026","contentKind":"series","cleanedQuery":"CorruptRemoteMovie","source":"custom","status":"not_found","reason":"DOWNLOAD_VALIDATION_FAILED","note":"تعذّر التحقق من سلامة ملف الصورة أو أبعادها"}
+[2026-12-28T00:52:34.098Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798419154012_d1tfp","title":"مسلسل الصحراء الكبرى (2026) [1080p]","contentKind":"series","cleanedQuery":"الصحراء الكبرى","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-28T00:52:34.213Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798419154204_ri11p","title":"Agent Shaan Elite Pursuit (2026)","contentKind":"movie","cleanedQuery":"Agent Shaan","source":"mock-stage3-agent","status":"ok","reason":"","note":"تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد (المرحلة 3: Agent Shaan)"}
+[2026-12-28T00:52:34.477Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة

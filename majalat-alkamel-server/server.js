@@ -91,6 +91,8 @@ const {
   createAdminSession,
   validateAdminSession,
   resolveSafeBackupPath,
+  resolveSafeBackupPathInDirs,
+  normalizeBackupRootEntries,
   listBackupSnapshots,
   createBackupSnapshot,
   createZipBackupSnapshot,
@@ -140,6 +142,9 @@ const {
   convertSubtitleBufferToVtt,
   findFolderPosterFile,
   listAvailableDrives,
+  resolveSubSectionDiskFolder,
+  resolveDiskFolderForItem,
+  syncFolderOnDemand,
   syncSection,
   syncAllAutoSections,
   syncAllAutoSectionsAsync
@@ -330,10 +335,83 @@ const serverRuntime = {
   logsDir: LOGS_DIR,
   pidFile: PID_FILE,
   skipConfigFileSave: false,
+  extraBackupDirs: [],
   restoreInProgress: false,
   activeRestoreJobId: '',
   activeRestoreToken: ''
 };
+
+function getBackupDiscoveryDirs() {
+  const extras = [];
+  const pushExtra = (entry) => {
+    if (!entry) return;
+    if (typeof entry === 'string') {
+      const cleaned = entry.trim();
+      if (cleaned) extras.push({ dir: cleaned, includeSubdirs: true });
+      return;
+    }
+    if (entry.dir && String(entry.dir).trim()) {
+      extras.push(entry);
+    }
+  };
+
+  if (Array.isArray(serverRuntime.extraBackupDirs)) {
+    for (const e of serverRuntime.extraBackupDirs) pushExtra(e);
+  }
+  const envExtra = String(process.env.ALKAMEL_EXTRA_BACKUPS_DIR || '').trim();
+  if (envExtra) {
+    for (const seg of envExtra.split(path.delimiter).map((s) => s.trim()).filter(Boolean)) {
+      pushExtra({ dir: seg, label: 'مسار نسخ احتياطي مخصص', includeSubdirs: true });
+    }
+  }
+
+  const dbParent = activeDbPath ? path.dirname(activeDbPath) : '';
+  if (dbParent) {
+    pushExtra({ dir: path.join(dbParent, 'backups'), label: 'نسخ مجلد قاعدة البيانات', includeSubdirs: true });
+    pushExtra({ dir: dbParent, label: 'مجلد قاعدة البيانات', matchOnlyAlkamel: true, includeSubdirs: false });
+  }
+
+  // Only probe sibling/legacy workspace paths when running in standard runtime mode (never bleed into isolated /tmp tests)
+  const isDefaultRuntimeBackups = path.resolve(activeBackupsDir || BACKUPS_DIR) === path.resolve(BACKUPS_DIR);
+  if (isDefaultRuntimeBackups) {
+    const parentOfRuntime = path.dirname(RUNTIME_DIR);
+    pushExtra({ dir: path.join(RUNTIME_DIR, 'backups'), label: 'مجلد التشغيل (backups)', includeSubdirs: true });
+    pushExtra({ dir: path.join(RUNTIME_DIR, 'backup'), label: 'مجلد احتياطي سابق (backup)', includeSubdirs: true });
+    pushExtra({ dir: path.join(RUNTIME_DIR, 'data', 'backups'), label: 'مسار البيانات (data/backups)', includeSubdirs: true });
+    pushExtra({ dir: path.join(APP_DIR, 'backups'), label: 'مسار التطبيق (backups)', includeSubdirs: true });
+    pushExtra({ dir: path.join(APP_DIR, 'backup'), label: 'مسار التطبيق الاحتياطي (backup)', includeSubdirs: true });
+    pushExtra({ dir: path.join(APP_DIR, 'data', 'backups'), label: 'مسار بيانات التطبيق (data/backups)', includeSubdirs: true });
+    pushExtra({ dir: path.join(process.cwd(), 'backups'), label: 'مجلد التشغيل الحالي (backups)', includeSubdirs: true });
+    pushExtra({ dir: path.join(parentOfRuntime, 'backups'), label: 'مسار احتياطي مجاور (backups)', includeSubdirs: true });
+    pushExtra({ dir: path.join(parentOfRuntime, 'majalat-alkamel-release', 'backups'), label: 'مسار حزمة الإصدار (backups)', includeSubdirs: true });
+    pushExtra({ dir: path.join(parentOfRuntime, 'majalat-alkamel-server', 'backups'), label: 'مسار السيرفر السابق (backups)', includeSubdirs: true });
+    pushExtra({ dir: RUNTIME_DIR, label: 'مجلد التشغيل الرئيسي', matchOnlyAlkamel: true, includeSubdirs: false });
+  }
+
+  return extras;
+}
+
+function listDiscoveredBackupSnapshots() {
+  const extraDirs = getBackupDiscoveryDirs();
+  const snapshots = listBackupSnapshots(activeBackupsDir, {
+    extraDirs,
+    includeSubdirs: true,
+    excludePaths: activeDbPath ? [activeDbPath] : []
+  });
+  const roots = normalizeBackupRootEntries(activeBackupsDir, extraDirs).filter((r) => {
+    try { return fs.existsSync(r.dir) && fs.statSync(r.dir).isDirectory(); } catch (_e) { return false; }
+  });
+  return {
+    snapshots,
+    extraDirs,
+    scannedDirs: roots.map((r) => ({
+      id: r.id,
+      dir: r.dir,
+      label: r.label,
+      isPrimaryDir: r.isPrimaryDir
+    }))
+  };
+}
 
 // ============================================================================
 // 1b. In-Memory TTL Query, Counter & Pagination Helpers (Auto-Invalidated)
@@ -546,7 +624,7 @@ const reportsService = createReportsService({
   defaultMoviesScanPath: DEFAULT_MOVIES_SCAN_PATH,
   listBackups: () => {
     try {
-      return listBackupSnapshots(activeBackupsDir);
+      return listDiscoveredBackupSnapshots().snapshots;
     } catch (_e) {
       return [];
     }
@@ -4790,13 +4868,13 @@ app.get('/api/library/browse', (req, res) => {
     }) || null;
   };
 
-  // Case A: Browsing inside a nested folder item (short-TTL cached + live favorite hydration)
+  // Case A: Browsing inside a nested folder item (short-TTL cached + surgical on-demand disk fallback + live favorite hydration)
   if (itemIdRaw) {
     const itemId = Number.parseInt(itemIdRaw, 10);
-    const folderItem = Number.isInteger(itemId) && itemId > 0
+    let folderItem = Number.isInteger(itemId) && itemId > 0
       ? db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(itemId)
       : null;
-    if (!folderItem || folderItem.item_type !== 'folder') {
+    if (!folderItem || (folderItem.item_type !== 'folder' && folderItem.item_type !== 'movie')) {
       return res.status(404).json({
         error: 'FOLDER_NOT_FOUND',
         message: 'المجلد المطلوب غير موجود أو تم نقله.'
@@ -4810,52 +4888,74 @@ app.get('/api/library/browse', (req, res) => {
       return res.status(403).json({ error: 'FORBIDDEN_SECTION', message: 'ليست لديك صلاحية الوصول إلى هذا القسم.' });
     }
 
+    // If a movie folder item is opened via ?itemId= (e.g. from cached bookmark/navigation), gracefully return its playable movie card instead of 404
+    if (folderItem.item_type === 'movie') {
+      const parentOfMovie = folderItem.parent_item_id
+        ? db.prepare('SELECT * FROM library_items WHERE id = ?').get(folderItem.parent_item_id)
+        : null;
+      const movieCard = compactCardForBrowse(serializeItemCard(folderItem, sectionRow, parentOfMovie, { light: true }));
+      const pagedMovie = applyListPagination([movieCard], req.query);
+      res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
+      return res.json({
+        mode: 'item',
+        title: folderItem.custom_title || folderItem.title || 'فيلم',
+        folder: {
+          id: folderItem.id,
+          title: folderItem.custom_title || folderItem.title || 'فيلم',
+          parentItemId: folderItem.parent_item_id ?? null,
+          sectionId: folderItem.section_id
+        },
+        section: compactCardForBrowse(serializeSectionCard(sectionRow, false)),
+        parentTarget: folderItem.parent_item_id
+          ? { kind: 'item', id: folderItem.parent_item_id }
+          : { kind: 'section', id: folderItem.section_id },
+        breadcrumbs: buildItemBreadcrumbs(folderItem),
+        syncingInBackground: false,
+        counts: { total: 1, folders: 0 },
+        pagination: pagedMovie.pagination,
+        items: pagedMovie.items.map((c) => (c.kind === 'item' ? { ...c, isFavorite: favSet.has(Number(c.id)) } : c))
+      });
+    }
+
     const dlCacheKey = resolveEffectiveDownloadPolicy(db, sectionRow).allowed ? 'dl1' : 'dl0';
+    const cacheKey = `browse_item:${browseScopeKey}:${folderItem.id}:${sortMode}:${dlCacheKey}`;
     let syncingInBackground = false;
-    const cachedFolder = getCachedQuery(`browse_item:${browseScopeKey}:${folderItem.id}:${sortMode}:${dlCacheKey}`, () => {
+
+    const loadFolderView = () => {
       let children = db.prepare(
         'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
       ).all(folderItem.id);
 
-      // Non-blocking on-demand relink: small folders (<=25 entries) sync fast inline; large HDD folders sync asynchronously in background
-      if (children.length === 0 && folderItem.full_path && cachedFileExists(folderItem.full_path)) {
-        const relinkKey = `folder:${folderItem.id}`;
-        const lastAttempt = Number(serverRuntime.browseRelinkCooldown.get(relinkKey) || 0);
-        if (Date.now() - lastAttempt > 30000) {
-          serverRuntime.browseRelinkCooldown.set(relinkKey, Date.now());
-          try {
-            const diskEntries = fs.readdirSync(folderItem.full_path);
-            if (Array.isArray(diskEntries) && diskEntries.length > 0) {
-              if (diskEntries.length <= 25 && !serverRuntime.restoreInProgress && !serverRuntime.backgroundRelinkSections.has(sectionRow.id)) {
-                syncSection(db, sectionRow, { logger });
-                children = db.prepare(
-                  'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
-                ).all(folderItem.id);
-              } else {
-                syncingInBackground = true;
-                if (!serverRuntime.backgroundRelinkSections.has(sectionRow.id) && !serverRuntime.restoreInProgress) {
-                  serverRuntime.backgroundRelinkSections.add(sectionRow.id);
-                  setImmediate(() => {
-                    try {
-                      syncSection(db, sectionRow, { logger });
-                      invalidatePortalDataCaches({ bumpAssets: false, clearFs: false });
-                    } catch (_bgErr) { /* non-fatal */ } finally {
-                      serverRuntime.backgroundRelinkSections.delete(sectionRow.id);
-                    }
-                  });
-                }
-              }
-            }
-          } catch (_relinkErr) { /* non-fatal */ }
-        } else if (serverRuntime.backgroundRelinkSections.has(sectionRow.id)) {
-          syncingInBackground = true;
-        }
+      // Surgical single-folder fallback scan: resolves moved/Unicode/Arabic paths (e.g. "2026 هندي/Kara (2026)"),
+      // relinks orphaned DB rows, and indexes ONLY this folder on disk in milliseconds without stalling the section.
+      if (children.length === 0 && !serverRuntime.restoreInProgress) {
+        try {
+          const onDemand = syncFolderOnDemand(db, sectionRow, folderItem, { logger });
+          if (onDemand && onDemand.changed) {
+            invalidatePortalDataCaches({ bumpAssets: false, clearFs: false });
+          }
+          const refreshedFolder = db.prepare('SELECT * FROM library_items WHERE id = ? AND is_hidden = 0').get(folderItem.id);
+          if (refreshedFolder) folderItem = refreshedFolder;
+          children = db.prepare(
+            'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
+          ).all(folderItem.id);
+        } catch (_onDemandErr) { /* non-fatal */ }
       }
 
-      const cards = sortCards(
-        children.map((c) => compactCardForBrowse(serializeItemCard(c, sectionRow, folderItem, { light: true }))),
-        sortMode
-      );
+      // If this folder row itself was promoted to 'movie' (single movie folder), expose it as a playable card
+      let cards;
+      if (children.length === 0 && folderItem.item_type === 'movie') {
+        const parentOfMovie = folderItem.parent_item_id
+          ? db.prepare('SELECT * FROM library_items WHERE id = ?').get(folderItem.parent_item_id)
+          : null;
+        cards = [compactCardForBrowse(serializeItemCard(folderItem, sectionRow, parentOfMovie, { light: true }))];
+      } else {
+        cards = sortCards(
+          children.map((c) => compactCardForBrowse(serializeItemCard(c, sectionRow, folderItem, { light: true }))),
+          sortMode
+        );
+      }
+
       return {
         folder: {
           id: folderItem.id,
@@ -4872,7 +4972,20 @@ app.get('/api/library/browse', (req, res) => {
         syncingInBackground,
         cards
       };
-    }, syncingInBackground ? 2000 : 45000);
+    };
+
+    const existingEntry = queryCacheStore.get(cacheKey);
+    let cachedFolder;
+    if (existingEntry && existingEntry.expiresAt > Date.now() && Array.isArray(existingEntry.value?.cards) && existingEntry.value.cards.length > 0) {
+      cachedFolder = existingEntry.value;
+    } else {
+      cachedFolder = loadFolderView();
+      // Never lock empty folders into a 45s cache so freshly added or relinked files show up immediately
+      if (cachedFolder.cards.length > 0 && !cachedFolder.syncingInBackground) {
+        if (queryCacheStore.size >= QUERY_CACHE_MAX_ENTRIES) queryCacheStore.clear();
+        queryCacheStore.set(cacheKey, { value: cachedFolder, expiresAt: Date.now() + 45000 });
+      }
+    }
 
     const paged = applyListPagination(cachedFolder.cards, req.query);
     res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
@@ -4892,7 +5005,7 @@ app.get('/api/library/browse', (req, res) => {
 
   // Case B: Browsing inside a section (supports numeric ID or URL-encoded Arabic section name/path + non-blocking on-demand relink)
   if (sectionIdRaw) {
-    const sectionRow = resolveBrowseSectionRow(sectionIdRaw);
+    let sectionRow = resolveBrowseSectionRow(sectionIdRaw);
     if (!sectionRow || isSectionEffectivelyHidden(sectionRow)) {
       return res.status(404).json({ error: 'SECTION_NOT_FOUND', message: 'القسم غير موجود.' });
     }
@@ -4902,8 +5015,10 @@ app.get('/api/library/browse', (req, res) => {
     }
 
     const secDlCacheKey = resolveEffectiveDownloadPolicy(db, sectionRow).allowed ? 'dl1' : 'dl0';
+    const secCacheKey = `browse_sec:${browseScopeKey}:${secId}:${sortMode}:${secDlCacheKey}`;
     let secSyncingInBg = false;
-    const cachedSec = getCachedQuery(`browse_sec:${browseScopeKey}:${secId}:${sortMode}:${secDlCacheKey}`, () => {
+
+    const loadSectionView = () => {
       const subSections = db.prepare(
         'SELECT * FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC'
       ).all(secId).filter((s) => isSectionAllowedForUser(authUser, s));
@@ -4911,18 +5026,33 @@ app.get('/api/library/browse', (req, res) => {
         'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
       ).all(secId);
 
-      // Non-blocking on-demand relink: small sections (<=25 entries) sync fast inline; large HDD roots sync asynchronously in background
-      if (topItems.length === 0 && subSections.length === 0) {
+      // Non-blocking on-demand relink: resolves inherited sub-section folder path if scan_paths_json is empty,
+      // syncs small/medium sections (<=80 entries) fast inline, and large HDD roots asynchronously in background
+      if (topItems.length === 0 && subSections.length === 0 && !serverRuntime.restoreInProgress) {
+        let scanPaths = parseScanPaths(sectionRow.scan_paths_json);
+        if (scanPaths.length === 0) {
+          const resolvedSubDir = resolveSubSectionDiskFolder(db, sectionRow);
+          if (resolvedSubDir) {
+            scanPaths = [resolvedSubDir];
+            try {
+              const nextJson = JSON.stringify(scanPaths);
+              db.prepare("UPDATE sections SET scan_paths_json = ?, updated_at = datetime('now') WHERE id = ?")
+                .run(nextJson, secId);
+              if (typeof db.persist === 'function') db.persist();
+              sectionRow = { ...sectionRow, scan_paths_json: nextJson };
+            } catch (_subPathErr) { /* non-fatal */ }
+          }
+        }
+
         const relinkKey = `section:${secId}`;
         const lastAttempt = Number(serverRuntime.browseRelinkCooldown.get(relinkKey) || 0);
-        if (Date.now() - lastAttempt > 30000) {
+        if (Date.now() - lastAttempt > 10000) {
           serverRuntime.browseRelinkCooldown.set(relinkKey, Date.now());
-          const scanPaths = parseScanPaths(sectionRow.scan_paths_json);
           let totalRootEntries = 0;
           let hasExistingDiskRoot = false;
           for (const p of scanPaths) {
             const norm = normalizeDiskPath(p);
-            if (norm && !isBlockedSystemPath(norm) && cachedFileExists(norm)) {
+            if (norm && !isBlockedSystemPath(norm) && fs.existsSync(norm)) {
               hasExistingDiskRoot = true;
               try {
                 totalRootEntries += fs.readdirSync(norm).length;
@@ -4930,7 +5060,7 @@ app.get('/api/library/browse', (req, res) => {
             }
           }
           if (hasExistingDiskRoot && totalRootEntries > 0) {
-            if (totalRootEntries <= 25 && !serverRuntime.restoreInProgress && !serverRuntime.backgroundRelinkSections.has(secId)) {
+            if (totalRootEntries <= 80 && !serverRuntime.backgroundRelinkSections.has(secId)) {
               try {
                 syncSection(db, sectionRow, { logger });
                 topItems = db.prepare(
@@ -4939,7 +5069,7 @@ app.get('/api/library/browse', (req, res) => {
               } catch (_secSyncErr) { /* non-fatal */ }
             } else {
               secSyncingInBg = true;
-              if (!serverRuntime.backgroundRelinkSections.has(secId) && !serverRuntime.restoreInProgress) {
+              if (!serverRuntime.backgroundRelinkSections.has(secId)) {
                 serverRuntime.backgroundRelinkSections.add(secId);
                 setImmediate(() => {
                   try {
@@ -4970,7 +5100,19 @@ app.get('/api/library/browse', (req, res) => {
         syncingInBackground: secSyncingInBg,
         cards
       };
-    }, secSyncingInBg ? 2000 : 45000);
+    };
+
+    const existingSecEntry = queryCacheStore.get(secCacheKey);
+    let cachedSec;
+    if (existingSecEntry && existingSecEntry.expiresAt > Date.now() && Array.isArray(existingSecEntry.value?.cards) && existingSecEntry.value.cards.length > 0) {
+      cachedSec = existingSecEntry.value;
+    } else {
+      cachedSec = loadSectionView();
+      if (cachedSec.cards.length > 0 && !cachedSec.syncingInBackground) {
+        if (queryCacheStore.size >= QUERY_CACHE_MAX_ENTRIES) queryCacheStore.clear();
+        queryCacheStore.set(secCacheKey, { value: cachedSec, expiresAt: Date.now() + 45000 });
+      }
+    }
 
     const paged = applyListPagination(cachedSec.cards, req.query);
     res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
@@ -8445,19 +8587,29 @@ app.get('/api/admin/database/backup-zip', requireAdminAuth, requirePermission('d
   }
 });
 
-app.get('/api/admin/database/backups', requireAdminAuth, requirePermission('database'), (_req, res) => {
+app.get('/api/admin/database/backups', requireAdminAuth, requirePermission('database'), (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const snapshots = listBackupSnapshots(activeBackupsDir).map((s) => ({
-    ...s,
-    sizeFormatted: formatFileSize(s.sizeBytes) || `${s.sizeBytes} B`
-  }));
+  const discovered = listDiscoveredBackupSnapshots();
+  const snapshots = discovered.snapshots.map((s) => {
+    const qs = [];
+    if (s.sourceId && !s.isPrimaryDir) qs.push(`source=${encodeURIComponent(s.sourceId)}`);
+    if (s.relPath && s.relPath !== s.name) qs.push(`rel=${encodeURIComponent(s.relPath)}`);
+    const suffix = qs.length ? `?${qs.join('&')}` : '';
+    return {
+      ...s,
+      sizeFormatted: formatFileSize(s.sizeBytes) || `${s.sizeBytes} B`,
+      downloadUrl: `/api/admin/database/backups/${encodeURIComponent(s.name)}/download${suffix}`
+    };
+  });
   const dbSizeBytes = fs.existsSync(activeDbPath) ? fs.statSync(activeDbPath).size : 0;
   res.json({
     ok: true,
+    rescanned: String(req.query?.rescan || '') === '1',
     dbPath: activeDbPath,
     dbSizeBytes,
     dbSizeFormatted: formatFileSize(dbSizeBytes) || '0 B',
     backupsDir: activeBackupsDir,
+    scannedDirs: discovered.scannedDirs,
     snapshots
   });
 });
@@ -8523,7 +8675,13 @@ app.post('/api/admin/database/backups/zip', requireAdminAuth, requirePermission(
 });
 
 app.get('/api/admin/database/backups/:name/download', requireAdminAuth, requirePermission('database'), (req, res) => {
-  const safePath = resolveSafeBackupPath(activeBackupsDir, req.params.name);
+  const resolved = resolveSafeBackupPathInDirs(activeBackupsDir, req.params.name, {
+    extraDirs: getBackupDiscoveryDirs(),
+    sourceId: String(req.query?.source || '').trim(),
+    relPath: String(req.query?.rel || '').trim(),
+    includeSubdirs: true
+  });
+  const safePath = resolved ? resolved.fullPath : '';
   if (!safePath || !fs.existsSync(safePath)) {
     return res.status(404).json({ error: 'ملف النسخة الاحتياطية غير موجود.' });
   }
@@ -8533,7 +8691,12 @@ app.get('/api/admin/database/backups/:name/download', requireAdminAuth, requireP
 
 app.delete('/api/admin/database/backups/:name', requireAdminAuth, requirePermission('database'), (req, res) => {
   try {
-    const result = deleteBackupSnapshot(activeBackupsDir, req.params.name);
+    const result = deleteBackupSnapshot(activeBackupsDir, req.params.name, {
+      extraDirs: getBackupDiscoveryDirs(),
+      sourceId: String(req.query?.source || '').trim(),
+      relPath: String(req.query?.rel || '').trim(),
+      includeSubdirs: true
+    });
     logActivity(db, req.adminUser.username, 'حذف نسخة احتياطية', result.name, 'warn');
     res.json(result);
   } catch (err) {
@@ -8729,10 +8892,12 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
     restoreSource = { kind: 'buffer', buffer: req.body, fileName };
   } else {
     const backupName = String(req.body?.backupName || '').trim();
+    const backupSourceId = String(req.body?.sourceId || '').trim();
+    const backupRelPath = String(req.body?.relPath || '').trim();
     const backupBase64 = String(req.body?.backupBase64 || '').trim();
     const fileName = String(req.body?.fileName || 'uploaded-backup.db').trim();
     if (backupName) {
-      restoreSource = { kind: 'snapshot', backupName };
+      restoreSource = { kind: 'snapshot', backupName, sourceId: backupSourceId, relPath: backupRelPath };
     } else if (backupBase64) {
       const cleaned = backupBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
       const buf = Buffer.from(cleaned, 'base64');
@@ -8806,6 +8971,10 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
         announcementsDir: activeAnnouncementsDir,
         bannersDir: activeBannersDir,
         avatarsDir: AVATARS_DIR,
+        extraDirs: getBackupDiscoveryDirs(),
+        sourceId: restoreSource.sourceId || '',
+        relPath: restoreSource.relPath || '',
+        includeSubdirs: true,
         onProgress
       };
       let result;
@@ -12509,6 +12678,7 @@ async function startServer(options = {}) {
   activeBannersDir = options.bannersDir ? path.resolve(options.bannersDir) : (options.uploadsDir ? path.join(activeUploadsDir, 'banners') : BANNERS_DIR);
   activeThemesDir = options.themesDir ? path.resolve(options.themesDir) : (options.uploadsDir ? path.join(path.dirname(activeUploadsDir), 'themes') : THEMES_DIR);
   serverRuntime.skipConfigFileSave = Boolean(options.skipConfigFileSave);
+  serverRuntime.extraBackupDirs = Array.isArray(options.extraBackupDirs) ? options.extraBackupDirs : [];
   fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
   fs.mkdirSync(activeBackupsDir, { recursive: true });
   fs.mkdirSync(activeUploadsDir, { recursive: true });

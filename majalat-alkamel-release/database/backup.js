@@ -5,7 +5,11 @@ const path = require('path');
 const crypto = require('crypto');
 const { isZipBuffer, createZipBuffer, readZipEntries, readZipEntriesAsync } = require('../lib/zip-archive');
 
-const SAFE_BACKUP_NAME_RE = /^[a-zA-Z0-9._-]{3,160}\.(db|zip)$/i;
+const BACKUP_FILE_EXT_RE = /\.(db|zip|sqlite|sqlite3|bak)$/i;
+const SAFE_BACKUP_NAME_RE = /^[^<>:"/\\|?*\u0000-\u001F\u007F]{3,220}\.(db|zip|sqlite|sqlite3|bak)$/i;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const LIVE_DB_BASENAME_RE = /^(magazine|estra7ah)\.db(-(wal|shm|journal))?$/i;
+const ALKAMEL_BACKUP_HINT_RE = /(alkamel|estra7|straha|backup|snapshot|pre-restore|initial-release|نسخ|الكامل|استراح)/i;
 const PRE_RESTORE_NAME_RE = /^(alkamel-)?pre-restore-/i;
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
 const MAX_STORED_BACKUPS = 40;
@@ -152,13 +156,132 @@ function sanitizeBackupLabel(label) {
     .slice(0, 32) || 'manual';
 }
 
+function isSafeBackupFileName(fileName) {
+  const clean = String(fileName || '').trim();
+  if (!clean || clean.length < 3 || clean.length > 220) return false;
+  if (clean.startsWith('.') || clean.includes('..') || clean.includes('/') || clean.includes('\\') || clean.includes('\0')) {
+    return false;
+  }
+  if (!SAFE_BACKUP_NAME_RE.test(clean)) return false;
+  if (WINDOWS_RESERVED_NAME_RE.test(clean)) return false;
+  if (LIVE_DB_BASENAME_RE.test(clean)) return false;
+  return true;
+}
+
+function normalizeSafeBackupRelPath(relPath) {
+  const raw = String(relPath || '').trim().replace(/\\/g, '/');
+  if (!raw || raw.startsWith('/') || raw.includes('\0')) return null;
+  const parts = raw.split('/').filter(Boolean);
+  if (parts.length === 0 || parts.length > 2) return null;
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.') || seg.includes('..')) return null;
+    if (/[\u0000-\u001F\u007F<>:"|?*]/.test(seg)) return null;
+    if (WINDOWS_RESERVED_NAME_RE.test(seg)) return null;
+  }
+  if (!isSafeBackupFileName(parts[parts.length - 1])) return null;
+  return parts.join('/');
+}
+
 function resolveSafeBackupPath(backupsDir, fileName) {
-  const clean = path.basename(String(fileName || '').trim());
-  if (!SAFE_BACKUP_NAME_RE.test(clean)) return null;
+  const raw = String(fileName || '').trim();
+  if (!raw) return null;
+  const safeRel = normalizeSafeBackupRelPath(raw);
+  if (!safeRel) return null;
   const resolvedDir = path.resolve(backupsDir);
-  const fullPath = path.resolve(resolvedDir, clean);
+  const fullPath = path.resolve(resolvedDir, safeRel);
   if (!fullPath.startsWith(resolvedDir + path.sep)) return null;
   return fullPath;
+}
+
+function normalizeBackupRootEntries(backupsDir, extraDirs = []) {
+  const roots = [];
+  const seen = new Set();
+  const addRoot = (rawEntry, id, defaultLabel, isPrimary) => {
+    const entryObj = (rawEntry && typeof rawEntry === 'object') ? rawEntry : { dir: rawEntry };
+    const rawDir = String(entryObj.dir || '').trim();
+    if (!rawDir) return;
+    const resolved = path.resolve(rawDir);
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push({
+      id: String(entryObj.id || id),
+      dir: resolved,
+      label: String(entryObj.label || defaultLabel || path.basename(resolved) || resolved),
+      isPrimary: Boolean(isPrimary),
+      matchOnlyAlkamel: Boolean(entryObj.matchOnlyAlkamel),
+      includeSubdirs: entryObj.includeSubdirs !== false
+    });
+  };
+
+  addRoot(backupsDir, 'primary', 'مجلد النسخ الحالي', true);
+  if (Array.isArray(extraDirs)) {
+    extraDirs.forEach((item, idx) => {
+      addRoot(item, `extra_${idx}`, 'مسار احتياطي سابق', false);
+    });
+  }
+  return roots;
+}
+
+function resolveSafeBackupPathInDirs(backupsDir, fileName, { extraDirs = [], sourceId = '', relPath = '' } = {}) {
+  const roots = normalizeBackupRootEntries(backupsDir, extraDirs);
+  const candidateRel = String(relPath || fileName || '').trim();
+  const safeRel = normalizeSafeBackupRelPath(candidateRel);
+  if (!safeRel) return null;
+
+  const orderedRoots = sourceId
+    ? [...roots.filter((r) => r.id === sourceId), ...roots.filter((r) => r.id !== sourceId)]
+    : roots;
+
+  for (const root of orderedRoots) {
+    const direct = resolveSafeBackupPath(root.dir, safeRel);
+    if (direct && fs.existsSync(direct)) {
+      try {
+        if (fs.statSync(direct).isFile()) {
+          return { fullPath: direct, rootDir: root.dir, sourceId: root.id, sourceLabel: root.label, isPrimaryDir: root.isPrimary, name: path.basename(direct) };
+        }
+      } catch (_e) { /* ignore */ }
+    }
+    // If caller passed basename only, also check immediate 1-level subdirectories of this root
+    if (!safeRel.includes('/') && root.includeSubdirs && fs.existsSync(root.dir)) {
+      try {
+        const subEntries = fs.readdirSync(root.dir, { withFileTypes: true });
+        for (const sub of subEntries) {
+          if (!sub.isDirectory() || sub.isSymbolicLink() || sub.name.startsWith('.')) continue;
+          const nested = resolveSafeBackupPath(root.dir, `${sub.name}/${safeRel}`);
+          if (nested && fs.existsSync(nested)) {
+            try {
+              if (fs.statSync(nested).isFile()) {
+                return { fullPath: nested, rootDir: root.dir, sourceId: root.id, sourceLabel: root.label, isPrimaryDir: false, name: path.basename(nested) };
+              }
+            } catch (_e) { /* ignore */ }
+          }
+        }
+      } catch (_e) { /* ignore */ }
+    }
+  }
+  return null;
+}
+
+function hasValidBackupMagicHeader(fullPath, ext) {
+  try {
+    const fd = fs.openSync(fullPath, 'r');
+    try {
+      const hdr = Buffer.alloc(16);
+      const bytesRead = fs.readSync(fd, hdr, 0, 16, 0);
+      if (bytesRead < 4) return false;
+      if (ext === '.zip') {
+        return hdr[0] === 0x50 && hdr[1] === 0x4b && (hdr[2] === 0x03 || hdr[2] === 0x05 || hdr[2] === 0x07);
+      }
+      if (bytesRead >= 16 && hdr.subarray(0, 16).equals(SQLITE_HEADER)) return true;
+      return hdr[0] === 0x50 && hdr[1] === 0x4b;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (_e) {
+    return false;
+  }
 }
 
 function classifyBackupFileName(name) {
@@ -167,7 +290,7 @@ function classifyBackupFileName(name) {
   const isZip = ext === '.zip';
   const isPreRestore = !isZip && PRE_RESTORE_NAME_RE.test(clean);
   const format = isZip ? 'zip' : 'db';
-  const formatLabel = isZip ? 'ZIP' : (isPreRestore ? 'نسخة أمان (DB)' : 'SQLite');
+  const formatLabel = isZip ? 'ZIP' : (isPreRestore ? 'نسخة أمان (DB)' : (ext === '.bak' ? 'نسخة (BAK)' : 'SQLite'));
   return {
     extension: ext || (isZip ? '.zip' : '.db'),
     format,
@@ -176,31 +299,98 @@ function classifyBackupFileName(name) {
   };
 }
 
-function listBackupSnapshots(backupsDir) {
+function listBackupSnapshots(backupsDir, options = {}) {
   const resolvedDir = path.resolve(backupsDir);
   fs.mkdirSync(resolvedDir, { recursive: true });
-  const files = fs.readdirSync(resolvedDir).filter((name) => SAFE_BACKUP_NAME_RE.test(name));
-  return files
-    .map((name) => {
-      const full = path.join(resolvedDir, name);
-      const stat = fs.statSync(full);
-      const meta = classifyBackupFileName(name);
-      return {
-        name,
-        extension: meta.extension,
-        format: meta.format,
-        formatLabel: meta.formatLabel,
-        isPreRestore: meta.isPreRestore,
-        sizeBytes: stat.size,
-        createdAt: stat.mtime.toISOString()
-      };
-    })
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
+
+  const extraDirs = Array.isArray(options.extraDirs) ? options.extraDirs : [];
+  const includeSubdirs = options.includeSubdirs !== undefined ? Boolean(options.includeSubdirs) : extraDirs.length > 0;
+  const excludeSet = new Set(
+    (Array.isArray(options.excludePaths) ? options.excludePaths : [])
+      .filter(Boolean)
+      .map((p) => {
+        const r = path.resolve(p);
+        return process.platform === 'win32' ? r.toLowerCase() : r;
+      })
+  );
+
+  const roots = normalizeBackupRootEntries(resolvedDir, extraDirs);
+  const seenFiles = new Set();
+  const collected = [];
+
+  const inspectFile = (fullPath, relPath, root, isDirectPrimary) => {
+    const absKey = process.platform === 'win32' ? fullPath.toLowerCase() : fullPath;
+    if (seenFiles.has(absKey) || excludeSet.has(absKey)) return;
+    const baseName = path.basename(fullPath);
+    if (!isSafeBackupFileName(baseName)) return;
+    let stat;
+    try {
+      stat = fs.statSync(fullPath);
+    } catch (_e) {
+      return;
+    }
+    if (!stat.isFile() || stat.size <= 0) return;
+
+    const ext = path.extname(baseName).toLowerCase();
+    if (!BACKUP_FILE_EXT_RE.test(baseName)) return;
+    if (root.matchOnlyAlkamel) {
+      const nameMatches = ALKAMEL_BACKUP_HINT_RE.test(baseName);
+      if (!nameMatches && !hasValidBackupMagicHeader(fullPath, ext)) return;
+      if (ext === '.zip' && !nameMatches) return;
+    }
+
+    seenFiles.add(absKey);
+    const meta = classifyBackupFileName(baseName);
+    collected.push({
+      name: baseName,
+      relPath,
+      sourceDir: root.dir,
+      sourceId: root.id,
+      sourceLabel: isDirectPrimary ? root.label : (root.isPrimary ? `${root.label} (${path.dirname(relPath)})` : root.label),
+      isPrimaryDir: Boolean(isDirectPrimary),
+      extension: meta.extension,
+      format: meta.format,
+      formatLabel: meta.formatLabel,
+      isPreRestore: meta.isPreRestore,
+      sizeBytes: stat.size,
+      createdAt: stat.mtime.toISOString()
+    });
+  };
+
+  for (const root of roots) {
+    if (!fs.existsSync(root.dir)) continue;
+    let entries;
+    try {
+      entries = fs.readdirSync(root.dir, { withFileTypes: true });
+    } catch (_e) {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      const fullPath = path.join(root.dir, entry.name);
+      if (entry.isFile()) {
+        inspectFile(fullPath, entry.name, root, root.isPrimary);
+      } else if (entry.isDirectory() && includeSubdirs && root.includeSubdirs && !root.matchOnlyAlkamel) {
+        let subEntries;
+        try {
+          subEntries = fs.readdirSync(fullPath, { withFileTypes: true });
+        } catch (_e) {
+          continue;
+        }
+        for (const sub of subEntries) {
+          if (!sub.isFile() || sub.isSymbolicLink() || sub.name.startsWith('.')) continue;
+          inspectFile(path.join(fullPath, sub.name), `${entry.name}/${sub.name}`, root, false);
+        }
+      }
+    }
+  }
+
+  return collected.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
 }
 
 function pruneOldBackups(backupsDir, maxCount = MAX_STORED_BACKUPS) {
   try {
-    const entries = listBackupSnapshots(backupsDir);
+    const entries = listBackupSnapshots(backupsDir, { includeSubdirs: false }).filter((s) => s.isPrimaryDir);
     if (entries.length <= maxCount) return;
     for (const item of entries.slice(maxCount)) {
       const target = resolveSafeBackupPath(backupsDir, item.name);
@@ -213,7 +403,7 @@ function pruneOldBackups(backupsDir, maxCount = MAX_STORED_BACKUPS) {
 
 function pruneExcessPreRestoreBackups(backupsDir, maxSafety = MAX_PRE_RESTORE_BACKUPS) {
   try {
-    const preList = listBackupSnapshots(backupsDir).filter((s) => s.isPreRestore);
+    const preList = listBackupSnapshots(backupsDir, { includeSubdirs: false }).filter((s) => s.isPrimaryDir && s.isPreRestore);
     if (preList.length <= maxSafety) return;
     for (const item of preList.slice(maxSafety)) {
       const target = resolveSafeBackupPath(backupsDir, item.name);
@@ -304,8 +494,14 @@ function createSafetyPreRestoreSnapshot(db, backupsDir) {
   };
 }
 
-function deleteBackupSnapshot(backupsDir, fileName) {
-  const fullPath = resolveSafeBackupPath(backupsDir, fileName);
+function deleteBackupSnapshot(backupsDir, fileName, options = {}) {
+  const extraDirs = Array.isArray(options.extraDirs) ? options.extraDirs : [];
+  const resolved = resolveSafeBackupPathInDirs(backupsDir, fileName, {
+    extraDirs,
+    sourceId: String(options.sourceId || ''),
+    relPath: String(options.relPath || '')
+  });
+  const fullPath = resolved ? resolved.fullPath : resolveSafeBackupPath(backupsDir, fileName);
   if (!fullPath || !fs.existsSync(fullPath)) {
     throw new Error('ملف النسخة الاحتياطية غير موجود.');
   }
@@ -3020,7 +3216,13 @@ async function restoreBackupBufferAsync(db, backupsDir, buffer, sourceName = 'up
 }
 
 function restoreBackupSnapshot(db, backupsDir, fileName, options = {}) {
-  const fullPath = resolveSafeBackupPath(backupsDir, fileName);
+  const extraDirs = Array.isArray(options.extraDirs) ? options.extraDirs : [];
+  const resolved = resolveSafeBackupPathInDirs(backupsDir, fileName, {
+    extraDirs,
+    sourceId: String(options.sourceId || ''),
+    relPath: String(options.relPath || '')
+  });
+  const fullPath = resolved ? resolved.fullPath : resolveSafeBackupPath(backupsDir, fileName);
   if (!fullPath || !fs.existsSync(fullPath)) {
     throw new Error('ملف النسخة الاحتياطية المطلوب غير موجود.');
   }
@@ -3029,7 +3231,13 @@ function restoreBackupSnapshot(db, backupsDir, fileName, options = {}) {
 }
 
 async function restoreBackupSnapshotAsync(db, backupsDir, fileName, options = {}) {
-  const fullPath = resolveSafeBackupPath(backupsDir, fileName);
+  const extraDirs = Array.isArray(options.extraDirs) ? options.extraDirs : [];
+  const resolved = resolveSafeBackupPathInDirs(backupsDir, fileName, {
+    extraDirs,
+    sourceId: String(options.sourceId || ''),
+    relPath: String(options.relPath || '')
+  });
+  const fullPath = resolved ? resolved.fullPath : resolveSafeBackupPath(backupsDir, fileName);
   if (!fullPath || !fs.existsSync(fullPath)) {
     throw new Error('ملف النسخة الاحتياطية المطلوب غير موجود.');
   }
@@ -3038,7 +3246,10 @@ async function restoreBackupSnapshotAsync(db, backupsDir, fileName, options = {}
 }
 
 module.exports = {
+  isSafeBackupFileName,
   resolveSafeBackupPath,
+  resolveSafeBackupPathInDirs,
+  normalizeBackupRootEntries,
   classifyBackupFileName,
   listBackupSnapshots,
   createBackupSnapshot,
