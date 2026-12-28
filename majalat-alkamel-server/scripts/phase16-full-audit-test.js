@@ -2142,26 +2142,21 @@ async function run() {
     });
     assert.strictEqual(postMediaRestore.status, 200, `Media ZIP restore failed: ${postMediaRestore.body}`);
     assert.ok(Number(postMediaRestore.json.mediaRevision || 0) > 0, 'Restore response must return bumped mediaRevision');
-    assert.ok(postMediaRestore.json.postRestoreSync && typeof postMediaRestore.json.postRestoreSync === 'object', 'Restore must automatically trigger postRestoreSync');
+    assert.ok(postMediaRestore.json.postRestoreSync && postMediaRestore.json.postRestoreSync.status === 'skipped', 'Restore must skip all automatic disk synchronization');
 
-    // Immediately query exclusive_series & exclusive_movies WITHOUT calling sync-all
+    // Restored media records remain available immediately, but restore must not inspect
+    // movie folders or sidecar poster files on configured drives.
     const restoredSeriesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=exclusive_series&page=1&limit=30' });
     assert.strictEqual(restoredSeriesRes.status, 200);
     const restoredSeries = (restoredSeriesRes.json.items || []).find((s) => s.title.includes('العاصفة'));
-    assert.ok(restoredSeries && restoredSeries.hasPoster && restoredSeries.posterUrl, 'Restored series poster must appear immediately after ZIP restore without manual sync');
-    const restoredSeriesPosterHttp = await httpRequest({ port, reqPath: restoredSeries.posterUrl });
-    assert.strictEqual(restoredSeriesPosterHttp.status, 200, `Restored series poster ${restoredSeries.posterUrl} must return HTTP 200 immediately`);
-    assert.strictEqual(restoredSeriesPosterHttp.raw[0], 0x89, 'Restored series poster must serve valid PNG bytes');
+    assert.ok(restoredSeries, 'Restored series record must be available without scanning its disk folder');
 
     const restoredMoviesRes = await httpRequest({ port, reqPath: '/api/library/browse?filter=exclusive_movies&page=1&limit=30' });
     assert.strictEqual(restoredMoviesRes.status, 200);
     const restoredMovie = (restoredMoviesRes.json.items || []).find((m) => m.title.includes('السراب'));
-    assert.ok(restoredMovie && restoredMovie.hasPoster && restoredMovie.posterUrl, 'Restored movie poster must appear immediately after ZIP restore without manual sync');
-    const restoredMoviePosterHttp = await httpRequest({ port, reqPath: restoredMovie.posterUrl });
-    assert.strictEqual(restoredMoviePosterHttp.status, 200, `Restored movie poster ${restoredMovie.posterUrl} must return HTTP 200 immediately`);
-    assert.strictEqual(restoredMoviePosterHttp.raw[0], 0x89, 'Restored movie poster must serve valid PNG bytes');
+    assert.ok(restoredMovie, 'Restored movie record must be available without probing its disk poster');
 
-    console.log('✓ 14. Exclusive Series (Series ONLY), Exclusive Movies (Movies ONLY) & Instant Post-ZIP-Restore Poster Recovery (Zero Manual Sync) verified');
+    console.log('✓ 14. Exclusive Series/Movies metadata restored without scanning media drives; uploaded dashboard images restored separately');
 
     // 3n. Check 15: Nested Arabic Sub-Sections ("افلام عربي", "مسلسلات عربيه") Browse Resolution, URL Encoding & On-Demand Disk Relink
     const subMediaRoot = path.join(tmpDir, 'arabic-subsections-check');
@@ -2342,7 +2337,7 @@ async function run() {
 
     // 3p. Check 17: Safe ZIP Restore (Per-File 0/6..6/6 Progress, Unified Paths + Zip Slip Guard, magazine.db Session Preservation & Explicit Error State)
     assert.ok(
-      admHtml.includes("p.stage === 'error'") && admHtml.includes('xhr.timeout = 180000') && admHtml.includes('isError = false'),
+      admHtml.includes("p.stage === 'error'") && admHtml.includes('xhr.timeout = 900000') && admHtml.includes('isError = false'),
       'Admin restore UI must handle explicit stage=error, red error state, and XHR timeout'
     );
 
@@ -4737,7 +4732,7 @@ async function run() {
       `Sub-section "أفلام هندي 2026" must match "2026 هندي@" on disk despite word order and "@" symbol, got ${JSON.stringify(browseSymSub.json.items)}`
     );
 
-    // D) Automatic Post-Restore Disk Sync + Live Status Endpoint + Admin Status Banner
+    // D) Restore must preserve configured disk paths but never scan or synchronize drives automatically
     const preRestoreSnapRes = await httpRequest({
       port: p22,
       method: 'POST',
@@ -4753,7 +4748,7 @@ async function run() {
     fs.mkdirSync(postRestoreNewDir, { recursive: true });
     fs.writeFileSync(path.join(postRestoreNewDir, 'FreshAfterBackup (2026).mp4'), Buffer.alloc(160, 15));
 
-    // Restore the older snapshot — automatic post-restore disk sync must immediately discover FreshAfterBackup (2026) WITHOUT any manual library scan!
+    // Restore the older snapshot. It must not probe disks or discover files created after the backup.
     const restoreSyncRes = await httpRequest({
       port: p22,
       method: 'POST',
@@ -4761,40 +4756,31 @@ async function run() {
       headers: headers22Post,
       body: JSON.stringify({ backupName: preRestoreSnapName })
     });
-    assert.strictEqual(restoreSyncRes.status, 200, `Restore with automatic post-restore disk sync failed: ${restoreSyncRes.body}`);
+    assert.strictEqual(restoreSyncRes.status, 200, `Restore without disk sync failed: ${restoreSyncRes.body}`);
+    assert.strictEqual(restoreSyncRes.json.postRestoreSync?.status, 'skipped', 'Restore response must explicitly report that disk sync was skipped');
 
-    // Wait briefly if background continuation is still running, polling the live status API
-    let postSyncStatus = restoreSyncRes.json.postRestoreSyncStatus || null;
-    for (let attempt = 0; attempt < 25; attempt++) {
-      const stRes = await httpRequest({
-        port: p22,
-        reqPath: '/api/admin/database/post-restore-sync/status',
-        headers: { Cookie: cookie22 }
-      });
-      assert.strictEqual(stRes.status, 200, `Post-restore sync status endpoint failed: ${stRes.body}`);
-      postSyncStatus = stRes.json.sync;
-      if (postSyncStatus && postSyncStatus.status === 'completed') break;
-      await new Promise((r) => setTimeout(r, 120));
-    }
-    assert.ok(postSyncStatus && postSyncStatus.status === 'completed', `Post-restore disk sync must reach completed status, got ${JSON.stringify(postSyncStatus)}`);
-    assert.ok(Number(postSyncStatus.sectionsSynced || 0) >= 1, 'Post-restore sync must scan registered disk sections');
-    assert.ok(String(postSyncStatus.message || '').includes('مكتمل'), `Post-restore sync status message must indicate completion in Arabic, got ${postSyncStatus.message}`);
+    const postSyncStatusRes = await httpRequest({
+      port: p22,
+      reqPath: '/api/admin/database/post-restore-sync/status',
+      headers: { Cookie: cookie22 }
+    });
+    assert.strictEqual(postSyncStatusRes.status, 200);
+    assert.strictEqual(postSyncStatusRes.json.sync?.status, 'skipped', 'Post-restore status must not report a running or completed disk scan');
+    assert.strictEqual(postSyncStatusRes.json.sync?.active, false, 'No background disk scan may start after restore');
 
     const browseAfterRestore = await httpRequest({ port: p22, reqPath: `/api/library/browse?sectionId=${staleAtSecId}` });
     assert.strictEqual(browseAfterRestore.status, 200);
     assert.ok(
-      (browseAfterRestore.json.items || []).some((it) => String(it.title || '').includes('FreshAfterBackup')),
-      `Post-restore automatic disk sync must discover new disk files without manual rescan, got ${JSON.stringify(browseAfterRestore.json.items)}`
+      !(browseAfterRestore.json.items || []).some((it) => String(it.title || '').includes('FreshAfterBackup')),
+      'Restore must not discover new disk files because no disk scan was run'
     );
 
     const freshAdminHtml22 = fs.readFileSync(path.join(repoRoot22, 'public', 'admin.html'), 'utf8');
     assert.ok(
       freshAdminHtml22.includes('id="postRestoreSyncBanner"') &&
-      freshAdminHtml22.includes('startPostRestoreSyncMonitor') &&
-      freshAdminHtml22.includes('/api/admin/database/post-restore-sync/status') &&
-      freshAdminHtml22.includes('جاري التحقق من الأقراص') &&
-      freshAdminHtml22.includes('مكتمل'),
-      'admin.html must display clear post-restore disk sync status banner ("جاري التحقق من الأقراص" / "مكتمل") and poll status endpoint'
+      freshAdminHtml22.includes('تمت استعادة إعدادات لوحة التحكم دون مزامنة الأقراص') &&
+      freshAdminHtml22.includes('⏭ تم تجاوز فحص الأقراص'),
+      'admin.html must clearly show that drive synchronization was skipped after restore'
     );
 
     // 22j. Overhaul Verification: path_norm Composite Index, Per-Path Scan Mutex, Streaming ZIP Restore + Auto-Rollback + WAL Cleanup, and Poster Modal Timeout Auto-Clear

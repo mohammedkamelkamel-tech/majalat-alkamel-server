@@ -8369,11 +8369,13 @@ async function relinkRestoredPostersInDbAsync(
 
   let itemRows = [];
   try {
-    itemRows = dbRef.prepare(`
-      SELECT id, item_type, full_path, custom_poster_path, disk_poster_path, selected_poster_path
-      FROM library_items
-      WHERE is_hidden = 0
-    `).all();
+    itemRows = dbRef.prepare(options.includeDiskItems === false
+      ? "SELECT id, custom_poster_path FROM library_items WHERE is_hidden = 0"
+      : `
+        SELECT id, item_type, full_path, custom_poster_path, disk_poster_path, selected_poster_path
+        FROM library_items
+        WHERE is_hidden = 0
+      `).all();
   } catch (_e) { itemRows = []; }
 
   const sidecarExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
@@ -8410,7 +8412,9 @@ async function relinkRestoredPostersInDbAsync(
       }
     }
 
-    const fullPath = String(it.full_path || '').trim();
+    // Disk sidecar poster discovery is optional: backup restore disables it to avoid
+    // probing every movie/folder path on potentially slow or disconnected drives.
+    const fullPath = options.includeDiskItems === false ? '' : String(it.full_path || '').trim();
     if (fullPath) {
       const curSelected = String(it.selected_poster_path || '').trim();
       const curDisk = String(it.disk_poster_path || '').trim();
@@ -9157,7 +9161,7 @@ app.get('/api/admin/database/restore/progress/:jobId', (req, res) => {
   res.json(publicStatus);
 });
 
-const RESTORE_EXECUTION_TIMEOUT_MS = 180000;
+// Restore completion is progress-driven; never race a live database mutation against a hard timeout.
 
 app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), rawBackupUploadMiddleware, async (req, res) => {
   if (serverRuntime.restoreInProgress) {
@@ -9255,13 +9259,6 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
   let pendingPostRestoreContinuation = null;
 
   const executeRestorePipeline = async () => {
-    let watchdogTimer = null;
-    const timeoutPromise = new Promise((_resolve, reject) => {
-      watchdogTimer = setTimeout(() => {
-        reject(new Error('انتهت مهلة استعادة النسخة الاحتياطية (180 ثانية) — تم إيقاف العملية وإعادة تشغيل القاعدة بأمان.'));
-      }, RESTORE_EXECUTION_TIMEOUT_MS);
-    });
-
     const coreWork = async () => {
       const restoreOpts = {
         postersDir: activePostersDir,
@@ -9311,31 +9308,53 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
         } catch (_preserveSessErr) { /* non-fatal */ }
       }
 
-      // Batched post-restore recovery (non-blocking disk sync + poster relink + cache bust)
+      // Restore control-panel data only. Do not probe configured drives, scan folders,
+      // relink disk posters, or start a background scan as part of backup restoration.
+      // Saved library paths and scan settings remain in the database for a later manual scan.
       if (rawJobId) {
-        setRestoreJobProgress(rawJobId, { stage: 'sync', percent: 93, processed: lastProgress.processed, total: lastProgress.total, message: 'جاري التحقق من الأقراص ومزامنة الملفات والصور...', ownerToken: callerToken });
-      }
-      await new Promise((resolve) => setImmediate(resolve));
-
-      let relinkStats = { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, announcementsRelinked: 0, bannersRelinked: 0, totalRelinked: 0 };
-      let postRestoreSync = { sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, deferredSections: 0, addedCount: 0, updatedCount: 0, relinkedPathsCount: 0, status: 'completed', errors: [] };
-      try { syncLibraryPathsFromSections(); } catch (_lpErr) { /* non-fatal */ }
-      try {
-        const syncOutcome = await syncAutoSectionsNonBlocking(db, {
-          logger,
-          budgetMs: wantAsync ? 1200 : 2500,
-          jobId: rawJobId || `prs_${Date.now()}`,
-          actorUsername
+        setRestoreJobProgress(rawJobId, {
+          stage: 'finalizing',
+          percent: 93,
+          processed: lastProgress.processed,
+          total: lastProgress.total,
+          message: 'جاري إنهاء استعادة إعدادات لوحة التحكم دون فحص الأقراص أو مزامنة المكتبة...',
+          ownerToken: callerToken
         });
-        postRestoreSync = syncOutcome.aggregate;
-        pendingPostRestoreContinuation = syncOutcome.continueInBackground;
-        serverRuntime.lastSyncSummary = postRestoreSync;
-      } catch (_syncErr) {
-        serverRuntime.lastSyncSummary = null;
       }
+      let relinkStats = { sectionsRelinked: 0, itemsRelinked: 0, diskPostersRelinked: 0, announcementsRelinked: 0, bannersRelinked: 0, totalRelinked: 0 };
       try {
-        relinkStats = await relinkRestoredPostersInDbAsync(db, activePostersDir, POSTERS_DIR, activeAnnouncementsDir, activeBannersDir, { batchSize: 40 });
-      } catch (_relinkErr) { /* non-fatal */ }
+        // Only reconcile image files that belong to the backup bundle itself.
+        // Never inspect media-library paths or sidecar posters during restore.
+        relinkStats = await relinkRestoredPostersInDbAsync(
+          db, activePostersDir, POSTERS_DIR, activeAnnouncementsDir, activeBannersDir,
+          { batchSize: 40, includeDiskItems: false }
+        );
+      } catch (_relinkErr) { /* non-fatal; the database and uploaded images are already restored */ }
+      const postRestoreSync = {
+        sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, deferredSections: 0,
+        addedCount: 0, updatedCount: 0, relinkedPathsCount: 0,
+        status: 'skipped', skipped: true, errors: [],
+        message: 'تمت الاستعادة دون فحص الأقراص أو مزامنة المجلدات. يمكنك تشغيل المزامنة يدوياً عند الحاجة.'
+      };
+      serverRuntime.lastSyncSummary = null;
+      updatePostRestoreSyncState({
+        active: false,
+        status: 'skipped',
+        jobId: '',
+        startedAt: '',
+        finishedAt: new Date().toISOString(),
+        totalSections: 0,
+        processedSections: 0,
+        sectionsSynced: 0,
+        currentSection: '',
+        addedCount: 0,
+        updatedCount: 0,
+        unchangedCount: 0,
+        removedCount: 0,
+        relinkedPathsCount: 0,
+        message: postRestoreSync.message,
+        error: ''
+      });
 
       const mediaRev = bumpMediaAssetRevision();
       try { invalidateQueryCache(); } catch (_qCacheErr) { /* non-fatal */ }
@@ -9433,11 +9452,9 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       return finalResponse;
     };
 
-    try {
-      return await Promise.race([coreWork(), timeoutPromise]);
-    } finally {
-      if (watchdogTimer) clearTimeout(watchdogTimer);
-    }
+    // Keep the restore lock until the real restore promise settles; otherwise a timeout
+    // could unfreeze the database while the same task is still writing to it.
+    return await coreWork();
   };
 
   const releaseRestoreLock = () => {
@@ -11416,7 +11433,8 @@ function enqueueSectionBackgroundSync(sectionRow, { actorName = 'system', reason
     result: null
   });
 
-  setImmediate(async () => {
+  // Give the HTTP response time to flush before synchronous filesystem traversal begins.
+  setTimeout(async () => {
     const startedAt = Date.now();
     try {
       if (!db || serverRuntime.restoreInProgress) {
@@ -11492,7 +11510,7 @@ function enqueueSectionBackgroundSync(sectionRow, { actorName = 'system', reason
         activeSectionSyncJobs.delete(secId);
       }
     }
-  });
+  }, 500);
 
   return jobId;
 }
