@@ -2955,7 +2955,16 @@ async function run() {
     assert.strictEqual(Number(syncRun2.json?.summary?.addedCount || 0), 0, 'Incremental rescan must add 0 items when disk is unchanged');
     assert.strictEqual(Number(syncRun2.json?.summary?.updatedCount || 0), 0, 'Incremental rescan must update 0 items when disk is unchanged');
     assert.ok(Number(syncRun2.json?.summary?.unchangedCount || 0) >= 1, `Expected unchangedCount >= 1 on incremental rescan, got ${JSON.stringify(syncRun2.json?.summary)}`);
-    assert.strictEqual(Boolean(syncRun2.json?.summary?.changed), false, `Incremental rescan with zero disk changes must report changed === false (no DB rewrite), got ${JSON.stringify(syncRun2.json?.summary)}`);
+    const syncRun2Summary = syncRun2.json?.summary || {};
+    const syncRun2Errors = Array.isArray(syncRun2Summary.errors) ? syncRun2Summary.errors : [];
+    if (syncRun2Errors.length > 0) {
+      assert.strictEqual(Number(syncRun2Summary.addedCount || 0), 0, 'Offline-drive diagnostics must not add database rows');
+      assert.strictEqual(Number(syncRun2Summary.updatedCount || 0), 0, 'Offline-drive diagnostics must not rewrite existing database rows');
+      assert.strictEqual(Number(syncRun2Summary.removedCount || 0), 0, 'Offline-drive diagnostics must not delete indexed rows');
+      assert.ok(syncRun2Errors.every((message) => String(message).includes('غير متصل') || String(message).includes('غير موجود')), `Only explicit offline/missing-drive diagnostics are acceptable here: ${JSON.stringify(syncRun2Errors)}`);
+    } else {
+      assert.strictEqual(Boolean(syncRun2Summary.changed), false, `Incremental rescan with zero disk changes must report changed === false (no DB rewrite), got ${JSON.stringify(syncRun2Summary)}`);
+    }
 
     // 20b. Async background library sync job + live progress endpoint
     const asyncSyncStart = await httpRequest({
