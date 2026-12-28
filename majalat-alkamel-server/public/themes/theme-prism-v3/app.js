@@ -2,8 +2,12 @@
   'use strict';
 
   const THEME_ID = 'theme-prism-v3';
-  const ROUTE_CACHE_TTL_MS = 30000;
-  const ROUTE_CACHE_MAX = 36;
+  const ROUTE_CACHE_TTL_MS = 120000;
+  const ROUTE_CACHE_MAX = 64;
+  const API_DEFAULT_TIMEOUT_MS = 8500;
+  const BROWSE_SESSION_CACHE_KEY = 'alkamel_pr_browse_cache_v1';
+  const BROWSE_SESSION_TTL_MS = 300000;
+  const POSTER_CACHE_NAME = 'alkamel-prism-posters-v1';
   const HOME_SNAPSHOT_KEY = 'alkamel_pr_home_snapshot_v2';
   const HOME_SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
   const ANN_TOUCH_STORAGE_KEY = 'alkamel_pr_ann_touch_v1';
@@ -82,10 +86,15 @@
     },
     playerCleanup: null,
     browseAbort: null,
+    browseSeq: 0,
+    browseInFlightKey: '',
+    browseSlowTimer: null,
+    browseBgRetryTimer: null,
     capsuleAutoCleanup: null,
     homeShelves: [],
     cacheVersion: 0,
     lastCacheCheckAt: 0,
+    cacheCheckInFlight: false,
     flushDeferredCatalogRefresh: null,
     renderSigs: {
       stories: '',
@@ -149,8 +158,42 @@
     return '🎞️';
   }
 
+  function resolveAssetUrl(rawUrl) {
+    const s = String(rawUrl || '').trim();
+    if (!s) return '';
+    if (s.startsWith('data:') || s.startsWith('blob:') || /^https?:\/\//i.test(s) || s.startsWith('/')) {
+      return s;
+    }
+    if (/^(uploads|posters|api|assets|themes)\//i.test(s)) {
+      return `/${s}`;
+    }
+    return `/${s.replace(/^\.\/+/, '')}`;
+  }
+
   function getItemPoster(item) {
-    return item?.posterUrl || item?.thumbnailUrl || item?.imageUrl || item?.coverUrl || FALLBACK_POSTER_SVG;
+    const raw = item?.posterUrl || item?.thumbnailUrl || item?.imageUrl || item?.coverUrl || '';
+    return resolveAssetUrl(raw) || FALLBACK_POSTER_SVG;
+  }
+
+  function getSectionPosterCandidates(sec) {
+    if (!sec || typeof sec !== 'object') return [];
+    const seen = new Set();
+    const out = [];
+    const pushUrl = (raw) => {
+      const resolved = resolveAssetUrl(raw);
+      if (!resolved || resolved === FALLBACK_POSTER_SVG || seen.has(resolved)) return;
+      seen.add(resolved);
+      out.push(resolved);
+    };
+    pushUrl(sec.posterUrl);
+    if (Array.isArray(sec.collagePosters)) {
+      for (const cp of sec.collagePosters.slice(0, 2)) pushUrl(cp);
+    }
+    if (sec.id !== undefined && sec.id !== null && String(sec.id).trim() !== '') {
+      const ver = Math.max(1, Number(state.cacheVersion || 1));
+      pushUrl(`/api/section-poster/${encodeURIComponent(sec.id)}?fallback=1&v=${ver}`);
+    }
+    return out;
   }
 
   function getItemTypeLabel(item) {
@@ -190,28 +233,48 @@
     return items.map((it) => `${it.id}:${getItemPoster(it)}:${it.views || 0}:${it.isFavorite ? 1 : 0}`).join('|');
   }
 
-  function preloadImageUrls(urls) {
+  function warmPosterCacheStorage(urls) {
+    if (!Array.isArray(urls) || !urls.length) return;
+    if (typeof window === 'undefined' || !window.caches || typeof window.caches.open !== 'function') return;
+    const clean = urls.filter((u) => u && !u.startsWith('data:') && u.startsWith('/')).slice(0, 12);
+    if (!clean.length) return;
+    window.caches.open(POSTER_CACHE_NAME).then((cache) => {
+      for (const u of clean) {
+        cache.match(u).then((hit) => {
+          if (!hit) cache.add(u).catch(() => {});
+        }).catch(() => {});
+      }
+    }).catch(() => {});
+  }
+
+  function preloadImageUrls(urls, { maxCount = 12, cacheWarm = false } = {}) {
     if (!Array.isArray(urls)) return;
+    const queued = [];
     for (const raw of urls) {
-      const u = String(raw || '').trim();
+      if (queued.length >= maxCount) break;
+      const u = resolveAssetUrl(raw);
       if (!u || u.startsWith('data:') || preloadedImageUrls.has(u)) continue;
       preloadedImageUrls.add(u);
+      queued.push(u);
       try {
         const img = new Image();
         img.decoding = 'async';
         img.src = u;
       } catch (_e) {}
     }
+    if (cacheWarm && queued.length) {
+      warmPosterCacheStorage(queued);
+    }
   }
 
   function preloadSectionImages(sections) {
     if (!Array.isArray(sections) || !sections.length) return;
     const urls = [];
-    for (const sec of sections) {
-      const p = sec?.posterUrl || sec?.collagePosters?.[0] || '';
-      if (p) urls.push(p);
+    for (const sec of sections.slice(0, 12)) {
+      const candidates = getSectionPosterCandidates(sec);
+      if (candidates[0]) urls.push(candidates[0]);
     }
-    preloadImageUrls(urls);
+    preloadImageUrls(urls, { maxCount: 12, cacheWarm: true });
   }
 
   function compactSnapshotItem(it) {
@@ -326,22 +389,41 @@
     rootEl.querySelectorAll('img').forEach((img) => {
       if (img.dataset.prBound) return;
       img.dataset.prBound = '1';
-      const origSrc = img.getAttribute('src') || '';
+      const fallbackQueue = String(img.dataset.fallbacks || '')
+        .split('|')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const fallbackMode = String(img.dataset.fallbackMode || '');
+      const markLoaded = () => {
+        if (img.naturalWidth > 0) {
+          img.classList.add('is-loaded');
+        }
+      };
       const handleBroken = () => {
-        if (!origSrc || origSrc === FALLBACK_POSTER_SVG) return;
-        if (!img.dataset.prRetried) {
-          img.dataset.prRetried = '1';
-          const sep = origSrc.includes('?') ? '&' : '?';
-          setTimeout(() => {
-            img.src = `${origSrc}${sep}r=${Date.now()}`;
-          }, 220);
+        const nextUrl = fallbackQueue.shift();
+        if (nextUrl && img.getAttribute('src') !== nextUrl) {
+          img.src = nextUrl;
           return;
         }
-        if (img.src !== FALLBACK_POSTER_SVG) img.src = FALLBACK_POSTER_SVG;
+        if (fallbackMode === 'emblem') {
+          img.classList.remove('is-loaded');
+          img.style.display = 'none';
+          return;
+        }
+        const curSrc = img.getAttribute('src') || '';
+        if (curSrc && curSrc !== FALLBACK_POSTER_SVG) {
+          img.src = FALLBACK_POSTER_SVG;
+        }
+        img.classList.add('is-loaded');
       };
+      img.addEventListener('load', markLoaded);
       img.addEventListener('error', handleBroken);
-      if (img.complete && img.naturalWidth === 0 && origSrc && origSrc !== FALLBACK_POSTER_SVG) {
-        handleBroken();
+      if (img.complete) {
+        if (img.naturalWidth > 0) {
+          markLoaded();
+        } else {
+          handleBroken();
+        }
       }
     });
   }
@@ -356,10 +438,65 @@
     toastTimer = setTimeout(() => el.classList.add('pr-hidden'), 2600);
   }
 
-  function peekRouteCache(url) {
+  function peekRouteCacheEntry(url) {
     const hit = routeCache.get(url);
-    if (hit && Date.now() - hit.ts < ROUTE_CACHE_TTL_MS) return hit.data;
+    if (hit && Date.now() - hit.ts < ROUTE_CACHE_TTL_MS) return hit;
     return null;
+  }
+
+  function peekRouteCache(url) {
+    const hit = peekRouteCacheEntry(url);
+    return hit ? hit.data : null;
+  }
+
+  function readBrowseSessionStore() {
+    try {
+      const raw = sessionStorage.getItem(BROWSE_SESSION_CACHE_KEY);
+      if (!raw) return { version: state.cacheVersion || 0, entries: {} };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || !parsed.entries || typeof parsed.entries !== 'object') {
+        return { version: state.cacheVersion || 0, entries: {} };
+      }
+      if (state.cacheVersion > 0 && Number(parsed.version || 0) !== state.cacheVersion) {
+        return { version: state.cacheVersion, entries: {} };
+      }
+      return parsed;
+    } catch (_e) {
+      return { version: state.cacheVersion || 0, entries: {} };
+    }
+  }
+
+  function readBrowseSessionCache(url) {
+    try {
+      const store = readBrowseSessionStore();
+      const entry = store.entries[url];
+      if (!entry || !entry.data || !Array.isArray(entry.data.items)) return null;
+      if (Date.now() - Number(entry.ts || 0) > BROWSE_SESSION_TTL_MS) return null;
+      return entry;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function writeBrowseSessionCache(url, data) {
+    try {
+      if (!url || !data || !Array.isArray(data.items)) return;
+      const store = readBrowseSessionStore();
+      store.version = state.cacheVersion || store.version || 0;
+      store.entries[url] = { ts: Date.now(), data };
+      const keys = Object.keys(store.entries);
+      if (keys.length > 16) {
+        keys.sort((a, b) => Number(store.entries[b]?.ts || 0) - Number(store.entries[a]?.ts || 0));
+        const trimmed = {};
+        for (const k of keys.slice(0, 16)) trimmed[k] = store.entries[k];
+        store.entries = trimmed;
+      }
+      sessionStorage.setItem(BROWSE_SESSION_CACHE_KEY, JSON.stringify(store));
+    } catch (_e) {}
+  }
+
+  function clearBrowseSessionCache() {
+    try { sessionStorage.removeItem(BROWSE_SESSION_CACHE_KEY); } catch (_e) {}
   }
 
   function formatTimeMMSS(sec) {
@@ -444,7 +581,7 @@
     return isFav ? 'المفضلة ❤️' : 'المفضلة 🤍';
   }
 
-  async function apiGet(url, { useCache = false, signal } = {}) {
+  async function apiGet(url, { useCache = false, signal, timeoutMs = API_DEFAULT_TIMEOUT_MS } = {}) {
     if (useCache) {
       const hit = peekRouteCache(url);
       if (hit) return hit;
@@ -453,32 +590,69 @@
       }
     }
     const runFetch = (async () => {
-      const res = await fetch(url, {
-        credentials: 'same-origin',
-        cache: useCache ? 'default' : 'no-store',
-        headers: { 'X-Device-Id': DEVICE_ID },
-        signal
-      });
-      if (!res.ok) {
-        let serverMsg = '';
-        try {
-          const errJson = await res.json();
-          serverMsg = String(errJson?.message || errJson?.error || '').trim();
-        } catch (_e) {}
-        const err = new Error(serverMsg || `HTTP ${res.status}`);
-        err.status = res.status;
-        err.serverMessage = serverMsg;
-        throw err;
-      }
-      const data = await res.json();
-      if (useCache) {
-        routeCache.set(url, { ts: Date.now(), data });
-        if (routeCache.size > ROUTE_CACHE_MAX) {
-          const oldestKey = routeCache.keys().next().value;
-          if (oldestKey) routeCache.delete(oldestKey);
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      let timedOut = false;
+      let timeoutHandle = null;
+      const onExternalAbort = () => {
+        if (ctrl) {
+          try { ctrl.abort(); } catch (_e) {}
+        }
+      };
+      if (signal && ctrl) {
+        if (signal.aborted) {
+          ctrl.abort();
+        } else {
+          signal.addEventListener('abort', onExternalAbort, { once: true });
         }
       }
-      return data;
+      if (ctrl && Number(timeoutMs) > 0) {
+        timeoutHandle = setTimeout(() => {
+          timedOut = true;
+          try { ctrl.abort(); } catch (_e) {}
+        }, Number(timeoutMs));
+      }
+
+      try {
+        const res = await fetch(url, {
+          credentials: 'same-origin',
+          cache: useCache ? 'default' : 'no-store',
+          headers: { 'X-Device-Id': DEVICE_ID },
+          signal: ctrl ? ctrl.signal : signal
+        });
+        if (!res.ok) {
+          let serverMsg = '';
+          try {
+            const errJson = await res.json();
+            serverMsg = String(errJson?.message || errJson?.error || '').trim();
+          } catch (_e) {}
+          const err = new Error(serverMsg || `HTTP ${res.status}`);
+          err.status = res.status;
+          err.serverMessage = serverMsg;
+          throw err;
+        }
+        const data = await res.json();
+        if (useCache) {
+          routeCache.set(url, { ts: Date.now(), data });
+          if (routeCache.size > ROUTE_CACHE_MAX) {
+            const oldestKey = routeCache.keys().next().value;
+            if (oldestKey) routeCache.delete(oldestKey);
+          }
+        }
+        return data;
+      } catch (err) {
+        if (timedOut) {
+          const tErr = new Error('انتهت مهلة تحميل المحتوى — اضغط إعادة المحاولة.');
+          tErr.isTimeout = true;
+          tErr.serverMessage = tErr.message;
+          throw tErr;
+        }
+        throw err;
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+        if (signal && ctrl) {
+          try { signal.removeEventListener('abort', onExternalAbort); } catch (_e) {}
+        }
+      }
     })();
 
     if (useCache && !signal) {
@@ -702,7 +876,29 @@
     $('prSearchView')?.classList.toggle('pr-hidden', viewName !== 'search');
   }
 
+  function cancelPendingBrowseWork() {
+    state.browseSeq += 1;
+    state.browseInFlightKey = '';
+    if (state.browseSlowTimer) {
+      clearTimeout(state.browseSlowTimer);
+      state.browseSlowTimer = null;
+    }
+    if (state.browseBgRetryTimer) {
+      clearTimeout(state.browseBgRetryTimer);
+      state.browseBgRetryTimer = null;
+    }
+    if (state.browseAbort) {
+      try { state.browseAbort.abort(); } catch (_e) {}
+      state.browseAbort = null;
+    }
+  }
+
   function goHome({ fromHistory = false, scrollY = null } = {}) {
+    if (!fromHistory && state.currentRoute.view === 'home' && !state.overlayStack.length) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    cancelPendingBrowseWork();
     closeAllOverlaysSilently();
     showView('home');
     setActiveBottomTab('home');
@@ -718,6 +914,11 @@
   }
 
   function openSectionsDirectory({ fromHistory = false, scrollY = 0 } = {}) {
+    if (!fromHistory && state.currentRoute.view === 'sections' && !state.overlayStack.length) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    cancelPendingBrowseWork();
     closeAllOverlaysSilently();
     renderSectionsDirectory();
     showView('sections');
@@ -729,6 +930,7 @@
   }
 
   function openSearchView(initialQuery = '', { fromHistory = false } = {}) {
+    cancelPendingBrowseWork();
     closeAllOverlaysSilently();
     showView('search');
     setActiveBottomTab('search');
@@ -763,11 +965,16 @@
     track.innerHTML = realSections.map((sec, idx) => {
       const title = getSectionTitle(sec);
       const ringClass = STORY_RING_CLASSES[idx % STORY_RING_CLASSES.length];
-      const sectionPoster = sec?.posterUrl || sec?.collagePosters?.[0] || '';
+      const candidates = getSectionPosterCandidates(sec);
+      const primaryPoster = candidates[0] || '';
+      const fallbackList = candidates.slice(1).join('|');
       const emblem = getSectionIcon(sec);
+      const imgLoadAttrs = idx < 6
+        ? 'width="60" height="60" loading="eager" fetchpriority="high" decoding="async"'
+        : 'width="60" height="60" loading="lazy" decoding="async"';
 
-      const innerMarkup = sectionPoster
-        ? `<img src="${esc(sectionPoster)}" alt="${esc(title)}" class="pr-story-img" width="60" height="60" loading="eager" fetchpriority="high" decoding="async" />`
+      const innerMarkup = primaryPoster
+        ? `<span class="pr-story-emblem" aria-hidden="true">${emblem}</span><img src="${esc(primaryPoster)}" data-fallbacks="${esc(fallbackList)}" data-fallback-mode="emblem" alt="${esc(title)}" class="pr-story-img" ${imgLoadAttrs} />`
         : `<span class="pr-story-emblem" aria-hidden="true">${emblem}</span>`;
 
       return `
@@ -862,7 +1069,7 @@
       return `
         <article class="pr-hero-slide" data-slide-index="${idx}" data-item-id="${esc(item.id)}">
           ${poster !== FALLBACK_POSTER_SVG
-            ? `<img src="${esc(poster)}" alt="${esc(item.title || '')}" class="pr-hero-bg" width="640" height="360" ${idx < 2 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} decoding="async" />`
+            ? `<img src="${esc(poster)}" alt="${esc(item.title || '')}" class="pr-hero-bg" width="640" height="360" ${idx === 0 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} decoding="async" />`
             : '<div class="pr-hero-bg-fallback" aria-hidden="true"></div>'}
           <div class="pr-hero-scrim" aria-hidden="true"></div>
           <div class="pr-hero-body">
@@ -1033,9 +1240,10 @@
       const safeIdx = ((idx % pb.slides.length) + pb.slides.length) % pb.slides.length;
       pb.activeIdx = safeIdx;
       const slide = pb.slides[safeIdx];
+      const slideImg = resolveAssetUrl(slide.imageUrl || '');
       stage.innerHTML = `
         <button type="button" class="pr-promo-slide" data-promo-url="${esc(slide.targetUrl || '')}">
-          <img src="${esc(slide.imageUrl || '')}" alt="${esc(slide.title || 'إعلان استراحة الكامل')}" loading="eager" decoding="async" />
+          <img src="${esc(slideImg)}" alt="${esc(slide.title || 'إعلان استراحة الكامل')}" width="640" height="360" ${safeIdx === 0 ? 'loading="eager"' : 'loading="lazy"'} decoding="async" />
           ${(slide.title || slide.subtitle) ? `
             <div class="pr-promo-caption">
               ${slide.title ? `<div class="pr-promo-caption-title">${esc(slide.title)}</div>` : ''}
@@ -1145,10 +1353,13 @@
     grid.innerHTML = state.sections.map((sec, i) => {
       const title = getSectionTitle(sec);
       const cnt = Number(sec.itemsCount || sec.itemCount || sec.totalItems || 0);
-      const secPoster = sec?.posterUrl || sec?.collagePosters?.[0] || '';
-      const visualHtml = secPoster
-        ? `<img src="${esc(secPoster)}" alt="${esc(title)}" class="pr-section-dir-thumb" width="56" height="56" loading="eager" decoding="async" />`
-        : `<span class="pr-section-dir-icon" aria-hidden="true">${getSectionIcon(sec)}</span>`;
+      const candidates = getSectionPosterCandidates(sec);
+      const primaryPoster = candidates[0] || '';
+      const fallbackList = candidates.slice(1).join('|');
+      const emblem = getSectionIcon(sec);
+      const visualHtml = primaryPoster
+        ? `<span class="pr-section-dir-visual"><span class="pr-section-dir-icon" aria-hidden="true">${emblem}</span><img src="${esc(primaryPoster)}" data-fallbacks="${esc(fallbackList)}" data-fallback-mode="emblem" alt="${esc(title)}" class="pr-section-dir-thumb" width="56" height="56" loading="lazy" decoding="async" /></span>`
+        : `<span class="pr-section-dir-visual"><span class="pr-section-dir-icon" aria-hidden="true">${emblem}</span></span>`;
       return `
         <button type="button" class="pr-section-dir-card pr-cap-${i % 6}" data-open-section="${esc(sec.id)}" data-section-title="${esc(title)}">
           ${visualHtml}
@@ -1163,11 +1374,13 @@
   // =========================================================================
   // 4. Exclusive Series ("🔥 حصري المسلسلات") & Exclusive Movies ("🎬 حصري الأفلام")
   // =========================================================================
-  function buildMediaCardHtml(item, { showNewBadge = true, eager = false, lastWatchedEntry = null, showLastWatchedToggle = false, seriesParentId = null, seriesSectionId = null } = {}) {
+  function buildMediaCardHtml(item, { showNewBadge = true, lastWatchedEntry = null, showLastWatchedToggle = false, seriesParentId = null, seriesSectionId = null } = {}) {
     const isSectionCard = item.kind === 'section';
+    const sectionCandidates = isSectionCard ? getSectionPosterCandidates({ ...item, id: item.sectionId || item.id }) : [];
     const poster = isSectionCard
-      ? (item.posterUrl || item.collagePosters?.[0] || FALLBACK_POSTER_SVG)
+      ? (sectionCandidates[0] || FALLBACK_POSTER_SVG)
       : getItemPoster(item);
+    const fallbackList = isSectionCard ? sectionCandidates.slice(1).join('|') : '';
     const title = item.title || item.name || (isSectionCard ? 'قسم' : 'عنصر');
     const typeLabel = isSectionCard ? (item.sectionTypeLabel || 'قسم') : (item.badgeLabel || getItemTypeLabel(item));
     const views = Number(item.totalViews ?? item.views ?? 0);
@@ -1200,15 +1413,12 @@
       ? `data-open-section="${esc(item.sectionId || item.id)}" data-section-title="${esc(title)}"`
       : `data-open-item="${esc(item.id)}" data-item-type="${esc(item.type || '')}" data-item-title="${esc(title)}"`;
 
-    const useEager = Boolean(eager || isSectionCard);
-    const imgLoadAttrs = useEager
-      ? 'width="160" height="240" loading="eager" fetchpriority="high" decoding="async"'
-      : 'width="160" height="240" loading="lazy" decoding="async"';
+    const imgLoadAttrs = 'width="160" height="240" loading="lazy" decoding="async"';
 
     const cardHtml = `
       <button type="button" class="pr-media-card ${isLastWatched ? 'is-last-watched' : ''}" ${dataAttrs}>
         <div class="pr-card-poster-wrap">
-          <img src="${esc(poster)}" alt="${esc(title)}" class="pr-card-poster" ${imgLoadAttrs} />
+          <img src="${esc(poster)}" ${fallbackList ? `data-fallbacks="${esc(fallbackList)}"` : ''} alt="${esc(title)}" class="pr-card-poster" ${imgLoadAttrs} />
           <div class="pr-card-top-badges">
             ${isLastWatched
               ? `<span class="pr-card-last-watched-tag">آخر مشاهدة ✓${lwTimeText ? ` • ${esc(lwTimeText)}` : ''}</span>`
@@ -1467,12 +1677,77 @@
     bindFallbackImages(grid);
   }
 
-  async function openBrowse({ sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false, fromHistory = false, scrollY = 0, forceRefresh = false, backgroundRefresh = false } = {}) {
-    if (state.browseAbort) {
-      try { state.browseAbort.abort(); } catch (_e) {}
-    }
-    state.browseAbort = new AbortController();
+  function renderBrowseData(data, { sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false, forceRefresh = false } = {}) {
+    const rawItems = Array.isArray(data?.items) ? data.items : [];
+    const items = filter === 'most_viewed_titles'
+      ? rawItems.filter(isSeriesOrMovieTitle)
+      : (filter === 'exclusive_series'
+        ? rawItems.filter(isSeriesTitle)
+        : (filter === 'exclusive_movies' ? rawItems.filter(isMovieTitle) : rawItems));
 
+    const resolvedTitle = data?.title || data?.section?.title || data?.section?.name || data?.folder?.title || title || 'تصفح';
+    const nextItems = append ? state.browseCtx.items.concat(items) : items;
+    const totalCount = Number(data?.counts?.total ?? data?.pagination?.totalItems ?? data?.total ?? nextItems.length);
+    const hasMore = Boolean(data?.pagination?.hasMore ?? data?.hasMore ?? (totalCount > nextItems.length));
+    const resolvedSectionId = sectionId || data?.section?.id || data?.folder?.sectionId || null;
+    const showLw = (Boolean(itemId) && nextItems.some((it) => it && it.kind !== 'section' && it.type !== 'folder'))
+      || (Boolean(resolvedSectionId) && nextItems.filter((it) => it && it.kind !== 'section' && it.type !== 'folder').length >= 2);
+    const lwEntry = showLw ? getLastWatchedForSeries(itemId, resolvedSectionId) : null;
+    const nextSig = `${buildBrowseSignature(nextItems)}::${lwEntry ? `${lwEntry.episodeId}:${lwEntry.positionSeconds || 0}` : ''}`;
+    const isIdentical = !append && !forceRefresh && nextSig && nextSig === state.browseCtx.signature && $('prBrowseGrid')?.children.length === nextItems.length;
+
+    state.browseCtx = {
+      sectionId: resolvedSectionId,
+      itemId,
+      filter,
+      title: resolvedTitle,
+      page,
+      hasMore,
+      items: nextItems,
+      breadcrumbs: Array.isArray(data?.breadcrumbs) ? data.breadcrumbs : [],
+      parentTarget: data?.parentTarget || null,
+      signature: nextSig
+    };
+
+    $('prBrowseTitle').textContent = resolvedTitle;
+    $('prBrowseCount').textContent = `${totalCount} عنصر`;
+    renderBreadcrumbs(state.browseCtx.breadcrumbs);
+    renderLastWatchedBanner();
+
+    const cardOpts = {
+      lastWatchedEntry: lwEntry,
+      showLastWatchedToggle: showLw,
+      seriesParentId: itemId,
+      seriesSectionId: resolvedSectionId
+    };
+
+    const grid = $('prBrowseGrid');
+    if (!nextItems.length) {
+      if (data?.syncingInBackground) {
+        grid.innerHTML = `
+          <div class="pr-error-box is-syncing">
+            <div class="pr-error-msg">جاري فهرسة محتوى المجلد في الخلفية — سيظهر المحتوى تلقائياً خلال ثوانٍ.</div>
+            <button type="button" class="pr-btn-watch" data-retry-browse="1">إعادة المحاولة الآن</button>
+          </div>
+        `;
+      } else {
+        grid.innerHTML = `<div class="pr-empty-note">${filter === 'favorites' ? 'قائمة المفضلة فارغة حالياً — اضغط «المفضلة ❤️» على أي عرض لإضافته.' : 'لا توجد عناصر متاحة في هذا القسم حالياً.'}</div>`;
+      }
+    } else if (append) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = items.map((it) => buildMediaCardHtml(it, cardOpts)).join('');
+      const frag = document.createDocumentFragment();
+      while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+      grid.appendChild(frag);
+    } else if (!isIdentical) {
+      grid.innerHTML = nextItems.map((it) => buildMediaCardHtml(it, cardOpts)).join('');
+    }
+    bindFallbackImages(grid);
+    $('prBrowseMoreWrap')?.classList.toggle('pr-hidden', !state.browseCtx.hasMore);
+    return { nextItems, syncingInBackground: Boolean(data?.syncingInBackground) };
+  }
+
+  async function openBrowse({ sectionId = null, itemId = null, filter = '', title = '', page = 1, append = false, fromHistory = false, scrollY = 0, forceRefresh = false, backgroundRefresh = false } = {}) {
     const queryParts = [];
     if (itemId) queryParts.push(`itemId=${encodeURIComponent(String(itemId))}`);
     else if (sectionId) queryParts.push(`sectionId=${encodeURIComponent(String(sectionId))}`);
@@ -1481,107 +1756,138 @@
     queryParts.push('limit=24');
 
     const reqUrl = `/api/library/browse?${queryParts.join('&')}`;
+    const browseKey = `${sectionId || ''}|${itemId || ''}|${filter || ''}|${page}`;
     const route = { view: 'browse', sectionId, itemId, filter, title: title || 'تصفح', q: '' };
+
+    // Prevent duplicate concurrent fetches when user taps the same folder/section rapidly
+    if (!append && !forceRefresh && !backgroundRefresh && state.browseInFlightKey === browseKey) {
+      return;
+    }
+
+    const reqSeq = ++state.browseSeq;
+    state.browseInFlightKey = browseKey;
+    if (state.browseSlowTimer) {
+      clearTimeout(state.browseSlowTimer);
+      state.browseSlowTimer = null;
+    }
+    if (state.browseBgRetryTimer) {
+      clearTimeout(state.browseBgRetryTimer);
+      state.browseBgRetryTimer = null;
+    }
+    if (state.browseAbort) {
+      try { state.browseAbort.abort(); } catch (_e) {}
+    }
+    state.browseAbort = new AbortController();
+
+    const canUseCache = !forceRefresh && page === 1 && !append && filter !== 'favorites';
+    const memHit = canUseCache ? peekRouteCacheEntry(reqUrl) : null;
+    const sessHit = (!memHit && canUseCache) ? readBrowseSessionCache(reqUrl) : null;
+    const cachedEntry = memHit || sessHit;
+    const hasCachedInstant = Boolean(cachedEntry && cachedEntry.data && Array.isArray(cachedEntry.data.items));
+    const isCacheFresh = Boolean(hasCachedInstant && (Date.now() - Number(cachedEntry.ts || 0) < 45000));
 
     if (!append && !backgroundRefresh) {
       closeAllOverlaysSilently({ includePlayer: false });
       showView('browse');
       setActiveBottomTab(filter === 'favorites' ? 'favorites' : (sectionId ? 'sections' : 'home'));
-      if (!fromHistory) pushRouteHistory(route);
-      else state.currentRoute = route;
+      if (!fromHistory && buildHash(state.currentRoute) !== buildHash(route)) {
+        pushRouteHistory(route);
+      } else {
+        state.currentRoute = route;
+      }
       $('prBrowseTitle').textContent = title || 'تصفح';
       $('prBrowseCount').textContent = '';
       $('prLastWatchedBanner')?.classList.add('pr-hidden');
-      if (forceRefresh || !peekRouteCache(reqUrl)) {
-        $('prBrowseGrid').innerHTML = '<div class="pr-empty-note">جاري التحميل...</div>';
-        state.browseCtx.signature = '';
-      }
       $('prBrowseMoreWrap')?.classList.add('pr-hidden');
+
+      if (hasCachedInstant) {
+        renderBrowseData(cachedEntry.data, { sectionId, itemId, filter, title, page, append: false, forceRefresh: false });
+      } else {
+        state.browseCtx.signature = '';
+        $('prBrowseGrid').innerHTML = `
+          <div class="pr-loading-note" id="prBrowseLoadingNote">
+            <span>جاري التحميل...</span>
+            <div class="pr-loading-slow-actions pr-hidden" id="prBrowseSlowRetry">
+              <button type="button" class="pr-btn-watch" data-retry-browse="1">إعادة المحاولة</button>
+            </div>
+          </div>
+        `;
+        state.browseSlowTimer = setTimeout(() => {
+          if (reqSeq !== state.browseSeq) return;
+          const slowBox = $('prBrowseSlowRetry');
+          if (slowBox) slowBox.classList.remove('pr-hidden');
+        }, 3500);
+      }
       restoreScroll(fromHistory ? (scrollY || state.scrollByHash.get(buildHash(route)) || 0) : 0);
+    }
+
+    // Fresh cache hit: zero network delay, instant 0ms response!
+    if (isCacheFresh && !backgroundRefresh) {
+      state.browseInFlightKey = '';
+      if (sectionId && page === 1 && !append) {
+        apiMutate(`/api/library/section/${encodeURIComponent(sectionId)}/view`, 'POST', {}).catch(() => {});
+      }
+      return;
     }
 
     try {
       const data = await apiGet(reqUrl, {
-        useCache: !forceRefresh && page === 1 && filter !== 'favorites',
-        signal: state.browseAbort.signal
+        useCache: !forceRefresh && page === 1 && filter !== 'favorites' && !hasCachedInstant,
+        signal: state.browseAbort.signal,
+        timeoutMs: API_DEFAULT_TIMEOUT_MS
       });
+      if (reqSeq !== state.browseSeq) return;
       if (!data || !Array.isArray(data.items)) {
         throw new Error('استجابة غير مكتملة من الخادم.');
       }
-      const rawItems = data.items;
-      const items = filter === 'most_viewed_titles'
-        ? rawItems.filter(isSeriesOrMovieTitle)
-        : (filter === 'exclusive_series'
-          ? rawItems.filter(isSeriesTitle)
-          : (filter === 'exclusive_movies' ? rawItems.filter(isMovieTitle) : rawItems));
+      if (page === 1 && !append && filter !== 'favorites') {
+        routeCache.set(reqUrl, { ts: Date.now(), data });
+        writeBrowseSessionCache(reqUrl, data);
+      }
 
-      const resolvedTitle = data.title || data.section?.title || data.section?.name || data.folder?.title || title || 'تصفح';
-      const nextItems = append ? state.browseCtx.items.concat(items) : items;
-      const totalCount = Number(data.counts?.total ?? data.pagination?.totalItems ?? data.total ?? nextItems.length);
-      const hasMore = Boolean(data.pagination?.hasMore ?? data.hasMore ?? (totalCount > nextItems.length));
-      const resolvedSectionId = sectionId || data.section?.id || data.folder?.sectionId || null;
-      const showLw = (Boolean(itemId) && nextItems.some((it) => it && it.kind !== 'section' && it.type !== 'folder'))
-        || (Boolean(resolvedSectionId) && nextItems.filter((it) => it && it.kind !== 'section' && it.type !== 'folder').length >= 2);
-      const lwEntry = showLw ? getLastWatchedForSeries(itemId, resolvedSectionId) : null;
-      const nextSig = `${buildBrowseSignature(nextItems)}::${lwEntry ? `${lwEntry.episodeId}:${lwEntry.positionSeconds || 0}` : ''}`;
-      const isIdentical = !append && !forceRefresh && nextSig && nextSig === state.browseCtx.signature && $('prBrowseGrid')?.children.length === nextItems.length;
-
-      state.browseCtx = {
-        sectionId: resolvedSectionId,
+      const { nextItems, syncingInBackground } = renderBrowseData(data, {
+        sectionId,
         itemId,
         filter,
-        title: resolvedTitle,
+        title,
         page,
-        hasMore,
-        items: nextItems,
-        breadcrumbs: Array.isArray(data.breadcrumbs) ? data.breadcrumbs : [],
-        parentTarget: data.parentTarget || null,
-        signature: nextSig
-      };
+        append,
+        forceRefresh
+      });
 
-      $('prBrowseTitle').textContent = resolvedTitle;
-      $('prBrowseCount').textContent = `${totalCount} عنصر`;
-      renderBreadcrumbs(state.browseCtx.breadcrumbs);
-      renderLastWatchedBanner();
-
-      const cardOpts = {
-        lastWatchedEntry: lwEntry,
-        showLastWatchedToggle: showLw,
-        seriesParentId: itemId,
-        seriesSectionId: resolvedSectionId
-      };
-
-      const grid = $('prBrowseGrid');
-      if (!nextItems.length) {
-        grid.innerHTML = `<div class="pr-empty-note">${filter === 'favorites' ? 'قائمة المفضلة فارغة حالياً — اضغط «المفضلة ❤️» على أي عرض لإضافته.' : 'لا توجد عناصر متاحة في هذا القسم حالياً.'}</div>`;
-      } else if (append) {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = items.map((it) => buildMediaCardHtml(it, cardOpts)).join('');
-        const frag = document.createDocumentFragment();
-        while (tmp.firstChild) frag.appendChild(tmp.firstChild);
-        grid.appendChild(frag);
-      } else if (!isIdentical) {
-        grid.innerHTML = nextItems.map((it, idx) => buildMediaCardHtml(it, { ...cardOpts, eager: idx < 12 })).join('');
+      if (syncingInBackground && nextItems.length === 0 && !append) {
+        state.browseBgRetryTimer = setTimeout(() => {
+          if (reqSeq !== state.browseSeq || document.hidden || isAnyMediaPlayerOpen()) return;
+          openBrowse({ sectionId, itemId, filter, title, page: 1, append: false, fromHistory: true, forceRefresh: true, backgroundRefresh: true });
+        }, 3500);
       }
-      bindFallbackImages(grid);
 
-      $('prBrowseMoreWrap')?.classList.toggle('pr-hidden', !state.browseCtx.hasMore);
-
-      if (sectionId && page === 1 && !append) {
+      if (sectionId && page === 1 && !append && !backgroundRefresh) {
         apiMutate(`/api/library/section/${encodeURIComponent(sectionId)}/view`, 'POST', {}).catch(() => {});
       }
     } catch (err) {
+      if (reqSeq !== state.browseSeq) return;
       if (err && err.name === 'AbortError') return;
+      // Keep cached cards visible on silent background revalidation failures
+      if (hasCachedInstant && !forceRefresh) return;
       const reason = String(err?.serverMessage || err?.message || '').trim();
       const detail = reason && !/^HTTP \d+$/i.test(reason)
         ? reason
-        : 'تعذر الاتصال بالخادم أو لم يتم العثور على مسار القسم.';
+        : 'تعذر الاتصال بالخادم أو تأخرت استجابة القسم.';
       $('prBrowseGrid').innerHTML = `
         <div class="pr-error-box">
           <div class="pr-error-msg">تعذر تحميل المحتوى: ${esc(detail)}</div>
           <button type="button" class="pr-btn-watch" data-retry-browse="1">إعادة المحاولة</button>
         </div>
       `;
+    } finally {
+      if (reqSeq === state.browseSeq) {
+        state.browseInFlightKey = '';
+        if (state.browseSlowTimer) {
+          clearTimeout(state.browseSlowTimer);
+          state.browseSlowTimer = null;
+        }
+      }
     }
   }
 
@@ -3227,23 +3533,19 @@
       if (state.homeShelves.length) renderHomeShelvesFromData(state.homeShelves);
     }
 
-    // 2) Fire critical & secondary API requests concurrently with fresh no-store network reads
-    // so newly added movies, series, and episodes always appear immediately without stale browser cache
-    const cfgPromise = apiGet('/api/public/config').catch(() => ({}));
-    const secPromise = apiGet('/api/library/sections', { useCache: false }).catch(() => ({ sections: [] }));
-    const exSeriesPromise = apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false }).catch(() => ({ items: [] }));
-    const exMoviesPromise = apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false }).catch(() => ({ items: [] }));
-    const featPromise = apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false }).catch(() => ({ items: [] }));
-    const livePromise = apiGet('/api/live', { useCache: false }).catch(() => ({ channels: [] }));
-    const favPromise = apiGet('/api/favorites').catch(() => ({ items: [] }));
-    const progPromise = apiGet('/api/playback/progress').catch(() => ({ items: [] }));
-    const notifPromise = apiGet('/api/notifications/bootstrap').catch(() => ({ notifications: [], unreadCount: 0, announcements: [] }));
+    // 2) Gentle 2-wave bootstrap so mobile HTTP/1.1's 6-connection limit is never saturated
+    // Wave 1 (Critical): site config, main sections, exclusive series & movies
+    const cfgPromise = apiGet('/api/public/config', { timeoutMs: 7000 }).catch(() => ({}));
+    const secPromise = apiGet('/api/library/sections', { useCache: false, timeoutMs: 7000 }).catch(() => ({ sections: [] }));
+    const exSeriesPromise = apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false, timeoutMs: 8500 }).catch(() => ({ items: [] }));
+    const exMoviesPromise = apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false, timeoutMs: 8500 }).catch(() => ({ items: [] }));
 
     // Paint main sections & preload their posters IMMEDIATELY when /api/library/sections resolves
     const [cfg, secRes] = await Promise.all([cfgPromise, secPromise]);
     const liveCacheVersion = Number(cfg?.cacheVersion || secRes?.cacheVersion || 0);
     if (liveCacheVersion > 0 && liveCacheVersion !== state.cacheVersion) {
       routeCache.clear();
+      clearBrowseSessionCache();
       state.cacheVersion = liveCacheVersion;
     }
     applySiteConfig(cfg);
@@ -3258,7 +3560,9 @@
       else if (initialRoute.view === 'browse') openBrowse({ ...initialRoute, fromHistory: true });
     }
 
-    // Start loading top 4 dynamic section shelves right away once sections are known
+    // Wave 2 (Secondary feeds): start featured, live & batched shelves after sections have painted
+    const featPromise = apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false, timeoutMs: 8500 }).catch(() => ({ items: [] }));
+    const livePromise = apiGet('/api/live', { useCache: false, timeoutMs: 7000 }).catch(() => ({ channels: [] }));
     const shelvesPromise = loadHomeShelves();
 
     // Paint Hero, Exclusive Series/Movies, and Live Strip as soon as content feeds arrive (diff-guarded)
@@ -3277,21 +3581,19 @@
     rebuildHeroSlides(featuredItems);
 
     preloadImageUrls([
-      ...state.heroSlides.slice(0, 2).map((it) => getItemPoster(it)),
-      ...state.exclusiveSeries.slice(0, 6).map((it) => getItemPoster(it)),
-      ...state.exclusiveMovies.slice(0, 6).map((it) => getItemPoster(it))
-    ]);
+      ...state.heroSlides.slice(0, 1).map((it) => getItemPoster(it))
+    ], { maxCount: 2 });
 
     renderHeroCarousel();
     renderExclusiveSeries();
     renderExclusiveMovies();
     renderQuickLiveStrip();
 
-    // Hydrate non-blocking user state + shelves in parallel (surgical DOM update for favorites — zero full re-render)
+    // Wave 3 (User personalization): favorites, progress, notifications & shelves without blocking paint
     const [favRes, progRes, notifRes, freshShelves] = await Promise.all([
-      favPromise,
-      progPromise,
-      notifPromise,
+      apiGet('/api/favorites', { timeoutMs: 7000 }).catch(() => ({ items: [] })),
+      apiGet('/api/playback/progress', { timeoutMs: 7000 }).catch(() => ({ items: [] })),
+      apiGet('/api/notifications/bootstrap', { timeoutMs: 7000 }).catch(() => ({ notifications: [], unreadCount: 0, announcements: [] })),
       shelvesPromise
     ]);
 
@@ -3323,18 +3625,19 @@
     }
 
     // Auto-refresh Home + Active Browse/Sections/Search views when server cacheVersion bumps
-    // Strictly isolated from any active media player: deferred automatically until user explicitly dismisses the player
+    // Strictly serialized (no overlapping refresh storms) and isolated from any active media player
     async function refreshHomeFeedsIfCacheBumped({ forceCheck = false } = {}) {
-      if (document.hidden) return;
+      if (document.hidden || state.cacheCheckInFlight) return;
       if (isAnyMediaPlayerOpen()) {
         state.player.pendingCatalogRefresh = true;
         return;
       }
       const now = Date.now();
-      if (!forceCheck && now - state.lastCacheCheckAt < 4000) return;
+      if (!forceCheck && now - state.lastCacheCheckAt < 15000) return;
       state.lastCacheCheckAt = now;
+      state.cacheCheckInFlight = true;
       try {
-        const freshCfg = await apiGet('/api/public/config', { useCache: false });
+        const freshCfg = await apiGet('/api/public/config', { useCache: false, timeoutMs: 6000 });
         if (isAnyMediaPlayerOpen()) {
           state.player.pendingCatalogRefresh = true;
           return;
@@ -3343,12 +3646,13 @@
         if (nextVer > 0 && nextVer !== state.cacheVersion) {
           state.cacheVersion = nextVer;
           routeCache.clear();
+          clearBrowseSessionCache();
           applySiteConfig(freshCfg);
           const [nextSec, nextExSeries, nextExMovies, nextFeat] = await Promise.all([
-            apiGet('/api/library/sections', { useCache: false }).catch(() => null),
-            apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false }).catch(() => null),
-            apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false }).catch(() => null),
-            apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false }).catch(() => null)
+            apiGet('/api/library/sections', { useCache: false, timeoutMs: 7000 }).catch(() => null),
+            apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false, timeoutMs: 8500 }).catch(() => null),
+            apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false, timeoutMs: 8500 }).catch(() => null),
+            apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false, timeoutMs: 8500 }).catch(() => null)
           ]);
           if (isAnyMediaPlayerOpen()) {
             state.player.pendingCatalogRefresh = true;
@@ -3402,7 +3706,10 @@
             runSearch(state.currentRoute.q);
           }
         }
-      } catch (_e) {}
+      } catch (_e) {
+      } finally {
+        state.cacheCheckInFlight = false;
+      }
     }
 
     state.flushDeferredCatalogRefresh = () => {
@@ -3413,7 +3720,7 @@
 
     document.addEventListener('visibilitychange', () => {
       if (isAnyMediaPlayerOpen()) return;
-      if (!document.hidden) refreshHomeFeedsIfCacheBumped({ forceCheck: true });
+      if (!document.hidden) refreshHomeFeedsIfCacheBumped();
     });
 
     window.addEventListener('pageshow', () => {
@@ -3428,12 +3735,12 @@
     state.cachePollTimer = setInterval(() => {
       if (document.hidden || isAnyMediaPlayerOpen()) return;
       refreshHomeFeedsIfCacheBumped();
-    }, 15000);
+    }, 45000);
 
     state.annPollTimer = setInterval(async () => {
       if (document.hidden || isAnyMediaPlayerOpen()) return;
       try {
-        const activeRes = await apiGet('/api/announcements/active');
+        const activeRes = await apiGet('/api/announcements/active', { timeoutMs: 6000 });
         if (Array.isArray(activeRes?.announcements) && activeRes.announcements.length > 0) {
           enqueueAnnouncements(activeRes.announcements);
         }

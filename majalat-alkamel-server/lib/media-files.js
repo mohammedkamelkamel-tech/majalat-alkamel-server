@@ -418,8 +418,9 @@ function readTextPreviewStreamSafe(filePath, maxBytes = 131072) {
   });
 }
 
-const VIDEO_COMPAT_CACHE_MAX = 1500;
+const VIDEO_COMPAT_CACHE_MAX = 2500;
 const videoCompatCache = new Map();
+const videoCompatPathCache = new Map();
 
 const STRICT_VIDEO_MIME_MAP = {
   '.mp4': 'video/mp4',
@@ -495,8 +496,9 @@ function scanVideoHeaderForCodec(headBuf, tailBuf, ext) {
  * Lightweight zero-RAM browser video compatibility inspector.
  * Reads at most 64KB from the file start and 64KB from the file end (for tail moov atoms).
  */
-function inspectVideoCompatibility(filePath) {
+function inspectVideoCompatibility(filePath, options = {}) {
   const raw = String(filePath || '').trim();
+  const skipDiskRead = Boolean(options && options.skipDiskRead);
   const ext = path.extname(raw).toLowerCase();
   const mimeType = STRICT_VIDEO_MIME_MAP[ext] || 'application/octet-stream';
   const baseName = path.basename(raw);
@@ -512,21 +514,36 @@ function inspectVideoCompatibility(filePath) {
     };
   }
 
-  let st = null;
-  try {
-    if (raw && fs.existsSync(raw)) {
-      const s = fs.statSync(raw);
-      if (s.isFile()) st = s;
+  // Zero-disk-I/O fast path for list/browse/shelf serialization: reuse deep cache if available, else heuristics only
+  if (skipDiskRead) {
+    if (raw && videoCompatPathCache.has(raw)) {
+      return videoCompatPathCache.get(raw);
     }
-  } catch (_e) { /* fallback to extension/filename heuristics */ }
+    const nameKey = `fast:${raw}`;
+    if (videoCompatCache.has(nameKey)) {
+      return videoCompatCache.get(nameKey);
+    }
+  }
 
-  const cacheKey = st ? `${raw}|${st.size}|${Math.round(st.mtimeMs || 0)}` : `name:${raw}`;
+  let st = null;
+  if (!skipDiskRead) {
+    try {
+      if (raw && fs.existsSync(raw)) {
+        const s = fs.statSync(raw);
+        if (s.isFile()) st = s;
+      }
+    } catch (_e) { /* fallback to extension/filename heuristics */ }
+  }
+
+  const cacheKey = skipDiskRead
+    ? `fast:${raw}`
+    : (st ? `${raw}|${st.size}|${Math.round(st.mtimeMs || 0)}` : `name:${raw}`);
   if (videoCompatCache.has(cacheKey)) {
     return videoCompatCache.get(cacheKey);
   }
 
   let headerScan = { codec: '', incompatible: false, reasonCode: 'ok' };
-  if (st && st.size >= 16) {
+  if (!skipDiskRead && st && st.size >= 16) {
     let fd = null;
     try {
       fd = fs.openSync(raw, 'r');
@@ -595,6 +612,13 @@ function inspectVideoCompatibility(filePath) {
     if (oldestKey !== undefined) videoCompatCache.delete(oldestKey);
   }
   videoCompatCache.set(cacheKey, result);
+  if (!skipDiskRead && raw) {
+    if (videoCompatPathCache.size >= VIDEO_COMPAT_CACHE_MAX) {
+      const oldestPath = videoCompatPathCache.keys().next().value;
+      if (oldestPath !== undefined) videoCompatPathCache.delete(oldestPath);
+    }
+    videoCompatPathCache.set(raw, result);
+  }
   return result;
 }
 
@@ -608,6 +632,7 @@ function getImageCacheStats() {
 function clearImageMetaCache() {
   imageMetaCache.clear();
   videoCompatCache.clear();
+  videoCompatPathCache.clear();
 }
 
 module.exports = {

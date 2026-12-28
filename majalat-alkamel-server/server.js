@@ -313,10 +313,14 @@ const notificationsService = createNotificationsService({
 const serverRuntime = {
   startedAtMs: Date.now(),
   activeStreams: 0,
+  activePortalRequests: 0,
+  lastPortalActivityAt: 0,
   activeConnections: 0,
   peakConnections: 0,
   recentClients: new Map(),
   recentDevices: new Map(),
+  backgroundRelinkSections: new Set(),
+  browseRelinkCooldown: new Map(),
   scanTimer: null,
   lastSyncSummary: null,
   configuredHost: CONFIGURED_HOST,
@@ -334,9 +338,12 @@ const serverRuntime = {
 // ============================================================================
 // 1b. In-Memory TTL Query, Counter & Pagination Helpers (Auto-Invalidated)
 // ============================================================================
-const QUERY_CACHE_DEFAULT_TTL_MS = 15000;
-const QUERY_CACHE_MAX_ENTRIES = 320;
+const QUERY_CACHE_DEFAULT_TTL_MS = 45000;
+const QUERY_CACHE_MAX_ENTRIES = 640;
+const FS_EXISTS_CACHE_TTL_MS = 60000;
+const FS_EXISTS_CACHE_MAX_ENTRIES = 8000;
 const queryCacheStore = new Map();
+const fsExistsCache = new Map();
 let queryCacheVersion = 1;
 let mediaAssetRevision = Date.now();
 
@@ -361,8 +368,7 @@ function getCachedQuery(key, loader, ttlMs = QUERY_CACHE_DEFAULT_TTL_MS) {
   return value;
 }
 
-function invalidateQueryCache(prefix = '') {
-  queryCacheVersion += 1;
+function invalidateQueryCacheSilent(prefix = '') {
   if (!prefix) {
     queryCacheStore.clear();
     return queryCacheVersion;
@@ -375,9 +381,17 @@ function invalidateQueryCache(prefix = '') {
   return queryCacheVersion;
 }
 
-function invalidatePortalDataCaches({ bumpAssets = false } = {}) {
+function invalidateQueryCache(prefix = '') {
+  queryCacheVersion += 1;
+  return invalidateQueryCacheSilent(prefix);
+}
+
+function invalidatePortalDataCaches({ bumpAssets = false, clearFs = true } = {}) {
   if (bumpAssets) {
     bumpMediaAssetRevision();
+  }
+  if (clearFs) {
+    fsExistsCache.clear();
   }
   invalidateQueryCache();
   try { invalidateSearchCache(); } catch (_e) { /* ignore */ }
@@ -386,19 +400,27 @@ function invalidatePortalDataCaches({ bumpAssets = false } = {}) {
 
 function getCachedSetting(key, fallback = '') {
   if (!db) return fallback;
-  return getCachedQuery(`setting:${key}`, () => getSetting(db, key, fallback), 20000);
+  return getCachedQuery(`setting:${key}`, () => getSetting(db, key, fallback), 30000);
 }
 
 function cachedFileExists(filePath) {
   const target = String(filePath || '');
   if (!target) return false;
-  return getCachedQuery(`fs:${target}`, () => {
-    try {
-      return fs.existsSync(target);
-    } catch (_e) {
-      return false;
-    }
-  }, 15000);
+  const now = Date.now();
+  const hit = fsExistsCache.get(target);
+  if (hit && hit.expiresAt > now) return hit.exists;
+  let exists = false;
+  try {
+    exists = fs.existsSync(target);
+  } catch (_e) {
+    exists = false;
+  }
+  if (fsExistsCache.size >= FS_EXISTS_CACHE_MAX_ENTRIES) {
+    const oldest = fsExistsCache.keys().next().value;
+    if (oldest !== undefined) fsExistsCache.delete(oldest);
+  }
+  fsExistsCache.set(target, { exists, expiresAt: now + FS_EXISTS_CACHE_TTL_MS });
+  return exists;
 }
 
 function applyListPagination(list, reqQuery = {}, { pageParam = 'page', limitParam = 'limit', offsetParam = 'offset', maxLimit = 250 } = {}) {
@@ -1257,16 +1279,20 @@ function getSectionPosterInfo(sec, opts = {}) {
   }, 15000);
 }
 
-function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
+function getItemPosterInfo(item, parentItem = null, sectionRow = null, opts = {}) {
   const rev = mediaAssetRevision;
+  const isLight = Boolean(opts && opts.light);
   if (item.custom_poster_path) {
     const safe = path.basename(String(item.custom_poster_path).replace(/\\/g, '/'));
-    if (cachedFileExists(path.join(activePostersDir, safe)) || cachedFileExists(path.join(POSTERS_DIR, safe))) {
+    const hasCustom = isLight
+      ? (listCentralPosterFilenamesSetCached().has(safe.toLowerCase()) || cachedFileExists(path.join(activePostersDir, safe)) || cachedFileExists(path.join(POSTERS_DIR, safe)))
+      : (cachedFileExists(path.join(activePostersDir, safe)) || cachedFileExists(path.join(POSTERS_DIR, safe)));
+    if (hasCustom) {
       return { hasPoster: true, posterUrl: `/uploads/posters/${encodeURIComponent(safe)}?v=${rev}`, source: 'custom' };
     }
   }
   if (item.item_type === 'image') {
-    if (item.full_path && cachedFileExists(item.full_path)) {
+    if (item.full_path && (isLight || cachedFileExists(item.full_path))) {
       const cacheBust = `${item.disk_mtime_ms || item.file_size || 1}_${rev}`;
       return { hasPoster: true, posterUrl: `/api/image/${item.id}?variant=mobile&v=${encodeURIComponent(cacheBust)}`, source: 'image' };
     }
@@ -1274,15 +1300,16 @@ function getItemPosterInfo(item, parentItem = null, sectionRow = null) {
       return { hasPoster: true, posterUrl: item.external_url, source: 'external' };
     }
   }
-  const activeDiskPoster =
-    (item.selected_poster_path && cachedFileExists(item.selected_poster_path) ? item.selected_poster_path : '') ||
-    (item.disk_poster_path && cachedFileExists(item.disk_poster_path) ? item.disk_poster_path : '');
+  const activeDiskPoster = isLight
+    ? (item.selected_poster_path || item.disk_poster_path || '')
+    : ((item.selected_poster_path && cachedFileExists(item.selected_poster_path) ? item.selected_poster_path : '') ||
+       (item.disk_poster_path && cachedFileExists(item.disk_poster_path) ? item.disk_poster_path : ''));
   if (activeDiskPoster) {
     const cacheBust = `${item.disk_mtime_ms || 1}_${path.basename(activeDiskPoster).length}_${rev}`;
     return { hasPoster: true, posterUrl: `/api/item-poster/${item.id}?v=${encodeURIComponent(cacheBust)}`, source: 'disk' };
   }
   if (item.item_type !== 'folder' && parentItem) {
-    const p = getItemPosterInfo(parentItem, null, null);
+    const p = getItemPosterInfo(parentItem, null, null, opts);
     if (p.hasPoster) return { ...p, source: 'inherited' };
   }
   if (item.item_type !== 'folder' && sectionRow) {
@@ -1629,7 +1656,7 @@ function serializeMovieAssets(item, allowDownloads) {
 
 function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {}) {
   const isLight = Boolean(extra && extra.light);
-  const poster = getItemPosterInfo(item, parentItem, sectionRow);
+  const poster = getItemPosterInfo(item, parentItem, sectionRow, { light: isLight });
   const displayTitle = String(item.custom_title || '').trim() || item.title;
   const dlPolicy = resolveEffectiveDownloadPolicy(db, sectionRow);
   const allowDownloads = dlPolicy.allowed;
@@ -1713,7 +1740,7 @@ function serializeItemCard(item, sectionRow = null, parentItem = null, extra = {
   const previewInfo = getFilePreviewInfo(effectiveFilePath || item.extension || '', item.item_type);
   const isVideoLike = previewInfo.previewType === 'video' || item.item_type === 'movie' || item.item_type === 'video';
   const videoCompat = isVideoLike
-    ? inspectVideoCompatibility(effectiveFilePath || (item.extension ? `file${item.extension}` : ''))
+    ? inspectVideoCompatibility(effectiveFilePath || (item.extension ? `file${item.extension}` : ''), { skipDiskRead: isLight })
     : { ext: previewInfo.ext || '', mimeType: getMimeType(effectiveFilePath || item.extension || ''), videoCodec: '', browserCompatible: true, compatibilityNote: '', reasonCode: 'ok' };
   const imageBust = encodeURIComponent(`${item.disk_mtime_ms || effectiveFileSize || 1}`);
 
@@ -3512,19 +3539,43 @@ app.use((req, res, next) => {
   return next();
 });
 app.use((req, res, next) => {
+  const reqPath = String(req.path || '');
+  // Track active subscriber browsing/streaming so background jobs automatically yield CPU & I/O
+  const isPortalUserTraffic =
+    reqPath.startsWith('/api/library/') ||
+    reqPath.startsWith('/api/section-poster/') ||
+    reqPath.startsWith('/api/item-poster/') ||
+    reqPath.startsWith('/api/image/') ||
+    reqPath.startsWith('/stream/') ||
+    reqPath === '/api/live';
+  if (isPortalUserTraffic) {
+    serverRuntime.activePortalRequests += 1;
+    serverRuntime.lastPortalActivityAt = Date.now();
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      serverRuntime.activePortalRequests = Math.max(0, serverRuntime.activePortalRequests - 1);
+      serverRuntime.lastPortalActivityAt = Date.now();
+    };
+    res.on('finish', release);
+    res.on('close', release);
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-    const reqPath = String(req.path || '');
     const isPerUserOrTelemetry =
       reqPath.startsWith('/api/playback/progress') ||
       reqPath.startsWith('/api/favorites') ||
       reqPath.startsWith('/api/notifications/read') ||
+      reqPath.startsWith('/api/public/reports') ||
+      reqPath.startsWith('/api/admin/posters/auto-fetch') ||
       /^\/api\/library\/item\/\d+\/view$/i.test(reqPath) ||
+      /^\/api\/library\/section\/\d+\/view$/i.test(reqPath) ||
       /^\/api\/live\/\d+\/view$/i.test(reqPath) ||
       /^\/api\/announcements\/\d+\/track$/i.test(reqPath);
     res.on('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
         if (isPerUserOrTelemetry) {
-          if (/^\/api\/(library\/item|live)\/\d+\/view$/i.test(reqPath)) {
+          if (/^\/api\/(library\/(item|section)|live)\/\d+\/view$/i.test(reqPath)) {
             queryCacheStore.delete('agg_views');
           }
           return;
@@ -3560,19 +3611,35 @@ const serveActivePosters = (req, res, next) => {
   });
 };
 const serveActiveAnnouncements = (req, res, next) => {
-  express.static(activeAnnouncementsDir, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
+  const staticOpts = {
+    maxAge: '7d',
+    etag: true,
+    dotfiles: 'deny',
+    setHeaders: (staticRes) => {
+      staticRes.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+    }
+  };
+  express.static(activeAnnouncementsDir, staticOpts)(req, res, (err) => {
     if (err) return next(err);
     if (activeAnnouncementsDir !== ANNOUNCEMENTS_DIR) {
-      return express.static(ANNOUNCEMENTS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, next);
+      return express.static(ANNOUNCEMENTS_DIR, staticOpts)(req, res, next);
     }
     return next();
   });
 };
 const serveActiveBanners = (req, res, next) => {
-  express.static(activeBannersDir, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, (err) => {
+  const staticOpts = {
+    maxAge: '7d',
+    etag: true,
+    dotfiles: 'deny',
+    setHeaders: (staticRes) => {
+      staticRes.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+    }
+  };
+  express.static(activeBannersDir, staticOpts)(req, res, (err) => {
     if (err) return next(err);
     if (activeBannersDir !== BANNERS_DIR) {
-      return express.static(BANNERS_DIR, { maxAge: '7d', etag: true, dotfiles: 'deny' })(req, res, next);
+      return express.static(BANNERS_DIR, staticOpts)(req, res, next);
     }
     return next();
   });
@@ -3602,13 +3669,19 @@ app.use('/assets', (req, res, next) => {
     }
   })(req, res, next);
 });
-// Serve uploaded custom portal themes strictly confined inside activeThemesDir
+// Serve uploaded & built-in portal themes strictly confined inside activeThemesDir/BUILTIN_THEMES_DIR
 app.get(/^\/themes\/([a-z0-9][a-z0-9_-]{1,60})(?:\/(.*))?$/i, (req, res) => {
   const themeId = String(req.params[0] || '').trim();
-  const rawSub = String(req.params[1] || 'index.html');
   if (!THEME_ID_RE.test(themeId)) {
     return res.status(404).send('Not Found');
   }
+  // Ensure bare /themes/theme-prism-v3 redirects to /themes/theme-prism-v3/ so relative CSS/JS/assets never break
+  if (req.params[1] === undefined) {
+    const qIdx = req.originalUrl.indexOf('?');
+    const qs = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+    return res.redirect(302, `/themes/${encodeURIComponent(themeId)}/${qs}`);
+  }
+  const rawSub = String(req.params[1] || 'index.html');
   let decodedSub = rawSub;
   try { decodedSub = decodeURIComponent(rawSub); } catch (_e) { return res.status(400).send('Bad Request'); }
   const assetPath = resolveThemeAssetPath(activeThemesDir, themeId, decodedSub || 'index.html', BUILTIN_THEMES_DIR);
@@ -3620,9 +3693,20 @@ app.get(/^\/themes\/([a-z0-9][a-z0-9_-]{1,60})(?:\/(.*))?$/i, (req, res) => {
   if (!stat.isFile()) return res.status(404).send('Not Found');
   const lowerPath = assetPath.toLowerCase();
   const hasVersionToken = Boolean(req.query && req.query.v);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   if (lowerPath.endsWith('.html') || lowerPath.endsWith('.htm')) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');
+    try {
+      let html = fs.readFileSync(assetPath, 'utf8');
+      if (!/<base\s+href=/i.test(html) && /<head[^>]*>/i.test(html)) {
+        html = html.replace(/<head([^>]*)>/i, `<head$1>\n  <base href="/themes/${encodeURIComponent(themeId)}/" />`);
+      }
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.send(html);
+    } catch (_e) {
+      return res.sendFile(assetPath);
+    }
   } else if (/\.(css|js)$/i.test(lowerPath)) {
     res.setHeader(
       'Cache-Control',
@@ -3631,9 +3715,8 @@ app.get(/^\/themes\/([a-z0-9][a-z0-9_-]{1,60})(?:\/(.*))?$/i, (req, res) => {
         : 'no-cache, must-revalidate'
     );
   } else {
-    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
   }
-  res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.sendFile(assetPath);
 });
 
@@ -4728,22 +4811,45 @@ app.get('/api/library/browse', (req, res) => {
     }
 
     const dlCacheKey = resolveEffectiveDownloadPolicy(db, sectionRow).allowed ? 'dl1' : 'dl0';
+    let syncingInBackground = false;
     const cachedFolder = getCachedQuery(`browse_item:${browseScopeKey}:${folderItem.id}:${sortMode}:${dlCacheKey}`, () => {
       let children = db.prepare(
         'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
       ).all(folderItem.id);
 
-      // Auto-relink folder contents on demand if folder exists on disk but DB has 0 indexed children
+      // Non-blocking on-demand relink: small folders (<=25 entries) sync fast inline; large HDD folders sync asynchronously in background
       if (children.length === 0 && folderItem.full_path && cachedFileExists(folderItem.full_path)) {
-        try {
-          const diskEntries = fs.readdirSync(folderItem.full_path);
-          if (Array.isArray(diskEntries) && diskEntries.length > 0) {
-            syncSection(db, sectionRow, { logger });
-            children = db.prepare(
-              'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
-            ).all(folderItem.id);
-          }
-        } catch (_relinkErr) { /* non-fatal */ }
+        const relinkKey = `folder:${folderItem.id}`;
+        const lastAttempt = Number(serverRuntime.browseRelinkCooldown.get(relinkKey) || 0);
+        if (Date.now() - lastAttempt > 30000) {
+          serverRuntime.browseRelinkCooldown.set(relinkKey, Date.now());
+          try {
+            const diskEntries = fs.readdirSync(folderItem.full_path);
+            if (Array.isArray(diskEntries) && diskEntries.length > 0) {
+              if (diskEntries.length <= 25 && !serverRuntime.restoreInProgress && !serverRuntime.backgroundRelinkSections.has(sectionRow.id)) {
+                syncSection(db, sectionRow, { logger });
+                children = db.prepare(
+                  'SELECT * FROM library_items WHERE parent_item_id = ? AND is_hidden = 0'
+                ).all(folderItem.id);
+              } else {
+                syncingInBackground = true;
+                if (!serverRuntime.backgroundRelinkSections.has(sectionRow.id) && !serverRuntime.restoreInProgress) {
+                  serverRuntime.backgroundRelinkSections.add(sectionRow.id);
+                  setImmediate(() => {
+                    try {
+                      syncSection(db, sectionRow, { logger });
+                      invalidatePortalDataCaches({ bumpAssets: false, clearFs: false });
+                    } catch (_bgErr) { /* non-fatal */ } finally {
+                      serverRuntime.backgroundRelinkSections.delete(sectionRow.id);
+                    }
+                  });
+                }
+              }
+            }
+          } catch (_relinkErr) { /* non-fatal */ }
+        } else if (serverRuntime.backgroundRelinkSections.has(sectionRow.id)) {
+          syncingInBackground = true;
+        }
       }
 
       const cards = sortCards(
@@ -4763,11 +4869,13 @@ app.get('/api/library/browse', (req, res) => {
           : { kind: 'section', id: folderItem.section_id },
         breadcrumbs: buildItemBreadcrumbs(folderItem),
         foldersCount: cards.filter((c) => c.type === 'folder').length,
+        syncingInBackground,
         cards
       };
-    }, 12000);
+    }, syncingInBackground ? 2000 : 45000);
 
     const paged = applyListPagination(cachedFolder.cards, req.query);
+    res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
     return res.json({
       mode: 'item',
       title: cachedFolder.folder.title,
@@ -4775,13 +4883,14 @@ app.get('/api/library/browse', (req, res) => {
       section: cachedFolder.section,
       parentTarget: cachedFolder.parentTarget,
       breadcrumbs: cachedFolder.breadcrumbs,
+      syncingInBackground: Boolean(cachedFolder.syncingInBackground || serverRuntime.backgroundRelinkSections.has(sectionRow.id)),
       counts: { total: cachedFolder.cards.length, folders: cachedFolder.foldersCount },
       pagination: paged.pagination,
       items: paged.items.map((c) => (c.kind === 'item' ? { ...c, isFavorite: favSet.has(Number(c.id)) } : c))
     });
   }
 
-  // Case B: Browsing inside a section (supports numeric ID or URL-encoded Arabic section name/path + on-demand relink)
+  // Case B: Browsing inside a section (supports numeric ID or URL-encoded Arabic section name/path + non-blocking on-demand relink)
   if (sectionIdRaw) {
     const sectionRow = resolveBrowseSectionRow(sectionIdRaw);
     if (!sectionRow || isSectionEffectivelyHidden(sectionRow)) {
@@ -4793,6 +4902,7 @@ app.get('/api/library/browse', (req, res) => {
     }
 
     const secDlCacheKey = resolveEffectiveDownloadPolicy(db, sectionRow).allowed ? 'dl1' : 'dl0';
+    let secSyncingInBg = false;
     const cachedSec = getCachedQuery(`browse_sec:${browseScopeKey}:${secId}:${sortMode}:${secDlCacheKey}`, () => {
       const subSections = db.prepare(
         'SELECT * FROM sections WHERE parent_id = ? AND is_hidden = 0 ORDER BY sort_order ASC, id ASC'
@@ -4801,20 +4911,49 @@ app.get('/api/library/browse', (req, res) => {
         'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
       ).all(secId);
 
-      // Auto-relink section contents on demand if section folder exists on disk but DB has 0 items
+      // Non-blocking on-demand relink: small sections (<=25 entries) sync fast inline; large HDD roots sync asynchronously in background
       if (topItems.length === 0 && subSections.length === 0) {
-        const scanPaths = parseScanPaths(sectionRow.scan_paths_json);
-        const hasExistingDiskRoot = scanPaths.some((p) => {
-          const norm = normalizeDiskPath(p);
-          return norm && !isBlockedSystemPath(norm) && cachedFileExists(norm);
-        });
-        if (hasExistingDiskRoot) {
-          try {
-            syncSection(db, sectionRow, { logger });
-            topItems = db.prepare(
-              'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
-            ).all(secId);
-          } catch (_secSyncErr) { /* non-fatal */ }
+        const relinkKey = `section:${secId}`;
+        const lastAttempt = Number(serverRuntime.browseRelinkCooldown.get(relinkKey) || 0);
+        if (Date.now() - lastAttempt > 30000) {
+          serverRuntime.browseRelinkCooldown.set(relinkKey, Date.now());
+          const scanPaths = parseScanPaths(sectionRow.scan_paths_json);
+          let totalRootEntries = 0;
+          let hasExistingDiskRoot = false;
+          for (const p of scanPaths) {
+            const norm = normalizeDiskPath(p);
+            if (norm && !isBlockedSystemPath(norm) && cachedFileExists(norm)) {
+              hasExistingDiskRoot = true;
+              try {
+                totalRootEntries += fs.readdirSync(norm).length;
+              } catch (_e) {}
+            }
+          }
+          if (hasExistingDiskRoot && totalRootEntries > 0) {
+            if (totalRootEntries <= 25 && !serverRuntime.restoreInProgress && !serverRuntime.backgroundRelinkSections.has(secId)) {
+              try {
+                syncSection(db, sectionRow, { logger });
+                topItems = db.prepare(
+                  'SELECT * FROM library_items WHERE section_id = ? AND parent_item_id IS NULL AND is_hidden = 0'
+                ).all(secId);
+              } catch (_secSyncErr) { /* non-fatal */ }
+            } else {
+              secSyncingInBg = true;
+              if (!serverRuntime.backgroundRelinkSections.has(secId) && !serverRuntime.restoreInProgress) {
+                serverRuntime.backgroundRelinkSections.add(secId);
+                setImmediate(() => {
+                  try {
+                    syncSection(db, sectionRow, { logger });
+                    invalidatePortalDataCaches({ bumpAssets: false, clearFs: false });
+                  } catch (_bgSecErr) { /* non-fatal */ } finally {
+                    serverRuntime.backgroundRelinkSections.delete(secId);
+                  }
+                });
+              }
+            }
+          }
+        } else if (serverRuntime.backgroundRelinkSections.has(secId)) {
+          secSyncingInBg = true;
         }
       }
 
@@ -4828,13 +4967,16 @@ app.get('/api/library/browse', (req, res) => {
         parentTarget: parentAllowed ? { kind: 'section', id: sectionRow.parent_id } : { kind: 'root', id: null },
         breadcrumbs: buildSectionBreadcrumbs(secId),
         foldersCount: cards.filter((c) => c.type === 'folder').length,
+        syncingInBackground: secSyncingInBg,
         cards
       };
-    }, 12000);
+    }, secSyncingInBg ? 2000 : 45000);
 
     const paged = applyListPagination(cachedSec.cards, req.query);
+    res.setHeader('X-Alkamel-Cache-Version', String(queryCacheVersion));
     return res.json({
       mode: 'section',
+      syncingInBackground: Boolean(cachedSec.syncingInBackground || serverRuntime.backgroundRelinkSections.has(secId)),
       title: sectionRow.name || cachedSec.section.title,
       section: cachedSec.section,
       parentTarget: cachedSec.parentTarget,
@@ -5146,6 +5288,88 @@ function streamCachedImageFile(req, res, { filePath, isRestricted = false, varia
   );
 }
 
+function buildBrandedSectionFallbackSvg(sec) {
+  const name = String(sec?.name || 'قسم').trim();
+  const shortLabel = name.slice(0, 12)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const norm = name.toLowerCase();
+  const type = String(sec?.section_type || '').toLowerCase();
+  let glyph = '🎞';
+  if (norm.includes('مسلسل') || type === 'series') glyph = '📺';
+  else if (norm.includes('فيلم') || norm.includes('افلام') || norm.includes('أفلام') || type === 'movies') glyph = '🎬';
+  else if (norm.includes('انمي') || norm.includes('أنمي') || norm.includes('كرتون')) glyph = '✨';
+  else if (norm.includes('اسلام') || norm.includes('إسلام') || norm.includes('قران') || norm.includes('قرآن')) glyph = '🕌';
+  else if (norm.includes('برامج') || norm.includes('وثائق')) glyph = '🌍';
+  else if (type === 'audio' || norm.includes('صوت')) glyph = '🎙';
+  else if (type === 'articles' || norm.includes('كتب') || norm.includes('مقال')) glyph = '📚';
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3B1D6E"/>
+      <stop offset="52%" stop-color="#6D28D9"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" rx="28" fill="url(#bg)"/>
+  <circle cx="100" cy="84" r="44" fill="#2E1065" fill-opacity="0.72" stroke="#FBBF24" stroke-width="3"/>
+  <text x="100" y="99" text-anchor="middle" font-size="42" font-family="Segoe UI Emoji, Apple Color Emoji, sans-serif">${glyph}</text>
+  <text x="100" y="164" text-anchor="middle" font-size="20" font-weight="800" fill="#FFFFFF" font-family="Tahoma, Arial, sans-serif">${shortLabel}</text>
+</svg>`;
+}
+
+function resolveSectionPosterDiskFileCached(sec) {
+  if (!sec) return '';
+  return getCachedQuery(`sec_poster_file:${sec.id}:${sec.poster_path || ''}:${activePostersDir}`, () => {
+    if (sec.poster_path) {
+      const safePoster = resolveSafeChildFile(activePostersDir, sec.poster_path) || resolveSafeChildFile(POSTERS_DIR, sec.poster_path);
+      if (safePoster) return safePoster;
+    }
+    for (const p of parseScanPaths(sec.scan_paths_json)) {
+      const norm = normalizeDiskPath(p);
+      if (norm && !isBlockedSystemPath(norm) && cachedFileExists(norm)) {
+        try {
+          const found = findFolderPosterFile(fs.readdirSync(norm, { withFileTypes: true }), norm);
+          if (found && isDiskPathAuthorized(found)) return found;
+        } catch (_e) { /* ignore */ }
+      }
+    }
+    // Fallback to sub-section poster or first valid child item poster so main section circles are never empty
+    const descendantIds = getDescendantSectionIds(sec.id);
+    if (descendantIds.length > 0) {
+      const ph = descendantIds.map(() => '?').join(', ');
+      const subWithPoster = db.prepare(`
+        SELECT poster_path FROM sections
+        WHERE id IN (${ph}) AND id != ? AND is_hidden = 0 AND poster_path != ''
+        ORDER BY sort_order ASC, id ASC LIMIT 6
+      `).all(...descendantIds, sec.id);
+      for (const sRow of subWithPoster) {
+        const safeSub = resolveSafeChildFile(activePostersDir, sRow.poster_path) || resolveSafeChildFile(POSTERS_DIR, sRow.poster_path);
+        if (safeSub) return safeSub;
+      }
+      const childWithPoster = db.prepare(`
+        SELECT custom_poster_path, selected_poster_path, disk_poster_path FROM library_items
+        WHERE section_id IN (${ph}) AND is_hidden = 0
+          AND (custom_poster_path != '' OR selected_poster_path != '' OR disk_poster_path != '')
+        ORDER BY is_featured DESC, id DESC LIMIT 12
+      `).all(...descendantIds);
+      for (const it of childWithPoster) {
+        if (it.custom_poster_path) {
+          const safeIt = resolveSafeChildFile(activePostersDir, it.custom_poster_path) || resolveSafeChildFile(POSTERS_DIR, it.custom_poster_path);
+          if (safeIt) return safeIt;
+        }
+        const diskP = it.selected_poster_path || it.disk_poster_path;
+        if (diskP && isDiskPathAuthorized(diskP) && cachedFileExists(diskP)) return diskP;
+      }
+    }
+    return '';
+  }, 45000);
+}
+
 app.get('/api/section-poster/:id', (req, res) => {
   const id = Number.parseInt(req.params.id, 10);
   const sec = db.prepare('SELECT * FROM sections WHERE id = ?').get(id);
@@ -5153,22 +5377,23 @@ app.get('/api/section-poster/:id', (req, res) => {
   const authUser = getOptionalAuthUser(req);
   if (!isSectionAllowedForUser(authUser, sec)) return res.status(403).end();
   const isRestricted = Boolean(authUser && Array.isArray(authUser.allowedSectionIds) && authUser.allowedSectionIds.length > 0);
-  if (sec.poster_path) {
-    const safePoster = resolveSafeChildFile(activePostersDir, sec.poster_path) || resolveSafeChildFile(POSTERS_DIR, sec.poster_path);
-    if (safePoster) return streamCachedImageFile(req, res, { filePath: safePoster, isRestricted, variant: req.query.variant || 'mobile' });
+  const resolvedFile = resolveSectionPosterDiskFileCached(sec);
+  if (resolvedFile) {
+    return streamCachedImageFile(req, res, { filePath: resolvedFile, isRestricted, variant: req.query.variant || 'mobile' });
   }
-  for (const p of parseScanPaths(sec.scan_paths_json)) {
-    const norm = normalizeDiskPath(p);
-    if (norm && !isBlockedSystemPath(norm) && fs.existsSync(norm)) {
-      try {
-        const found = findFolderPosterFile(fs.readdirSync(norm, { withFileTypes: true }), norm);
-        if (found && isDiskPathAuthorized(found)) {
-          return streamCachedImageFile(req, res, { filePath: found, isRestricted, variant: req.query.variant || 'mobile' });
-        }
-      } catch (_e) { /* ignore */ }
+  if (String(req.query.fallback || '') === '1') {
+    const svg = buildBrandedSectionFallbackSvg(sec);
+    const etag = `"sec-svg-${sec.id}-${mediaAssetRevision}"`;
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', isRestricted ? 'private, max-age=86400' : 'public, max-age=86400, stale-while-revalidate=86400');
+    res.setHeader('ETag', etag);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      return res.status(304).end();
     }
+    return res.status(200).send(svg);
   }
-  res.status(404).end();
+  return res.status(404).end();
 });
 
 app.get('/api/item-poster/:id', (req, res) => {
@@ -9241,6 +9466,10 @@ function listCentralPosterFilenamesSet() {
   return names;
 }
 
+function listCentralPosterFilenamesSetCached() {
+  return getCachedQuery(`central_poster_names:${activePostersDir}`, () => listCentralPosterFilenamesSet(), 20000);
+}
+
 function buildSectionAndDefaultPosterContext(secRows, { targetSectionIds = null, budget = null, skipDiskRoots = false } = {}) {
   const sectionPosterBasenames = new Set();
   const sectionPosterPaths = new Set();
@@ -10321,9 +10550,32 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
       job.percent = 5;
       job.updatedAt = Date.now();
 
-      // Phase 2 (Background): Controlled low concurrency (2 workers) + short per-provider timeout (4.5s) + gentle yield
-      const WORKER_CONCURRENCY = Math.min(2, queue.length);
+      // Phase 2 (Background): Strictly isolated single-worker queue (concurrency = 1) + traffic-aware rate limiting
+      // so subscriber browsing & video streaming ALWAYS have full server priority
+      const isDeterministicTestHooks = Boolean(fetchHooks && (fetchHooks.customProvider || fetchHooks.webFallbackProvider));
+      const WORKER_CONCURRENCY = 1;
+      const BASE_ITEM_DELAY_MS = isDeterministicTestHooks ? 15 : 320;
       let nextIdx = 0;
+
+      const waitForCalmServerBeforeStep = async () => {
+        if (isDeterministicTestHooks) {
+          await new Promise((r) => setTimeout(r, BASE_ITEM_DELAY_MS));
+          return;
+        }
+        let waitedMs = 0;
+        const maxPauseMs = 2400;
+        while (waitedMs < maxPauseMs && !job.cancelled && !abortController.signal.aborted) {
+          const hasLiveBrowse = serverRuntime.activePortalRequests > 0 || (Date.now() - serverRuntime.lastPortalActivityAt < 1400);
+          const hasActiveStreams = serverRuntime.activeStreams > 0;
+          if (!hasLiveBrowse && !hasActiveStreams) break;
+          const sliceMs = hasLiveBrowse ? 450 : 280;
+          await new Promise((r) => setTimeout(r, sliceMs));
+          waitedMs += sliceMs;
+        }
+        if (BASE_ITEM_DELAY_MS > 0 && !job.cancelled && !abortController.signal.aborted) {
+          await new Promise((r) => setTimeout(r, BASE_ITEM_DELAY_MS));
+        }
+      };
 
       const processOneItem = async (item) => {
         if (job.cancelled || job.offlineDetected || abortController.signal.aborted || !db || serverRuntime.restoreInProgress) {
@@ -10537,9 +10789,12 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
             stage: resFetch.matchedStage || 1,
             note: `${baseNote}${stageHint}`
           });
-          if (newlyFetchedSinceFlush >= 3) {
+          if (newlyFetchedSinceFlush >= 8) {
             newlyFetchedSinceFlush = 0;
-            invalidatePortalDataCaches({ bumpAssets: true });
+            // Silently refresh server browse/collage entries without bumping queryCacheVersion mid-job (prevents client reload storms)
+            invalidateQueryCacheSilent('browse_');
+            invalidateQueryCacheSilent('sec_collage:');
+            invalidateQueryCacheSilent('central_poster_names:');
           }
         } else {
           job.failed += 1;
@@ -10569,15 +10824,15 @@ app.post('/api/admin/posters/auto-fetch', requireAdminAuth, (req, res) => {
           if (myIdx >= queue.length) return;
           nextIdx += 1;
           await processOneItem(queue[myIdx]);
-          // Gentle yield so media streaming and portal browsing stay silky smooth
-          await new Promise((r) => setTimeout(r, 90));
+          // Rate-limit & yield automatically whenever subscribers are browsing or streaming
+          await waitForCalmServerBeforeStep();
         }
       };
 
       await Promise.all(Array.from({ length: WORKER_CONCURRENCY }, () => runWorker()));
 
       if (job.fetched > 0 || job.relinkedLocal > 0) {
-        invalidatePortalDataCaches({ bumpAssets: true });
+        invalidatePortalDataCaches({ bumpAssets: true, clearFs: true });
       }
 
       if (!job.cancelled && !job.offlineDetected) {

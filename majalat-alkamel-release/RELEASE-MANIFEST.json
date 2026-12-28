@@ -2,7 +2,7 @@
   "product": "استراحة الكامل (Alkamel Straha)",
   "edition": "Windows 10 Offline LAN Final Release",
   "version": "2.0.0",
-  "builtAt": "2026-12-27T23:49:09.086Z",
+  "builtAt": "2026-12-28T00:12:16.765Z",
   "networkDefaults": {
     "host": "10.10.10.10",
     "port": 3000,
@@ -28,18 +28,18 @@
   "database": {
     "file": "magazine.db",
     "sizeBytes": 471040,
-    "sha256": "2a9847074d54c0d5a57ecad10f0494b11744b846b990d87b117114f1d3e2625e",
+    "sha256": "d48b36d8faa25a51ccd42faecd63f436b9cbbacaba626765ea7284bd684b14af",
     "initialBackups": [
       {
-        "name": "alkamel-initial-release-2026-12-27_23-49-08.db",
+        "name": "alkamel-initial-release-2026-12-28_00-12-16.db",
         "sizeBytes": 471040,
-        "sha256": "2a9847074d54c0d5a57ecad10f0494b11744b846b990d87b117114f1d3e2625e"
+        "sha256": "d48b36d8faa25a51ccd42faecd63f436b9cbbacaba626765ea7284bd684b14af"
       }
     ]
   },
   "stats": {
     "totalFiles": 754,
-    "totalSizeBytes": 39700908,
-    "totalSizeMB": 37.86
+    "totalSizeBytes": 39728060,
+    "totalSizeMB": 37.89
   }
 }

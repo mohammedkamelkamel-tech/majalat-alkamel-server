@@ -2878,9 +2878,9 @@ async function run() {
       prismAppAudit.includes('fetchpriority="high"') &&
       prismAppAudit.includes('width="60" height="60"') &&
       prismAppAudit.includes('width="160" height="240"') &&
-      prismAppAudit.includes('useEager = Boolean(eager || isSectionCard)') &&
+      prismAppAudit.includes('loading="lazy" decoding="async"') &&
       prismAppAudit.includes("res?.shelves && typeof res.shelves === 'object'"),
-      'Theme 3 must use persistent localStorage SWR cache, in-flight GET dedup, horizontal-only hero scroll (no scrollIntoView hijack), popstate/hashchange dedup, diff-signature guards, surgical favorite DOM sync, zero rAF scroll reflows, eager section/first-viewport images, and object-map shelves support'
+      'Theme 3 must use persistent localStorage SWR cache, in-flight GET dedup, horizontal-only hero scroll (no scrollIntoView hijack), popstate/hashchange dedup, diff-signature guards, surgical favorite DOM sync, zero rAF scroll reflows, eager section circles + lazy card images, and object-map shelves support'
     );
 
     // 19d. Theme 3 Purple-Dominant (>=70%) Background, Purple Top Header, Purple Bottom Nav, Purple Cards & Gold/Red Accents
@@ -4417,7 +4417,54 @@ async function run() {
       'admin.html must display incompatibility warning badge for browser-incompatible video files'
     );
 
-    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock & Codec Incompatibility Fallback Verified (videoWidth===0 / Intent / VLC / MX / Exact MIME & Range 206)');
+    // 22g. Theme 3 High-Speed Browsing, Unified Section Poster Fallback, Zero-Disk List Inspection & Non-Wiping Section Views
+    const barePrismRes = await httpRequest({ port: p22, reqPath: '/themes/theme-prism-v3' });
+    assert.strictEqual(barePrismRes.status, 302, `Bare /themes/theme-prism-v3 must 302 redirect to trailing slash, got ${barePrismRes.status}`);
+    assert.strictEqual(barePrismRes.headers.location, '/themes/theme-prism-v3/', 'Redirect location must be /themes/theme-prism-v3/');
+
+    const secFallbackPosterRes = await httpRequest({ port: p22, reqPath: `/api/section-poster/${subSec22Id}?fallback=1` });
+    assert.strictEqual(secFallbackPosterRes.status, 200, `Section poster with fallback=1 must always return 200, got ${secFallbackPosterRes.status}`);
+    assert.ok(
+      String(secFallbackPosterRes.headers['cache-control'] || '').includes('max-age='),
+      `Section poster fallback must emit HTTP Cache-Control max-age, got ${secFallbackPosterRes.headers['cache-control']}`
+    );
+    assert.ok(
+      /^image\//i.test(String(secFallbackPosterRes.headers['content-type'] || '')),
+      `Section poster fallback must return image/* content-type, got ${secFallbackPosterRes.headers['content-type']}`
+    );
+
+    const cvBeforeSecView = Number((await httpRequest({ port: p22, reqPath: '/api/public/config' })).json?.cacheVersion || 0);
+    const secViewPost = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: `/api/library/section/${sec22Id}/view`,
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: '{}'
+    });
+    assert.strictEqual(secViewPost.status, 200, `Section view POST failed: ${secViewPost.body}`);
+    const cvAfterSecView = Number((await httpRequest({ port: p22, reqPath: '/api/public/config' })).json?.cacheVersion || 0);
+    assert.strictEqual(
+      cvAfterSecView,
+      cvBeforeSecView,
+      `Section view POST must NOT wipe cache or bump global cacheVersion (was ${cvBeforeSecView}, became ${cvAfterSecView})`
+    );
+
+    const skipDiskCompat = mediaFilesLib22.inspectVideoCompatibility(path.join(tmpDir22, 'nonexistent_hevc_test.mkv'), { skipDiskRead: true });
+    assert.strictEqual(skipDiskCompat.mimeType, 'video/x-matroska', 'skipDiskRead inspection must preserve extension MIME without touching disk');
+    assert.strictEqual(skipDiskCompat.browserCompatible, false, 'skipDiskRead must flag HEVC filename/extension without disk I/O');
+
+    assert.ok(
+      prismJs22.includes('resolveAssetUrl') &&
+      prismJs22.includes('getSectionPosterCandidates') &&
+      prismJs22.includes('API_DEFAULT_TIMEOUT_MS') &&
+      prismJs22.includes('readBrowseSessionCache') &&
+      prismJs22.includes('browseSeq') &&
+      prismJs22.includes('data-retry-browse') &&
+      prismJs22.includes('loading="lazy" decoding="async"'),
+      'Theme 3 app.js must include unified asset URL resolution, section poster fallbacks, browse timeout/retry UI, session cache, request sequencing, and lazy card loading'
+    );
+
+    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock, Codec Fallback & High-Speed Browsing/Section Posters Verified');
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

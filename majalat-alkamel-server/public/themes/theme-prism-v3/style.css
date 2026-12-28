@@ -628,6 +628,7 @@ input {
 }
 
 .pr-story-inner {
+  position: relative;
   width: 100%;
   height: 100%;
   border-radius: 50%;
@@ -637,19 +638,31 @@ input {
   display: flex;
   align-items: center;
   justify-content: center;
+  contain: layout paint style;
 }
 
 .pr-story-img {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  inset: 2px;
+  width: calc(100% - 4px);
+  height: calc(100% - 4px);
   aspect-ratio: 1 / 1;
   border-radius: 50%;
   object-fit: cover;
   display: block;
-  background: #4C1D95;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  z-index: 2;
+}
+
+.pr-story-img.is-loaded {
+  opacity: 1;
 }
 
 .pr-story-emblem {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   border-radius: 50%;
@@ -657,7 +670,7 @@ input {
   align-items: center;
   justify-content: center;
   font-size: 24px;
-  background: linear-gradient(135deg, rgba(124, 58, 237, 0.72), rgba(76, 29, 149, 0.88));
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.80), rgba(76, 29, 149, 0.94));
 }
 
 .pr-story-live-pill {
@@ -965,19 +978,24 @@ input {
 .pr-cards-grid .pr-media-card {
   flex: initial;
   width: 100%;
+  contain: layout paint style;
+  content-visibility: auto;
+  contain-intrinsic-size: 150px 264px;
 }
 
 .pr-card-poster-wrap {
   position: relative;
   width: 100%;
   aspect-ratio: 2 / 3;
-  background: #2E1065;
+  background: linear-gradient(145deg, #2E1065 0%, #4C1D95 100%);
   overflow: hidden;
+  contain: layout paint;
 }
 
 .pr-card-poster {
   width: 100%;
   height: 100%;
+  aspect-ratio: 2 / 3;
   object-fit: cover;
   display: block;
 }
@@ -1156,10 +1174,10 @@ input {
 
 .pr-error-box {
   grid-column: 1 / -1;
-  padding: 18px 16px;
+  padding: 20px 16px;
   border-radius: 16px;
-  background: rgba(46, 16, 101, 0.90);
-  border: 1px solid rgba(251, 113, 133, 0.48);
+  background: rgba(46, 16, 101, 0.92);
+  border: 1.5px solid rgba(251, 113, 133, 0.52);
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -1167,10 +1185,34 @@ input {
   gap: 10px;
 }
 
+.pr-error-box.is-syncing {
+  border-color: rgba(251, 191, 36, 0.56);
+}
+
 .pr-error-msg {
   font-size: 13.5px;
   font-weight: 800;
   color: #FECDD3;
+}
+
+.pr-error-box.is-syncing .pr-error-msg {
+  color: #FEF08A;
+}
+
+.pr-loading-note {
+  grid-column: 1 / -1;
+  padding: 24px 16px;
+  border-radius: 16px;
+  background: rgba(59, 29, 110, 0.84);
+  border: 1px solid rgba(167, 139, 250, 0.36);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: #F3E8FF;
+  font-size: 14px;
+  font-weight: 800;
 }
 
 .pr-card-info {
@@ -1339,21 +1381,44 @@ input {
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
 }
 
+.pr-section-dir-visual {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1.5px solid rgba(221, 214, 254, 0.56);
+  background: linear-gradient(135deg, rgba(46, 16, 101, 0.88), rgba(91, 33, 182, 0.88));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  contain: layout paint;
+}
+
 .pr-section-dir-icon {
+  position: relative;
+  z-index: 1;
   font-size: 26px;
   line-height: 1;
 }
 
 .pr-section-dir-thumb {
-  width: 56px;
-  height: 56px;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 14px;
+  border-radius: 12px;
   object-fit: cover;
   display: block;
-  border: 1.5px solid rgba(255, 255, 255, 0.72);
-  background: rgba(221, 214, 254, 0.45);
-  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.12);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.pr-section-dir-thumb.is-loaded {
+  opacity: 1;
 }
 
 .pr-section-dir-name {
