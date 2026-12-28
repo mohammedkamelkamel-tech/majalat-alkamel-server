@@ -7799,6 +7799,7 @@
     if (!sync || !sync.status || sync.status === 'idle') return '';
     const isRunning = sync.status === 'running' || Boolean(sync.active);
     const isError = sync.status === 'error';
+    const isSkipped = sync.status === 'skipped' || sync.skipped === true;
     const total = Number(sync.totalSections || 0);
     const processed = Number(sync.processedSections || 0);
     const pct = isRunning
@@ -7808,23 +7809,31 @@
       ? 'rgba(239,68,68,0.12)'
       : isRunning
         ? 'rgba(14,165,233,0.12)'
-        : 'rgba(16,185,129,0.12)';
+        : isSkipped
+          ? 'rgba(148,163,184,0.10)'
+          : 'rgba(16,185,129,0.12)';
     const border = isError
       ? 'rgba(248,113,113,0.45)'
       : isRunning
         ? 'rgba(56,189,248,0.45)'
-        : 'rgba(16,185,129,0.42)';
-    const pillClass = isError ? 'pill-red' : isRunning ? 'pill-sky' : 'pill-green';
+        : isSkipped
+          ? 'rgba(148,163,184,0.35)'
+          : 'rgba(16,185,129,0.42)';
+    const pillClass = isError ? 'pill-red' : isRunning ? 'pill-sky' : isSkipped ? 'pill-slate' : 'pill-green';
     const badgeText = isError
       ? '⚠ خطأ في المزامنة'
       : isRunning
         ? '🔄 جاري التحقق من الأقراص'
-        : '✅ مكتمل';
+        : isSkipped
+          ? '⏭ تم تجاوز فحص الأقراص'
+          : '✅ مكتمل';
     const headingText = isError
       ? 'تعذر إكمال مزامنة الأقراص بعد الاستعادة'
       : isRunning
-        ? 'مزامنة تلقائية للأقراص بعد الاستعادة (في الخلفية)'
-        : 'اكتملت مزامنة الأقراص بعد الاستعادة تلقائياً';
+        ? 'مزامنة الأقراص قيد التشغيل'
+        : isSkipped
+          ? 'تمت استعادة إعدادات لوحة التحكم دون مزامنة الأقراص'
+          : 'اكتملت مزامنة الأقراص';
     const msg = String(sync.message || (isRunning ? 'جاري التحقق من الأقراص...' : 'مكتمل')).trim();
     const relinked = Number(sync.relinkedPathsCount || 0);
 
