@@ -9157,7 +9157,7 @@ app.get('/api/admin/database/restore/progress/:jobId', (req, res) => {
   res.json(publicStatus);
 });
 
-const RESTORE_EXECUTION_TIMEOUT_MS = 180000;
+// Restore is progress-driven; do not abort a live DB transaction with a wall-clock race.
 
 app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), rawBackupUploadMiddleware, async (req, res) => {
   if (serverRuntime.restoreInProgress) {
@@ -9255,13 +9255,6 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
   let pendingPostRestoreContinuation = null;
 
   const executeRestorePipeline = async () => {
-    let watchdogTimer = null;
-    const timeoutPromise = new Promise((_resolve, reject) => {
-      watchdogTimer = setTimeout(() => {
-        reject(new Error('انتهت مهلة استعادة النسخة الاحتياطية (180 ثانية) — تم إيقاف العملية وإعادة تشغيل القاعدة بأمان.'));
-      }, RESTORE_EXECUTION_TIMEOUT_MS);
-    });
-
     const coreWork = async () => {
       const restoreOpts = {
         postersDir: activePostersDir,
@@ -9433,11 +9426,9 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       return finalResponse;
     };
 
-    try {
-      return await Promise.race([coreWork(), timeoutPromise]);
-    } finally {
-      if (watchdogTimer) clearTimeout(watchdogTimer);
-    }
+    // Never release the restore lock while coreWork is still mutating the database.
+    // Long ZIP restores are monitored through the job-progress endpoint instead.
+    return await coreWork();
   };
 
   const releaseRestoreLock = () => {
