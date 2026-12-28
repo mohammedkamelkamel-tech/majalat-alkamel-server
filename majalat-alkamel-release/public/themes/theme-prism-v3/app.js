@@ -4,7 +4,7 @@
   const THEME_ID = 'theme-prism-v3';
   const ROUTE_CACHE_TTL_MS = 120000;
   const ROUTE_CACHE_MAX = 64;
-  const API_DEFAULT_TIMEOUT_MS = 8500;
+  const API_DEFAULT_TIMEOUT_MS = 30000;
   const BROWSE_SESSION_CACHE_KEY = 'alkamel_pr_browse_cache_v1';
   const BROWSE_SESSION_TTL_MS = 300000;
   const POSTER_CACHE_NAME = 'alkamel-prism-posters-v1';
@@ -3598,10 +3598,10 @@
 
     // 2) Gentle 2-wave bootstrap so mobile HTTP/1.1's 6-connection limit is never saturated
     // Wave 1 (Critical): site config, main sections, exclusive series & movies
-    const cfgPromise = apiGet('/api/public/config', { timeoutMs: 7000 }).catch(() => ({}));
-    const secPromise = apiGet('/api/library/sections', { useCache: false, timeoutMs: 7000 }).catch(() => ({ sections: [] }));
-    const exSeriesPromise = apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false, timeoutMs: 8500 }).catch(() => ({ items: [] }));
-    const exMoviesPromise = apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false, timeoutMs: 8500 }).catch(() => ({ items: [] }));
+    const cfgPromise = apiGet('/api/public/config', { timeoutMs: 30000 }).catch(() => ({}));
+    const secPromise = apiGet('/api/library/sections', { useCache: false, timeoutMs: 30000 }).catch(() => ({ sections: [] }));
+    const exSeriesPromise = apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false, timeoutMs: 30000 }).catch(() => ({ items: [] }));
+    const exMoviesPromise = apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false, timeoutMs: 30000 }).catch(() => ({ items: [] }));
 
     // Paint main sections & preload their posters IMMEDIATELY when /api/library/sections resolves
     const [cfg, secRes] = await Promise.all([cfgPromise, secPromise]);
@@ -3624,8 +3624,8 @@
     }
 
     // Wave 2 (Secondary feeds): start featured, live & batched shelves after sections have painted
-    const featPromise = apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false, timeoutMs: 8500 }).catch(() => ({ items: [] }));
-    const livePromise = apiGet('/api/live', { useCache: false, timeoutMs: 7000 }).catch(() => ({ channels: [] }));
+    const featPromise = apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false, timeoutMs: 30000 }).catch(() => ({ items: [] }));
+    const livePromise = apiGet('/api/live', { useCache: false, timeoutMs: 30000 }).catch(() => ({ channels: [] }));
     const shelvesPromise = loadHomeShelves();
 
     // Paint Hero, Exclusive Series/Movies, and Live Strip as soon as content feeds arrive (diff-guarded)
@@ -3654,9 +3654,9 @@
 
     // Wave 3 (User personalization): favorites, progress, notifications & shelves without blocking paint
     const [favRes, progRes, notifRes, freshShelves] = await Promise.all([
-      apiGet('/api/favorites', { timeoutMs: 7000 }).catch(() => ({ items: [] })),
-      apiGet('/api/playback/progress', { timeoutMs: 7000 }).catch(() => ({ items: [] })),
-      apiGet('/api/notifications/bootstrap', { timeoutMs: 7000 }).catch(() => ({ notifications: [], unreadCount: 0, announcements: [] })),
+      apiGet('/api/favorites', { timeoutMs: 30000 }).catch(() => ({ items: [] })),
+      apiGet('/api/playback/progress', { timeoutMs: 30000 }).catch(() => ({ items: [] })),
+      apiGet('/api/notifications/bootstrap', { timeoutMs: 30000 }).catch(() => ({ notifications: [], unreadCount: 0, announcements: [] })),
       shelvesPromise
     ]);
 
@@ -3700,7 +3700,7 @@
       state.lastCacheCheckAt = now;
       state.cacheCheckInFlight = true;
       try {
-        const freshCfg = await apiGet('/api/public/config', { useCache: false, timeoutMs: 6000 });
+        const freshCfg = await apiGet('/api/public/config', { useCache: false, timeoutMs: 30000 });
         if (isAnyMediaPlayerOpen()) {
           state.player.pendingCatalogRefresh = true;
           return;
@@ -3712,10 +3712,10 @@
           clearBrowseSessionCache();
           applySiteConfig(freshCfg);
           const [nextSec, nextExSeries, nextExMovies, nextFeat] = await Promise.all([
-            apiGet('/api/library/sections', { useCache: false, timeoutMs: 7000 }).catch(() => null),
-            apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false, timeoutMs: 8500 }).catch(() => null),
-            apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false, timeoutMs: 8500 }).catch(() => null),
-            apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false, timeoutMs: 8500 }).catch(() => null)
+            apiGet('/api/library/sections', { useCache: false, timeoutMs: 30000 }).catch(() => null),
+            apiGet('/api/library/browse?filter=exclusive_series&page=1&limit=10', { useCache: false, timeoutMs: 30000 }).catch(() => null),
+            apiGet('/api/library/browse?filter=exclusive_movies&page=1&limit=10', { useCache: false, timeoutMs: 30000 }).catch(() => null),
+            apiGet('/api/library/browse?filter=featured&page=1&limit=6', { useCache: false, timeoutMs: 30000 }).catch(() => null)
           ]);
           if (isAnyMediaPlayerOpen()) {
             state.player.pendingCatalogRefresh = true;
@@ -3803,7 +3803,7 @@
     state.annPollTimer = setInterval(async () => {
       if (document.hidden || isAnyMediaPlayerOpen()) return;
       try {
-        const activeRes = await apiGet('/api/announcements/active', { timeoutMs: 6000 });
+        const activeRes = await apiGet('/api/announcements/active', { timeoutMs: 30000 });
         if (Array.isArray(activeRes?.announcements) && activeRes.announcements.length > 0) {
           enqueueAnnouncements(activeRes.announcements);
         }
