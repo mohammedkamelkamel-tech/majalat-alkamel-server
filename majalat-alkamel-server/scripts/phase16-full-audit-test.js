@@ -2342,7 +2342,7 @@ async function run() {
 
     // 3p. Check 17: Safe ZIP Restore (Per-File 0/6..6/6 Progress, Unified Paths + Zip Slip Guard, magazine.db Session Preservation & Explicit Error State)
     assert.ok(
-      admHtml.includes("p.stage === 'error'") && admHtml.includes('xhr.timeout = 180000') && admHtml.includes('isError = false'),
+      admHtml.includes("p.stage === 'error'") && admHtml.includes('xhr.timeout = 900000') && admHtml.includes('isError = false'),
       'Admin restore UI must handle explicit stage=error, red error state, and XHR timeout'
     );
 
