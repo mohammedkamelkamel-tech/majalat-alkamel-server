@@ -9157,7 +9157,7 @@ app.get('/api/admin/database/restore/progress/:jobId', (req, res) => {
   res.json(publicStatus);
 });
 
-const RESTORE_EXECUTION_TIMEOUT_MS = 180000;
+// Restore completion is progress-driven; never race a live database mutation against a hard timeout.
 
 app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('database'), rawBackupUploadMiddleware, async (req, res) => {
   if (serverRuntime.restoreInProgress) {
@@ -9255,13 +9255,6 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
   let pendingPostRestoreContinuation = null;
 
   const executeRestorePipeline = async () => {
-    let watchdogTimer = null;
-    const timeoutPromise = new Promise((_resolve, reject) => {
-      watchdogTimer = setTimeout(() => {
-        reject(new Error('انتهت مهلة استعادة النسخة الاحتياطية (180 ثانية) — تم إيقاف العملية وإعادة تشغيل القاعدة بأمان.'));
-      }, RESTORE_EXECUTION_TIMEOUT_MS);
-    });
-
     const coreWork = async () => {
       const restoreOpts = {
         postersDir: activePostersDir,
@@ -9433,11 +9426,9 @@ app.post('/api/admin/database/restore', requireAdminAuth, requirePermission('dat
       return finalResponse;
     };
 
-    try {
-      return await Promise.race([coreWork(), timeoutPromise]);
-    } finally {
-      if (watchdogTimer) clearTimeout(watchdogTimer);
-    }
+    // Keep the restore lock until the real restore promise settles; otherwise a timeout
+    // could unfreeze the database while the same task is still writing to it.
+    return await coreWork();
   };
 
   const releaseRestoreLock = () => {
@@ -11416,7 +11407,8 @@ function enqueueSectionBackgroundSync(sectionRow, { actorName = 'system', reason
     result: null
   });
 
-  setImmediate(async () => {
+  // Give the HTTP response time to flush before synchronous filesystem traversal begins.
+  setTimeout(async () => {
     const startedAt = Date.now();
     try {
       if (!db || serverRuntime.restoreInProgress) {
@@ -11492,7 +11484,7 @@ function enqueueSectionBackgroundSync(sectionRow, { actorName = 'system', reason
         activeSectionSyncJobs.delete(secId);
       }
     }
-  });
+  }, 500);
 
   return jobId;
 }
