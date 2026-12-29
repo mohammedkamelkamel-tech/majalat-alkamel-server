@@ -257,13 +257,16 @@ async function run() {
   }
   console.log(`✓ 3. 100% Offline check passed across ${publicFiles.length} frontend files (0 external asset loads)`);
 
-  // 4. Verify clean pre-initialized magazine.db & initial backup snapshot
+  // 4. Verify clean pre-initialized magazine.db & initial ZIP backup snapshot
   const releaseDbApi = require(path.join(RELEASE_DIR, 'database'));
+  const releaseZipApi = require(path.join(RELEASE_DIR, 'lib', 'zip-archive'));
   const wasmPath = path.join(RELEASE_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
   const releaseDbPath = path.join(RELEASE_DIR, 'magazine.db');
   const backupsDir = path.join(RELEASE_DIR, 'backups');
-  const backupFiles = fs.readdirSync(backupsDir).filter((f) => f.endsWith('.db'));
-  assert.ok(backupFiles.length >= 1, 'Initial database backup must exist in backups/');
+  const legacyDbBackups = fs.readdirSync(backupsDir).filter((f) => f.toLowerCase().endsWith('.db'));
+  assert.strictEqual(legacyDbBackups.length, 0, `Release backups/ must contain zero .db files (ZIP-only), found: ${legacyDbBackups.join(', ')}`);
+  const backupFiles = fs.readdirSync(backupsDir).filter((f) => f.toLowerCase().endsWith('.zip'));
+  assert.ok(backupFiles.length >= 1, 'Initial ZIP database backup must exist in backups/');
 
   const dbCheck = await releaseDbApi.createDatabase(releaseDbPath, wasmPath);
   try {
@@ -281,14 +284,24 @@ async function run() {
     dbCheck.close();
   }
 
-  const backupDbCheck = await releaseDbApi.createDatabase(path.join(backupsDir, backupFiles[0]), wasmPath);
+  const initialZipEntries = releaseZipApi.readZipEntries(fs.readFileSync(path.join(backupsDir, backupFiles[0])));
+  const embeddedDbEntry = initialZipEntries.find((e) => e.name === 'db/magazine.db');
+  const embeddedJsonEntry = initialZipEntries.find((e) => e.name === 'db/estra7ah.json');
+  assert.ok(embeddedDbEntry && embeddedDbEntry.data.length > 0, 'Initial ZIP backup must include db/magazine.db');
+  assert.ok(embeddedJsonEntry && embeddedJsonEntry.data.length > 0, 'Initial ZIP backup must include db/estra7ah.json');
+  const { createSafeTestTempDir: createCheckTmpDir } = require('./test-tmp');
+  const verifyZipTmp = createCheckTmpDir('alkamel-p15-zipcheck-');
+  const extractedInitDb = path.join(verifyZipTmp, 'magazine.db');
+  fs.writeFileSync(extractedInitDb, embeddedDbEntry.data);
+  const backupDbCheck = await releaseDbApi.createDatabase(extractedInitDb, wasmPath);
   try {
     const bIntegrity = backupDbCheck.prepare('PRAGMA integrity_check;').get();
-    assert.strictEqual(String(Object.values(bIntegrity)[0]).toLowerCase(), 'ok', 'Initial backup integrity must be ok');
+    assert.strictEqual(String(Object.values(bIntegrity)[0]).toLowerCase(), 'ok', 'Initial ZIP backup embedded magazine.db integrity must be ok');
   } finally {
     backupDbCheck.close();
+    fs.rmSync(verifyZipTmp, { recursive: true, force: true });
   }
-  console.log(`✓ 4. Clean magazine.db & initial backup (${backupFiles[0]}) verified with 0 hardcoded passwords`);
+  console.log(`✓ 4. Clean magazine.db & initial ZIP backup (${backupFiles[0]}) verified with 0 hardcoded passwords`);
 
   // 5. Boot the ACTUAL packaged release server on an isolated temp runtime + custom editable port
   const { createSafeTestTempDir } = require('./test-tmp');

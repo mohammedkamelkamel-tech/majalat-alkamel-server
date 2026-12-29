@@ -12,6 +12,10 @@
  * - Always parses Central Directory (handles streaming/data-descriptor ZIPs cleanly)
  */
 
+const fs = require('fs');
+const path = require('path');
+const { Readable, Transform } = require('stream');
+const { pipeline } = require('stream/promises');
 const zlib = require('zlib');
 const { promisify } = require('util');
 
@@ -23,8 +27,8 @@ const SIG_EOCD = 0x06054b50;
 const FLAG_UTF8 = 0x0800;
 
 const DEFAULT_MAX_ENTRIES = 5000;
-const DEFAULT_MAX_ENTRY_BYTES = 80 * 1024 * 1024;
-const DEFAULT_MAX_TOTAL_BYTES = 250 * 1024 * 1024;
+const DEFAULT_MAX_ENTRY_BYTES = 100 * 1024 * 1024;
+const DEFAULT_MAX_TOTAL_BYTES = 350 * 1024 * 1024;
 
 const ALREADY_COMPRESSED_EXT_RE = /\.(jpg|jpeg|png|webp|gif|avif|mp4|mkv|webm|avi|rm|rmvb|mpg|mpeg|mp3|zip|gz|7z|rar)$/i;
 
@@ -44,6 +48,14 @@ function crc32(buf) {
     crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
   }
   return (crc ^ 0xffffffff) >>> 0;
+}
+
+function updateCrc32(prevCrc, chunk) {
+  let crc = prevCrc;
+  for (let i = 0; i < chunk.length; i++) {
+    crc = CRC32_TABLE[(crc ^ chunk[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return crc;
 }
 
 function toDosTimeDate(date = new Date()) {
@@ -107,10 +119,14 @@ function findEocdOffset(buf) {
 
 /**
  * Creates a standard ZIP archive buffer with UTF-8 filenames.
- * @param {Array<{name: string, data?: Buffer|string, isDir?: boolean, mtime?: Date}>} entries
+ * @param {Array<{name: string, data?: Buffer|string, isDir?: boolean, mtime?: Date, storeOnly?: boolean}>} entries
+ * @param {{ compressionLevel?: number }} [options]
  * @returns {Buffer}
  */
-function createZipBuffer(entries) {
+function createZipBuffer(entries, options = {}) {
+  const compressionLevel = Number.isInteger(options.compressionLevel)
+    ? Math.max(0, Math.min(9, options.compressionLevel))
+    : 6;
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -132,8 +148,8 @@ function createZipBuffer(entries) {
 
     let method = 0;
     let payload = rawData;
-    if (!entryIsDir && rawData.length > 64 && !ALREADY_COMPRESSED_EXT_RE.test(finalName)) {
-      const deflated = zlib.deflateRawSync(rawData, { level: 6 });
+    if (!entryIsDir && compressionLevel > 0 && !entry.storeOnly && rawData.length > 64 && !ALREADY_COMPRESSED_EXT_RE.test(finalName)) {
+      const deflated = zlib.deflateRawSync(rawData, { level: compressionLevel });
       if (deflated.length < rawData.length) {
         method = 8;
         payload = deflated;
@@ -757,6 +773,189 @@ async function extractZipEntryBufferAsync(rawBuffer, entryMeta, opts = {}) {
   };
 }
 
+function resolveInsideStagingDir(stagingRoot, entryName) {
+  const { normalized, isDir } = sanitizeZipEntryPath(entryName);
+  if (!normalized) return { destPath: '', normalized: '', isDir: true };
+  const cleanRel = isDir ? normalized.replace(/\/+$/, '') : normalized;
+  const resolvedRoot = path.resolve(stagingRoot);
+  const destPath = path.resolve(resolvedRoot, ...cleanRel.split('/'));
+  const rel = path.relative(resolvedRoot, destPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`تم رفض الأرشيف: مسار غير آمن خارج مجلد الاستخراج (${entryName}).`);
+  }
+  return { destPath, normalized, isDir };
+}
+
+/**
+ * Streams a single ZIP entry directly to disk (with CRC-32 + maxOutputLength checks)
+ * without keeping full decompressed payloads buffered in memory.
+ */
+async function extractZipEntryToFileStreaming(rawBuffer, entryMeta, destPath, opts = {}) {
+  const tolerant = opts.tolerant !== false;
+  const maxEntryBytes = opts.maxEntryBytes || DEFAULT_MAX_ENTRY_BYTES;
+  const buf = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || []);
+
+  if (!entryMeta || entryMeta.isDir) {
+    return { name: entryMeta ? entryMeta.name : '', destPath, size: 0, corrupt: false, error: null };
+  }
+  if (entryMeta.corrupt) {
+    if (!tolerant) {
+      throw new Error(`الملف «${entryMeta.name}» تالف داخل الأرشيف (${entryMeta.error || 'corrupt'}).`);
+    }
+    return { name: entryMeta.name, destPath, size: 0, corrupt: true, error: entryMeta.error || 'corrupt' };
+  }
+
+  await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+  const compressedSlice = buf.subarray(entryMeta.dataStart, entryMeta.dataEnd);
+
+  let writtenBytes = 0;
+  let runningCrc = 0xffffffff;
+  const crcMeter = new Transform({
+    transform(chunk, _enc, cb) {
+      writtenBytes += chunk.length;
+      if (writtenBytes > maxEntryBytes) {
+        cb(new Error('تجاوز حجم الملف الحد الأقصى بعد فك الضغط'));
+        return;
+      }
+      runningCrc = updateCrc32(runningCrc, chunk);
+      cb(null, chunk);
+    }
+  });
+
+  // Chunked readable over the compressed slice so backpressure yields cleanly to the event loop
+  const CHUNK_SIZE = 64 * 1024;
+  let offset = 0;
+  const sourceStream = new Readable({
+    read() {
+      if (offset >= compressedSlice.length) {
+        this.push(null);
+        return;
+      }
+      const end = Math.min(offset + CHUNK_SIZE, compressedSlice.length);
+      const part = compressedSlice.subarray(offset, end);
+      offset = end;
+      this.push(part);
+    }
+  });
+
+  try {
+    const ws = fs.createWriteStream(destPath);
+    if (entryMeta.method === 0) {
+      await pipeline(sourceStream, crcMeter, ws);
+    } else if (entryMeta.method === 8) {
+      const inflate = zlib.createInflateRaw({ maxOutputLength: maxEntryBytes });
+      await pipeline(sourceStream, inflate, crcMeter, ws);
+    } else {
+      ws.destroy();
+      throw new Error(`طريقة ضغط غير مدعومة (${entryMeta.method})`);
+    }
+
+    const finalCrc = (runningCrc ^ 0xffffffff) >>> 0;
+    if (writtenBytes > 0 && entryMeta.expectedCrc !== 0 && finalCrc !== entryMeta.expectedCrc) {
+      try { await fs.promises.unlink(destPath); } catch (_e) { /* ignore */ }
+      if (!tolerant) {
+        throw new Error(`تلف في التحقق من CRC للملف «${entryMeta.name}».`);
+      }
+      return { name: entryMeta.name, destPath: '', size: 0, corrupt: true, error: 'crc_mismatch' };
+    }
+
+    return { name: entryMeta.name, destPath, size: writtenBytes, corrupt: false, error: null };
+  } catch (err) {
+    try { await fs.promises.unlink(destPath); } catch (_e) { /* ignore */ }
+    if (!tolerant) {
+      throw new Error(`تعذر فك ضغط الملف «${entryMeta.name}»: ${err.message}`);
+    }
+    return { name: entryMeta.name, destPath: '', size: 0, corrupt: true, error: err.message };
+  }
+}
+
+/**
+ * Inspects a ZIP archive and stream-extracts all matching entries to an isolated temporary staging directory.
+ * Accepts either a Buffer or a file path on disk.
+ */
+async function extractZipToTempDirStreaming(source, stagingDir, opts = {}) {
+  const buf = Buffer.isBuffer(source)
+    ? source
+    : (typeof source === 'string' ? await fs.promises.readFile(source) : Buffer.from(source || []));
+  const inspected = inspectZipDirectory(buf, opts);
+  const dirEntries = inspected.entries || [];
+  if (dirEntries.length === 0) {
+    throw new Error('أرشيف ZIP فارغ ولا يحتوي على بيانات للاستعادة.');
+  }
+
+  const resolvedStaging = path.resolve(stagingDir);
+  await fs.promises.mkdir(resolvedStaging, { recursive: true });
+
+  const filterFn = typeof opts.filter === 'function' ? opts.filter : null;
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+  const checkAbort = typeof opts.checkAbort === 'function' ? opts.checkAbort : null;
+
+  const stagedEntries = [];
+  let extractedCount = 0;
+  let skippedCount = 0;
+  const totalEntries = dirEntries.length;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (checkAbort) checkAbort();
+    const meta = dirEntries[i];
+    if (meta.isDir) {
+      continue;
+    }
+    if (filterFn && !filterFn(meta)) {
+      continue;
+    }
+    const { destPath } = resolveInsideStagingDir(resolvedStaging, meta.name);
+    if (!destPath) {
+      skippedCount++;
+      continue;
+    }
+    const res = await extractZipEntryToFileStreaming(buf, meta, destPath, {
+      tolerant: opts.tolerant !== false,
+      maxEntryBytes: opts.maxEntryBytes
+    });
+    if (res.corrupt || !res.destPath) {
+      skippedCount++;
+      stagedEntries.push({
+        name: meta.name,
+        stagedPath: '',
+        size: 0,
+        corrupt: true,
+        error: res.error || 'corrupt'
+      });
+    } else {
+      extractedCount++;
+      stagedEntries.push({
+        name: meta.name,
+        stagedPath: res.destPath,
+        size: res.size,
+        corrupt: false,
+        error: null
+      });
+    }
+
+    if (onProgress && ((i + 1) % 4 === 0 || i + 1 === totalEntries)) {
+      onProgress({
+        processed: i + 1,
+        total: totalEntries,
+        extractedCount,
+        currentFile: meta.name
+      });
+    }
+    if ((i + 1) % 6 === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  return {
+    stagingDir: resolvedStaging,
+    entries: stagedEntries,
+    totalEntries,
+    totalUncompressedBytes: inspected.totalUncompressedBytes,
+    extractedCount,
+    skippedCount
+  };
+}
+
 module.exports = {
   crc32,
   isZipBuffer,
@@ -765,5 +964,7 @@ module.exports = {
   readZipEntries,
   readZipEntriesAsync,
   inspectZipDirectory,
-  extractZipEntryBufferAsync
+  extractZipEntryBufferAsync,
+  extractZipEntryToFileStreaming,
+  extractZipToTempDirStreaming
 };

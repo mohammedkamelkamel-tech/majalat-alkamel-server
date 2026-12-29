@@ -309,9 +309,19 @@ async function run() {
     setSetting(db, 'default_movies_scan_path', defaultArabicPath);
     ensureStarterSections(db, moviesRootPath, defaultArabicPath);
 
+    const uploadsDir = path.join(path.dirname(dbPath), 'uploads');
+    const postersDir = path.join(uploadsDir, 'posters');
+    const announcementsDir = path.join(uploadsDir, 'announcements');
+    const bannersDir = path.join(uploadsDir, 'banners');
+
     if (flags['backup-only']) {
-      const snap = createBackupSnapshot(db, backupsDir, String(flags.label || 'manual'));
-      console.log(`[OK] تم إنشاء نسخة احتياطية جديدة بنجاح: ${snap.name} (${snap.sizeBytes} bytes)`);
+      const snap = createBackupSnapshot(db, backupsDir, String(flags.label || 'manual'), {
+        postersDir,
+        uploadsDir,
+        announcementsDir,
+        bannersDir
+      });
+      console.log(`[OK] تم إنشاء نسخة احتياطية جديدة (ZIP) بنجاح: ${snap.name} (${snap.sizeBytes} bytes)`);
       return;
     }
 
@@ -374,11 +384,16 @@ async function run() {
 
     db.persist(true);
 
-    // Ensure at least one verified initial backup exists
+    // Ensure at least one verified initial ZIP backup exists
     const existingSnaps = listBackupSnapshots(backupsDir);
     if (existingSnaps.length === 0 || flags['create-initial-backup']) {
-      const snap = createBackupSnapshot(db, backupsDir, 'initial-release');
-      console.log(`[OK] تم إنشاء النسخة الاحتياطية الأولية: ${snap.name}`);
+      const snap = createBackupSnapshot(db, backupsDir, 'initial-release', {
+        postersDir,
+        uploadsDir,
+        announcementsDir,
+        bannersDir
+      });
+      console.log(`[OK] تم إنشاء النسخة الاحتياطية الأولية (ZIP): ${snap.name}`);
     }
 
     // Verify SQLite integrity

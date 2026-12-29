@@ -752,7 +752,7 @@ async function run() {
     assert.ok(magJs.includes('lastRenderedSectionsSig') && magJs.includes('computeSectionsSignature'), 'Portal must skip redundant sidebar DOM rebuilds on navigation');
 
     // 3. Fast non-blocking ZIP restore with real-time progress endpoint & UI progress bar
-    assert.ok(admHtml.includes('id="restoreProgressBox"') && admHtml.includes('startRestoreProgressPolling'), 'Admin restore UI must include live progress bar and progress polling');
+    assert.ok(admHtml.includes('id="restoreProgressBox"') && admHtml.includes('waitForRestoreJobCompletion'), 'Admin restore UI must include live progress bar and progress polling');
     const restoreJobId = 'audit_fast_restore_job';
     const zipExport2 = await httpRequest({
       port,
@@ -2346,24 +2346,27 @@ async function run() {
       'Admin restore UI must handle explicit stage=error, red error state, and XHR timeout'
     );
 
-    const { createZipBuffer: buildSixImgZip } = require(path.join(RELEASE_DIR, 'lib', 'zip-archive'));
+    const { createZipBuffer: buildSixImgZip, readZipEntries: readSixImgZipEntries } = require(path.join(RELEASE_DIR, 'lib', 'zip-archive'));
     const { restoreZipBackupBufferAsync } = require(path.join(RELEASE_DIR, 'database', 'backup'));
 
-    // 17a. Verify per-file extraction progress (0/6 -> 1/6 -> 2/6 -> 3/6 -> 4/6 -> 5/6 -> 6/6) & Zip Slip protection
+    // 17a. Verify per-file image swap progress (0/6 -> 1/6 -> ... -> 6/6) & Zip Slip protection
     const dbSnapRes = await httpRequest({
       port,
       method: 'POST',
       reqPath: '/api/admin/database/backups',
       headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'zip-6img-seed', format: 'db' })
+      body: JSON.stringify({ label: 'zip-6img-seed' })
     });
     assert.ok(dbSnapRes.status === 200 || dbSnapRes.status === 201);
+    assert.ok(String(dbSnapRes.json.snapshot.name || '').endsWith('.zip'), 'Seed snapshot must be .zip');
     const dbSnapDl = await httpRequest({
       port,
       reqPath: dbSnapRes.json.snapshot.downloadUrl,
       headers: { Cookie: adminCookie }
     });
     assert.strictEqual(dbSnapDl.status, 200);
+    const seedSqliteBytes = readSixImgZipEntries(dbSnapDl.raw).find((e) => e.name === 'db/magazine.db')?.data;
+    assert.ok(seedSqliteBytes && seedSqliteBytes.length > 0, 'Seed ZIP must embed db/magazine.db');
 
     // Zip Slip entries must be rejected at archive parsing/creation
     assert.throws(
@@ -2373,7 +2376,7 @@ async function run() {
     );
 
     const sixImageZip = buildSixImgZip([
-      { name: 'magazine.db', data: dbSnapDl.raw },
+      { name: 'magazine.db', data: seedSqliteBytes },
       { name: 'uploads/posters/poster_01.png', data: VALID_PNG },
       { name: 'SecsImag/sec_02.png', data: VALID_PNG },
       { name: 'ExtsImage/ext_03.png', data: VALID_PNG },
@@ -2389,7 +2392,7 @@ async function run() {
     const unitAvatars = path.join(unitTmp, 'uploads', 'avatars');
     const unitBackups = path.join(unitTmp, 'backups');
     const unitDbPath = path.join(unitTmp, 'magazine.db');
-    fs.writeFileSync(unitDbPath, dbSnapDl.raw);
+    fs.writeFileSync(unitDbPath, seedSqliteBytes);
     const { createDatabase } = require(path.join(RELEASE_DIR, 'lib', 'db'));
     const unitWasmPath = path.join(RELEASE_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
     const unitDb = await createDatabase(unitDbPath, unitWasmPath);
@@ -2403,10 +2406,10 @@ async function run() {
         onProgress: (evt) => progressEvents.push(evt)
       });
       assert.strictEqual(unitRestoreRes.imagesRestored, 6, `Expected 6 valid images restored (Zip Slip ignored), got ${unitRestoreRes.imagesRestored}`);
-      const extractEvents = progressEvents.filter((e) => e.stage === 'extract_images');
-      const seenProcessed = extractEvents.map((e) => e.processed);
-      for (let i = 0; i <= 6; i += 1) {
-        assert.ok(seenProcessed.includes(i), `Extract progress MUST emit per-file step ${i}/6 (seen: ${JSON.stringify(seenProcessed)})`);
+      const swapEvents = progressEvents.filter((e) => e.stage === 'swap' && Number.isFinite(Number(e.processed)));
+      const seenProcessed = swapEvents.map((e) => Number(e.processed));
+      for (let i = 1; i <= 6; i += 1) {
+        assert.ok(seenProcessed.includes(i), `Swap progress MUST emit per-file step ${i}/6 (seen: ${JSON.stringify(seenProcessed)})`);
       }
       assert.ok(fs.existsSync(path.join(unitPosters, 'poster_01.png')), 'uploads/posters/poster_01.png must extract to postersDir');
       assert.ok(fs.existsSync(path.join(unitPosters, 'sec_02.png')), 'SecsImag/sec_02.png must extract to postersDir');
@@ -2435,7 +2438,11 @@ async function run() {
     });
     assert.strictEqual(liveSixRestore.status, 200, `Live 6-image magazine.db ZIP restore failed: ${liveSixRestore.body}`);
     assert.strictEqual(Number(liveSixRestore.json.imagesRestored), 6, 'Live 6-image restore must report 6 extracted images');
-    assert.ok(String(liveSixRestore.json.safetyBackupName || '').startsWith('alkamel-pre-restore-'), 'Live restore must preserve alkamel-pre-restore-*.db safety backup');
+    assert.ok(
+      String(liveSixRestore.json.safetyBackupName || '').startsWith('pre-restore-') &&
+      String(liveSixRestore.json.safetyBackupName || '').endsWith('.zip'),
+      `Live restore must preserve pre-restore-*.zip safety backup, got ${liveSixRestore.json.safetyBackupName}`
+    );
 
     const sixProg = await httpRequest({
       port,
@@ -4477,18 +4484,20 @@ async function run() {
       'Theme 3 app.js must include unified asset URL resolution, section poster fallbacks, browse timeout/retry UI, session cache, request sequencing, and lazy card loading'
     );
 
-    // 22h. Backup Multi-Directory Discovery / Rescan & Nested Movie Subfolder On-Demand Disk Fallback
+    // 22h. Backup Multi-Directory Discovery (ZIP-Only) / Rescan & Nested Movie Subfolder On-Demand Disk Fallback
     const primaryBackupsDir22 = path.join(tmpDir22, 'backups');
     const nestedBackupsSub22 = path.join(primaryBackupsDir22, 'archive-old');
     fs.mkdirSync(nestedBackupsSub22, { recursive: true });
-    // Minimal valid ZIP magic header (PK\x03\x04) & SQLite magic header ("SQLite format 3\0")
+    // Minimal valid ZIP magic header (PK\x03\x04) & legacy SQLite decoy (must be excluded by ZIP-only policy!)
     const fakeZipHeader = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(60, 0x20)]);
     const fakeSqliteHeader = Buffer.concat([Buffer.from('SQLite format 3\0', 'utf8'), Buffer.alloc(96, 0x00)]);
     const arabicBackupName = 'نسخة احتياطية استراحة الكامل (2026).zip';
-    const nestedBackupName = 'Alkamel Backup (Old 1).db';
+    const nestedBackupName = 'Alkamel Backup (Old 1).zip';
+    const ignoredDbName = 'legacy-ignored-backup.db';
     const legacyBackupName = 'alkamel-straha-legacy (2025).zip';
     fs.writeFileSync(path.join(primaryBackupsDir22, arabicBackupName), fakeZipHeader);
-    fs.writeFileSync(path.join(nestedBackupsSub22, nestedBackupName), fakeSqliteHeader);
+    fs.writeFileSync(path.join(primaryBackupsDir22, ignoredDbName), fakeSqliteHeader);
+    fs.writeFileSync(path.join(nestedBackupsSub22, nestedBackupName), fakeZipHeader);
     fs.writeFileSync(path.join(tmpLegacyBackups22, legacyBackupName), fakeZipHeader);
 
     const backupsRes22 = await httpRequest({
@@ -4498,14 +4507,18 @@ async function run() {
     });
     assert.strictEqual(backupsRes22.status, 200, `Backups rescan failed: ${backupsRes22.body}`);
     assert.strictEqual(backupsRes22.json.rescanned, true, 'Rescan query param must set rescanned: true');
+    assert.strictEqual(backupsRes22.json.formatPolicy, 'zip-only', 'Backups API must advertise zip-only policy');
     assert.ok(Array.isArray(backupsRes22.json.scannedDirs) && backupsRes22.json.scannedDirs.length >= 2, 'scannedDirs must report primary + legacy backup dirs');
     const snapList22 = backupsRes22.json.snapshots || [];
     const arabicSnap = snapList22.find((s) => s.name === arabicBackupName);
     const nestedSnap = snapList22.find((s) => s.name === nestedBackupName);
     const legacySnap = snapList22.find((s) => s.name === legacyBackupName);
+    const ignoredDbSnap = snapList22.find((s) => s.name === ignoredDbName);
     assert.ok(arabicSnap && arabicSnap.sizeBytes > 0 && arabicSnap.createdAt, 'Arabic + spaces + parentheses ZIP backup must be discovered');
-    assert.ok(nestedSnap && nestedSnap.relPath === `archive-old/${nestedBackupName}`, 'Nested 1-level subfolder backup must be discovered');
-    assert.ok(legacySnap && legacySnap.isPrimaryDir === false && legacySnap.sourceId, 'Legacy extra backup directory snapshot must be discovered with sourceId');
+    assert.ok(nestedSnap && nestedSnap.relPath === `archive-old/${nestedBackupName}`, 'Nested 1-level subfolder ZIP backup must be discovered');
+    assert.ok(legacySnap && legacySnap.isPrimaryDir === false && legacySnap.sourceId, 'Legacy extra backup directory ZIP snapshot must be discovered with sourceId');
+    assert.strictEqual(ignoredDbSnap, undefined, 'Legacy .db files must NOT appear in ZIP-only backups list');
+    assert.ok(snapList22.every((s) => s.name.toLowerCase().endsWith('.zip')), 'Every listed backup snapshot must be .zip');
 
     // Download both Arabic primary backup and legacy extra-dir backup
     const dlArabicRes = await httpRequest({
@@ -4737,16 +4750,17 @@ async function run() {
       `Sub-section "أفلام هندي 2026" must match "2026 هندي@" on disk despite word order and "@" symbol, got ${JSON.stringify(browseSymSub.json.items)}`
     );
 
-    // D) Automatic Post-Restore Disk Sync + Live Status Endpoint + Admin Status Banner
+    // D) Automatic Post-Restore Disk Sync (Background Job) + Live Status Endpoint + Admin Status Banner
     const preRestoreSnapRes = await httpRequest({
       port: p22,
       method: 'POST',
       reqPath: '/api/admin/database/backups',
       headers: headers22Post,
-      body: JSON.stringify({ label: 'before-post-restore-sync-test', format: 'db' })
+      body: JSON.stringify({ label: 'before-post-restore-sync-test' })
     });
     assert.strictEqual(preRestoreSnapRes.status, 201, `Create backup before restore test failed: ${preRestoreSnapRes.body}`);
     const preRestoreSnapName = preRestoreSnapRes.json.snapshot.name;
+    assert.ok(preRestoreSnapName.endsWith('.zip'), `Pre-restore snapshot must be .zip, got ${preRestoreSnapName}`);
 
     // Add a brand-new movie file on disk AFTER the backup was taken (so it does NOT exist in the backup DB)
     const postRestoreNewDir = path.join(hindiAtDir, 'FreshAfterBackup (2026)');
@@ -4876,7 +4890,7 @@ async function run() {
         `Automatic rollback must restore pre-restore safety snapshot intact, got ${JSON.stringify(afterRollbackNames)}`
       );
 
-      // Now run full streaming ZIP restore without fault injection & verify progress moves past 65% smoothly
+      // Now run full streaming 5-stage ZIP restore without fault injection & verify all 5 stages + progress past 65%
       const progressEvents22 = [];
       const streamRestoreRes = await backupLib22.restoreZipBackupBufferAsync(rbDb, rbBackups22, zipBuf22, zipSnap22.name, {
         postersDir: rbPosters22,
@@ -4884,9 +4898,13 @@ async function run() {
       });
       assert.strictEqual(streamRestoreRes.ok, true);
       assert.strictEqual(streamRestoreRes.streamingExtraction, true);
+      const completedStageNames22 = (streamRestoreRes.stageLog || []).filter((s) => s.status === 'completed').map((s) => s.stage);
+      for (const reqStage of ['extraction', 'db-checkpoint', 'pre-restore-zip', 'swap', 'reopen']) {
+        assert.ok(completedStageNames22.includes(reqStage), `Streaming restore stageLog must complete stage ${reqStage}, got ${JSON.stringify(streamRestoreRes.stageLog)}`);
+      }
       assert.ok(
-        progressEvents22.some((e) => e.stage === 'extract_images' && Number(e.percent) > 65),
-        `Streaming ZIP restore must advance progress smoothly past 65%, got ${JSON.stringify(progressEvents22)}`
+        progressEvents22.some((e) => e.stage === 'swap' && Number(e.percent) > 65),
+        `Streaming ZIP restore must advance progress smoothly past 65% during swap, got ${JSON.stringify(progressEvents22)}`
       );
 
       // Verify WAL/SHM sidecar cleanup during restoreFromBuffer
@@ -4990,7 +5008,432 @@ async function run() {
       'Theme 3 app.js must include instant compatibility detection for AVI, RM, RMVB, MPEG, MPG using canPlayType and MIME/extension checks'
     );
 
-    console.log('✓ 22. Auto-Fetch Posters, Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, Backup Discovery, Symbol-Drift Subfolder Fallback, Streaming ZIP Restore+Rollback, Indexing Mutex & Auto Post-Restore Sync Verified');
+    // 22l. ZIP-Only Policy Enforcement, 12.5 MB "نسخه.zip" Fast Non-Blocking Restore, Per-Stage Timeout & Lock Rollback, and Admin UI Audit
+    // A) Direct GET /api/admin/database/backup MUST return a ZIP package containing db/magazine.db + db/*.json
+    const directBkRes22 = await httpRequest({
+      port: p22,
+      reqPath: '/api/admin/database/backup',
+      headers: { Cookie: cookie22 }
+    });
+    assert.strictEqual(directBkRes22.status, 200, `GET /api/admin/database/backup failed: ${directBkRes22.status}`);
+    assert.strictEqual(directBkRes22.raw.readUInt32LE(0), 0x04034b50, 'GET /api/admin/database/backup must download a ZIP archive (PK\\x03\\x04)');
+    const directBkEntries22 = zipLib22.readZipEntries(directBkRes22.raw);
+    const directBkNames22 = directBkEntries22.map((e) => e.name);
+    assert.ok(directBkNames22.includes('db/magazine.db'), 'Exported ZIP must include db/magazine.db');
+    assert.ok(directBkNames22.includes('db/estra7ah.json'), 'Exported ZIP must include db/estra7ah.json');
+    assert.ok(directBkNames22.includes('manifest.json'), 'Exported ZIP must include manifest.json');
+
+    // B) Reject .db format on creation AND restore (both raw upload and snapshot name)
+    const rejectDbCreate22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/database/backups',
+      headers: headers22Post,
+      body: JSON.stringify({ label: 'forbid-db', format: 'db' })
+    });
+    assert.strictEqual(rejectDbCreate22.status, 400, 'POST /api/admin/database/backups with format=db must return 400');
+
+    const rejectDbUpload22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: {
+        Cookie: cookie22,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('old-backup.db')
+      },
+      body: directBkEntries22.find((e) => e.name === 'db/magazine.db').data
+    });
+    assert.strictEqual(rejectDbUpload22.status, 400, 'Raw .db upload to /api/admin/database/restore must return 400');
+
+    const rejectDbSnap22 = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore',
+      headers: headers22Post,
+      body: JSON.stringify({ backupName: 'legacy-ignored-backup.db' })
+    });
+    assert.strictEqual(rejectDbSnap22.status, 400, 'Snapshot restore of .db filename must return 400');
+
+    // C) Build a realistic ~12.5 MB ZIP ("نسخه.zip") using pseudo-random incompressible poster payloads + db/magazine.db + db/estra7ah.json
+    const crypto22 = require('crypto');
+    const largeEntries22 = [
+      { name: 'db/magazine.db', data: directBkEntries22.find((e) => e.name === 'db/magazine.db').data },
+      { name: 'db/estra7ah.json', data: directBkEntries22.find((e) => e.name === 'db/estra7ah.json').data }
+    ];
+    for (let k = 0; k < 24; k += 1) {
+      // Valid PNG signature + 520 KB pseudo-random bytes so compressed ZIP size exceeds 12.1 MB
+      const payload = Buffer.concat([validPngBuf, crypto22.randomBytes(520 * 1024)]);
+      largeEntries22.push({ name: `ExtsImage/large_poster_${String(k + 1).padStart(2, '0')}.png`, data: payload });
+    }
+    const largeZipBuf22 = zipLib22.createZipBuffer(largeEntries22, { compressionLevel: 1 });
+    assert.ok(largeZipBuf22.length > 12.1 * 1024 * 1024, `Synthetic نسخه.zip must exceed 12.1 MB, got ${(largeZipBuf22.length / (1024 * 1024)).toFixed(2)} MB`);
+
+    const largeRestoreStartMs = Date.now();
+    const largeJobId22 = `rst_large_12mb_${Date.now()}`;
+    const largeStartRes = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/database/restore?async=1',
+      headers: {
+        Cookie: cookie22,
+        'Content-Type': 'application/octet-stream',
+        'X-Backup-File-Name': encodeURIComponent('نسخه.zip'),
+        'X-Restore-Job-Id': largeJobId22,
+        'X-Restore-Async': '1'
+      },
+      body: largeZipBuf22
+    });
+    assert.strictEqual(largeStartRes.status, 202, `12.5 MB نسخه.zip async restore start failed: ${largeStartRes.body}`);
+
+    let largeDonePayload = null;
+    for (let poll = 0; poll < 120; poll += 1) {
+      const pr = await httpRequest({
+        port: p22,
+        reqPath: `/api/admin/database/restore/progress/${largeJobId22}`,
+        headers: { Cookie: cookie22 }
+      });
+      assert.strictEqual(pr.status, 200, `Progress poll failed: ${pr.status}`);
+      if (pr.json && pr.json.done) {
+        largeDonePayload = pr.json;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    const largeRestoreElapsedMs = Date.now() - largeRestoreStartMs;
+    assert.ok(largeDonePayload && !largeDonePayload.error && largeDonePayload.result?.ok, `12.5 MB نسخه.zip restore failed: ${JSON.stringify(largeDonePayload)}`);
+    assert.ok(largeRestoreElapsedMs < 15000, `12.5 MB نسخه.zip restore must finish fast (< 15s, never 180s timeout), took ${largeRestoreElapsedMs}ms`);
+    assert.strictEqual(Number(largeDonePayload.result.imagesRestored), 24, 'All 24 images from 12.5 MB نسخه.zip must be restored');
+    assert.ok(
+      String(largeDonePayload.result.safetyBackupName || '').startsWith('pre-restore-') &&
+      String(largeDonePayload.result.safetyBackupName || '').endsWith('.zip'),
+      `Pre-restore safety package must be pre-restore-*.zip, got ${largeDonePayload.result.safetyBackupName}`
+    );
+    const largeStageNames = (largeDonePayload.result.stageLog || []).filter((s) => s.status === 'completed').map((s) => s.stage);
+    for (const stName of ['extraction', 'db-checkpoint', 'pre-restore-zip', 'swap', 'reopen']) {
+      assert.ok(largeStageNames.includes(stName), `12.5 MB restore must log completed stage ${stName}, got ${JSON.stringify(largeDonePayload.result.stageLog)}`);
+    }
+    assert.ok(
+      largeDonePayload.result.postRestoreSyncStatus &&
+      ['queued', 'running', 'completed'].includes(largeDonePayload.result.postRestoreSyncStatus.status),
+      `Post-restore sync must be decoupled into background job, got ${JSON.stringify(largeDonePayload.result.postRestoreSyncStatus)}`
+    );
+
+    // Wait for decoupled background post-restore sync job to finish cleanly
+    let bgSyncDone22 = null;
+    for (let poll = 0; poll < 40; poll += 1) {
+      const sRes = await httpRequest({
+        port: p22,
+        reqPath: '/api/admin/database/post-restore-sync/status',
+        headers: { Cookie: cookie22 }
+      });
+      if (sRes.status === 200 && sRes.json?.sync?.status === 'completed') {
+        bgSyncDone22 = sRes.json.sync;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    assert.ok(bgSyncDone22 && bgSyncDone22.status === 'completed', `Background post-restore sync job must complete asynchronously, got ${JSON.stringify(bgSyncDone22)}`);
+
+    // D) Independent per-stage timeout & lock-failure automatic rollback diagnostics
+    const diagDir22 = path.join(tmpDir22, 'stage-diag-audit');
+    const diagBackups22 = path.join(diagDir22, 'backups');
+    const diagPosters22 = path.join(diagDir22, 'posters');
+    fs.mkdirSync(diagPosters22, { recursive: true });
+    const diagDbPath22 = path.join(diagDir22, 'magazine.db');
+    const diagDb22 = await dbLib22.createDatabase(diagDbPath22, path.join(repoRoot22, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'));
+    try {
+      diagDb22.prepare(`INSERT INTO sections (name, section_type, content_mode, auto_scan_enabled) VALUES ('قسم تشخيص المراحل', 'movies', 'manual', 0)`).run();
+      diagDb22.persist(true);
+      const diagZipSnap = backupLib22.createZipBackupSnapshot(diagDb22, diagBackups22, { postersDir: diagPosters22, label: 'diag' });
+      const diagZipBuf = fs.readFileSync(diagZipSnap.path);
+
+      // Independent timeout on `extraction` stage
+      let stageTimeoutErr = null;
+      try {
+        await backupLib22.restoreZipBackupBufferAsync(diagDb22, diagBackups22, diagZipBuf, diagZipSnap.name, {
+          postersDir: diagPosters22,
+          stageTimeoutsMs: { extraction: 80 },
+          beforeStageHook: async (stageName) => {
+            if (stageName === 'extraction') await new Promise((r) => setTimeout(r, 220));
+          }
+        });
+      } catch (e) {
+        stageTimeoutErr = e;
+      }
+      assert.ok(stageTimeoutErr && stageTimeoutErr.failedStage === 'extraction', `Independent stage timeout must report failedStage='extraction', got ${stageTimeoutErr?.failedStage}: ${stageTimeoutErr?.message}`);
+
+      // Simulated lock error (`EBUSY`) during `swap` stage must auto-rollback from pre-restore-*.zip and report exact failedStage='swap'
+      diagDb22.prepare('DELETE FROM sections').run();
+      diagDb22.prepare(`INSERT INTO sections (name, section_type, content_mode, auto_scan_enabled) VALUES ('قسم محفوظ قبل تعارض القفل', 'movies', 'manual', 0)`).run();
+      diagDb22.persist(true);
+      let lockSwapErr = null;
+      try {
+        await backupLib22.restoreZipBackupBufferAsync(diagDb22, diagBackups22, diagZipBuf, diagZipSnap.name, {
+          postersDir: diagPosters22,
+          beforeStageHook: async (stageName) => {
+            if (stageName === 'swap') {
+              const e = new Error('EBUSY: resource busy or locked');
+              e.code = 'EBUSY';
+              throw e;
+            }
+          }
+        });
+      } catch (e) {
+        lockSwapErr = e;
+      }
+      assert.ok(lockSwapErr && lockSwapErr.failedStage === 'swap' && lockSwapErr.rolledBack === true, `Swap lock failure must report failedStage='swap' & rolledBack=true, got ${JSON.stringify({ failedStage: lockSwapErr?.failedStage, rolledBack: lockSwapErr?.rolledBack })}`);
+      assert.ok(String(lockSwapErr.safetyBackupName || '').endsWith('.zip'), 'Rollback must reference pre-restore-*.zip');
+      const survivedRows = diagDb22.prepare('SELECT name FROM sections').all().map((r) => r.name);
+      assert.ok(survivedRows.includes('قسم محفوظ قبل تعارض القفل'), `DB must remain rolled back intact after swap lock failure, got ${JSON.stringify(survivedRows)}`);
+    } finally {
+      diagDb22.close();
+    }
+
+    // E) Verify Admin UI is strictly ZIP-only with 5-stage diagnostic indicators (no .db backup button or .db accept)
+    assert.strictEqual(freshAdminHtml22.includes('createServerBackup('), false, 'admin.html must NOT contain createServerBackup (.db button removed)');
+    assert.strictEqual(freshAdminHtml22.includes('إنشاء نسخة احتياطية (.db)'), false, 'admin.html must NOT display ".db" backup creation button');
+    assert.strictEqual(freshAdminHtml22.includes('alkamel-straha-backup.db'), false, 'admin.html must NOT offer direct .db download button');
+    assert.ok(
+      freshAdminHtml22.includes('accept=".zip,application/zip,application/x-zip-compressed"') &&
+      freshAdminHtml22.includes('RESTORE_STAGE_DEFS') &&
+      freshAdminHtml22.includes('id="restoreStageSteps"') &&
+      freshAdminHtml22.includes('id="restoreStageDiagNote"') &&
+      freshAdminHtml22.includes('pre-restore-*.zip'),
+      'admin.html must enforce ZIP-only file chooser and include 5-stage restore progress & failure diagnostics'
+    );
+
+    // =========================================================================
+    // 22m. Deep Recursive Folder Hierarchy Scope Tree (Levels 1-5) & Isolated Branch Poster Fetch
+    // =========================================================================
+    const deepRoot22m = path.join(tmpDir22, 'deep-scope-tree-media');
+    const deepIndianRoot = path.join(deepRoot22m, 'indian-movies');
+    const deep2026AtDir = path.join(deepIndianRoot, '2026 هندي@');
+    const deepLevel4Batch = path.join(deep2026AtDir, 'دفعة يناير');
+    const deepLevel5Sub = path.join(deepLevel4Batch, 'مترجم خاص');
+    const deepFilmA = path.join(deepLevel4Batch, 'Inception Deep Target (2026)');
+    const deepFilmB = path.join(deepLevel5Sub, 'عاصفة الصحراء الهندية (2026)');
+    const deep2025SiblingDir = path.join(deepIndianRoot, '2025 هندي');
+    const deepSiblingFilm = path.join(deep2025SiblingDir, 'Inception Sibling Untouched (2025)');
+    const deepAnimeRoot = path.join(deepRoot22m, 'anime-series');
+    const deepAnimeShow = path.join(deepAnimeRoot, 'هجوم العمالقة');
+    const deepAnimeSeason1 = path.join(deepAnimeShow, 'الموسم 1');
+    for (const d of [deepFilmA, deepFilmB, deepSiblingFilm, deepAnimeSeason1]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+    fs.writeFileSync(path.join(deepFilmA, 'movie.mp4'), Buffer.alloc(64 * 1024, 0x31));
+    fs.writeFileSync(path.join(deepFilmB, 'movie.mp4'), Buffer.alloc(64 * 1024, 0x32));
+    fs.writeFileSync(path.join(deepSiblingFilm, 'movie.mp4'), Buffer.alloc(64 * 1024, 0x33));
+    fs.writeFileSync(path.join(deepAnimeSeason1, 'Ep01.mp4'), Buffer.alloc(64 * 1024, 0x34));
+
+    const secDeepMoviesRoot = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({ name: 'أفلام عميقة', sectionType: 'movies', contentMode: 'auto', autoScanEnabled: false, scanPaths: [] })
+    });
+    assert.strictEqual(secDeepMoviesRoot.status, 201, `Create deep movies root failed: ${secDeepMoviesRoot.body}`);
+    const deepMoviesRootId = JSON.parse(secDeepMoviesRoot.body).section.id;
+
+    const secDeepIndian = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'افلام هندي عميق',
+        parentId: deepMoviesRootId,
+        sectionType: 'movies',
+        contentMode: 'auto',
+        autoScanEnabled: true,
+        scanPaths: [deepIndianRoot]
+      })
+    });
+    assert.strictEqual(secDeepIndian.status, 201, `Create deep Indian subsection failed: ${secDeepIndian.body}`);
+    const deepIndianSecId = JSON.parse(secDeepIndian.body).section.id;
+
+    const secDeepSeriesRoot = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({ name: 'مسلسلات عميقة', sectionType: 'series', contentMode: 'auto', autoScanEnabled: false, scanPaths: [] })
+    });
+    assert.strictEqual(secDeepSeriesRoot.status, 201, `Create deep series root failed: ${secDeepSeriesRoot.body}`);
+    const deepSeriesRootId = JSON.parse(secDeepSeriesRoot.body).section.id;
+
+    const secDeepAnime = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/sections',
+      headers: headers22Post,
+      body: JSON.stringify({
+        name: 'مسلسلات أنمي عميق',
+        parentId: deepSeriesRootId,
+        sectionType: 'series',
+        contentMode: 'auto',
+        autoScanEnabled: true,
+        scanPaths: [deepAnimeRoot]
+      })
+    });
+    assert.strictEqual(secDeepAnime.status, 201, `Create deep anime subsection failed: ${secDeepAnime.body}`);
+    const deepAnimeSecId = JSON.parse(secDeepAnime.body).section.id;
+
+    // Trigger SQLite indexing for both Level 2 sub-sections
+    const scanDeepIndian = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: `/api/admin/sections/${deepIndianSecId}/sync`,
+      headers: headers22Post,
+      body: JSON.stringify({})
+    });
+    assert.strictEqual(scanDeepIndian.status, 200, `Scan deep Indian failed: ${scanDeepIndian.body}`);
+    const scanDeepAnime = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: `/api/admin/sections/${deepAnimeSecId}/sync`,
+      headers: headers22Post,
+      body: JSON.stringify({})
+    });
+    assert.strictEqual(scanDeepAnime.status, 200, `Scan deep Anime failed: ${scanDeepAnime.body}`);
+
+    // A) Fast recursive SQLite scope-tree up to 5 levels
+    const scopeStartMs = Date.now();
+    const scopeTreeRes = await httpRequest({
+      port: p22,
+      method: 'GET',
+      reqPath: '/api/admin/posters/scope-tree?maxDepth=5',
+      headers: headers22Get
+    });
+    const scopeElapsedMs = Date.now() - scopeStartMs;
+    assert.strictEqual(scopeTreeRes.status, 200, `scope-tree failed: ${scopeTreeRes.body}`);
+    assert.ok(scopeElapsedMs < 1500, `scope-tree must respond rapidly from SQLite cache, took ${scopeElapsedMs}ms`);
+    const scopeTreeData = JSON.parse(scopeTreeRes.body);
+    assert.strictEqual(scopeTreeData.ok, true);
+    assert.ok(Array.isArray(scopeTreeData.nodes) && scopeTreeData.nodes.length >= 8, 'scope-tree must return multi-level nodes');
+
+    const node2026At = scopeTreeData.nodes.find((n) => n.nodeType === 'folder' && n.title === '2026 هندي@');
+    assert.ok(node2026At && node2026At.level === 3 && node2026At.folderItemId > 0, `Level 3 folder "2026 هندي@" must appear in scope-tree, got: ${JSON.stringify(node2026At)}`);
+    assert.strictEqual(node2026At.hierarchyPath, 'أفلام عميقة / افلام هندي عميق / 2026 هندي@', `Full hierarchyPath mismatch: ${node2026At.hierarchyPath}`);
+
+    const nodeLevel4Batch = scopeTreeData.nodes.find((n) => n.nodeType === 'folder' && n.title === 'دفعة يناير');
+    assert.ok(nodeLevel4Batch && nodeLevel4Batch.level === 4, `Level 4 folder "دفعة يناير" must appear in scope-tree, got: ${JSON.stringify(nodeLevel4Batch)}`);
+    assert.strictEqual(nodeLevel4Batch.hierarchyPath, 'أفلام عميقة / افلام هندي عميق / 2026 هندي@ / دفعة يناير');
+
+    const nodeLevel5Sub = scopeTreeData.nodes.find((n) => n.nodeType === 'folder' && n.title === 'مترجم خاص');
+    assert.ok(nodeLevel5Sub && nodeLevel5Sub.level === 5, `Level 5 folder "مترجم خاص" must appear in scope-tree, got: ${JSON.stringify(nodeLevel5Sub)}`);
+    assert.strictEqual(nodeLevel5Sub.hierarchyPath, 'أفلام عميقة / افلام هندي عميق / 2026 هندي@ / دفعة يناير / مترجم خاص');
+
+    const nodeAnimeSeason1 = scopeTreeData.nodes.find((n) => n.nodeType === 'folder' && n.title === 'الموسم 1' && n.hierarchyPath.includes('هجوم العمالقة'));
+    assert.ok(nodeAnimeSeason1 && nodeAnimeSeason1.level === 4, `Level 4 anime season folder must appear in scope-tree, got: ${JSON.stringify(nodeAnimeSeason1)}`);
+    assert.strictEqual(nodeAnimeSeason1.hierarchyPath, 'مسلسلات عميقة / مسلسلات أنمي عميق / هجوم العمالقة / الموسم 1');
+
+    // B) Lazy deeper branch loading for parentFolderId
+    const lazyChildrenRes = await httpRequest({
+      port: p22,
+      method: 'GET',
+      reqPath: `/api/admin/posters/scope-tree?parentFolderId=${node2026At.folderItemId}&includeLeafFolders=1&maxDepth=5`,
+      headers: headers22Get
+    });
+    assert.strictEqual(lazyChildrenRes.status, 200, `lazy scope-tree failed: ${lazyChildrenRes.body}`);
+    const lazyChildren = JSON.parse(lazyChildrenRes.body).nodes || [];
+    assert.ok(lazyChildren.some((n) => n.title === 'دفعة يناير' && n.level === 4), `Lazy branch must include Level 4 folder "دفعة يناير", got: ${JSON.stringify(lazyChildren)}`);
+    assert.ok(lazyChildren.some((n) => n.title === 'مترجم خاص' && n.level === 5), `Lazy branch must include Level 5 folder "مترجم خاص", got: ${JSON.stringify(lazyChildren)}`);
+    assert.strictEqual(lazyChildren.some((n) => n.title.includes('2025')), false, 'Lazy branch must NOT leak sibling folders');
+
+    // C) Missing summary strictly scoped to Level 3 branch "2026 هندي@" (by folderItemId & by symbol-normalized path without "@")
+    const deepSummaryRes = await httpRequest({
+      port: p22,
+      method: 'GET',
+      reqPath: `/api/admin/posters/missing-summary?scope=folder&folderItemId=${node2026At.folderItemId}&fetchMode=missing_only`,
+      headers: headers22Get
+    });
+    assert.strictEqual(deepSummaryRes.status, 200, `deep missing-summary failed: ${deepSummaryRes.body}`);
+    const deepSummary = JSON.parse(deepSummaryRes.body);
+    assert.strictEqual(deepSummary.scope, 'folder');
+    assert.strictEqual(deepSummary.folderItemId, node2026At.folderItemId);
+    assert.strictEqual(deepSummary.level, 3);
+    assert.strictEqual(deepSummary.missingCount, 2, `Expected exactly 2 missing targets inside 2026 هندي@, got ${deepSummary.missingCount}`);
+    assert.strictEqual((deepSummary.sampleTitles || []).some((t) => String(t.title || '').includes('Sibling Untouched')), false, 'Sibling folder items must be strictly excluded from missing-summary');
+
+    // Normalized path targeting WITHOUT "@" symbol must resolve to "2026 هندي@" cleanly
+    const normPathQuery = encodeURIComponent('أفلام عميقة / افلام هندي عميق / 2026 هندي');
+    const normSummaryRes = await httpRequest({
+      port: p22,
+      method: 'GET',
+      reqPath: `/api/admin/posters/missing-summary?sectionPath=${normPathQuery}&fetchMode=missing_only`,
+      headers: headers22Get
+    });
+    assert.strictEqual(normSummaryRes.status, 200, `normalized path summary failed: ${normSummaryRes.body}`);
+    const normSummary = JSON.parse(normSummaryRes.body);
+    assert.strictEqual(normSummary.folderItemId, node2026At.folderItemId, 'Path without "@" must resolve to "2026 هندي@" folderItemId');
+    assert.strictEqual(normSummary.missingCount, 2);
+
+    // D) Auto-fetch strictly inside "2026 هندي@" — fetches ONLY Film A & Film B while leaving sibling "2025 هندي / Inception Sibling Untouched (2025)" untouched!
+    const deepFetchStart = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/admin/posters/auto-fetch',
+      headers: headers22Post,
+      body: JSON.stringify({
+        scope: 'folder',
+        sectionId: `folder:${node2026At.folderItemId}`,
+        folderItemId: node2026At.folderItemId,
+        saveMode: 'both',
+        fetchMode: 'missing_only'
+      })
+    });
+    assert.ok(deepFetchStart.status === 200 || deepFetchStart.status === 202, `deep auto-fetch start failed: ${deepFetchStart.body}`);
+    const deepFetchJobId = JSON.parse(deepFetchStart.body).jobId;
+    assert.ok(deepFetchJobId, 'deep auto-fetch must return jobId');
+
+    let deepJobFinal = null;
+    for (let tick = 0; tick < 80; tick++) {
+      await new Promise((r) => setTimeout(r, 120));
+      const pr = await httpRequest({
+        port: p22,
+        method: 'GET',
+        reqPath: `/api/admin/posters/auto-fetch/progress/${encodeURIComponent(deepFetchJobId)}`,
+        headers: headers22Get
+      });
+      const parsedPr = JSON.parse(pr.body);
+      const pj = parsedPr.job || parsedPr;
+      if (pj && pj.done) {
+        deepJobFinal = pj;
+        break;
+      }
+    }
+    assert.ok(deepJobFinal && deepJobFinal.done, 'deep auto-fetch job must complete');
+    assert.strictEqual(deepJobFinal.scope, 'folder');
+    assert.strictEqual(deepJobFinal.folderItemId, node2026At.folderItemId);
+    assert.strictEqual(deepJobFinal.fetched, 2, `Expected exactly 2 fetched posters inside 2026 هندي@, got ${JSON.stringify(deepJobFinal)}`);
+
+    // Verify sibling 2025 هندي folder was completely untouched!
+    const node2025Sibling = scopeTreeData.nodes.find((n) => n.nodeType === 'folder' && n.title === '2025 هندي');
+    assert.ok(node2025Sibling && node2025Sibling.folderItemId > 0, '2025 هندي sibling must exist in scope-tree');
+    const siblingAfterRes = await httpRequest({
+      port: p22,
+      method: 'GET',
+      reqPath: `/api/admin/posters/missing-summary?scope=folder&folderItemId=${node2025Sibling.folderItemId}&fetchMode=missing_only`,
+      headers: headers22Get
+    });
+    const siblingAfter = JSON.parse(siblingAfterRes.body);
+    assert.strictEqual(siblingAfter.missingCount, 1, `Sibling 2025 هندي must still have 1 untouched missing poster, got ${siblingAfter.missingCount}`);
+
+    // E) Verify Admin UI includes deep recursive scope tree, sessionStorage cache, filter, lazy deeper branch button, and always-enabled start button
+    assert.ok(
+      freshAdminHtml22.includes('/api/admin/posters/scope-tree') &&
+      freshAdminHtml22.includes('POSTER_SCOPE_TREE_SS_KEY') &&
+      freshAdminHtml22.includes('id="pfLoadDeeperBtn"') &&
+      freshAdminHtml22.includes('id="pfScopeFilterInput"') &&
+      freshAdminHtml22.includes('folderItemId') &&
+      freshAdminHtml22.includes('مستوى ${level}') &&
+      freshAdminHtml22.includes('syncPosterFetchStartButtonState'),
+      'admin.html must support 5-level recursive scope tree, sessionStorage cache, quick filter, lazy deeper branch loading, and non-blocking start button'
+    );
+
+    console.log(`✓ 22. Auto-Fetch Posters (Full 5-Level Deep Hierarchy Scope & Branch Isolation), Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, ZIP-Only Backup/Restore (${(largeZipBuf22.length / (1024 * 1024)).toFixed(1)} MB restored in ${largeRestoreElapsedMs}ms), 5-Stage Timeout/Rollback, Indexing Mutex & Decoupled Post-Restore Sync Verified`);
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

@@ -475,6 +475,208 @@ class SqlJsAdapter {
     }
   }
 
+  _removeWalSidecarsSync() {
+    if (!this._filePath) return;
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const sidecar = `${this._filePath}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        try { fs.unlinkSync(sidecar); } catch (_scErr) { /* best-effort */ }
+      }
+    }
+  }
+
+  /**
+   * Stage 2 helper (`db-checkpoint`): runs WAL checkpoint, flushes dirty state,
+   * clears stale WAL/SHM/journal sidecars, and returns an exact live SQLite buffer snapshot.
+   */
+  checkpointAndPrepareSwap() {
+    if (!this._db) {
+      throw new Error('اتصال قاعدة البيانات مغلق حالياً ولا يمكن تنفيذ checkpoint.');
+    }
+    try { this._db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_e) { /* sql.js in-memory */ }
+    const liveBuffer = this.exportBuffer();
+    if (this._dirty && this._filePath) {
+      this.persist(true);
+    }
+    this._removeWalSidecarsSync();
+    return {
+      ok: true,
+      liveBuffer,
+      filePath: this._filePath,
+      sizeBytes: liveBuffer.length
+    };
+  }
+
+  /**
+   * Creates an isolated staging SqlJsAdapter pointing to `stagedDbPath` from a SQLite buffer
+   * so JSON imports & schema migrations never touch live `magazine.db` until atomic swap.
+   */
+  createStagingClone(baseBuffer, stagedDbPath) {
+    const buf = Buffer.isBuffer(baseBuffer) ? baseBuffer : Buffer.from(baseBuffer || []);
+    if (buf.length < 100 || !buf.subarray(0, 16).equals(SQLITE_HEADER)) {
+      throw new Error('تعذر تهيئة نسخة قاعدة البيانات المؤقتة للاستعادة.');
+    }
+    const clonedSqlDb = new this._SQL.Database(new Uint8Array(buf));
+    const adapter = new SqlJsAdapter(this._SQL, clonedSqlDb, stagedDbPath);
+    adapter._suppressPersist = true;
+    try {
+      ensureSchemaTables(adapter);
+    } finally {
+      adapter._suppressPersist = false;
+    }
+    adapter._dirty = false;
+    return adapter;
+  }
+
+  /**
+   * Safely closes the live SQLite handle prior to swapping `magazine.db` on disk.
+   */
+  closeConnectionForSwap() {
+    const prev = this._db;
+    this._db = null;
+    this._inTransaction = false;
+    if (prev) {
+      try { prev.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_e) { /* ignore */ }
+      try { prev.close(); } catch (_e) { /* ignore */ }
+    }
+    this._removeWalSidecarsSync();
+    return { closed: true };
+  }
+
+  /**
+   * Atomically replaces `magazine.db` with `stagedDbPath`, retrying with exponential backoff
+   * on Windows file locks (EPERM / EBUSY / EACCES) after ensuring connections and WAL sidecars are closed.
+   */
+  async swapDatabaseFileWithRetry(stagedDbPath, { maxRetries = 6, baseDelayMs = 80 } = {}) {
+    if (!this._filePath) {
+      throw new Error('مسار ملف قاعدة البيانات غير معرف.');
+    }
+    if (!stagedDbPath || !fs.existsSync(stagedDbPath)) {
+      throw new Error('ملف قاعدة البيانات المؤقت غير موجود قبل الاستبدال.');
+    }
+
+    await fs.promises.mkdir(path.dirname(this._filePath), { recursive: true });
+    this._removeWalSidecarsSync();
+
+    let lastErr = null;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      this._removeWalSidecarsSync();
+      try {
+        await fs.promises.rename(stagedDbPath, this._filePath);
+        this._removeWalSidecarsSync();
+        return { ok: true, attempts: attempt + 1, method: 'rename' };
+      } catch (err) {
+        lastErr = err;
+        const code = err && err.code ? String(err.code) : '';
+        if (code === 'EXDEV') {
+          // Different filesystem: copy atomically via same-dir temp file then rename
+          const sameDirTmp = `${this._filePath}.swap.${process.pid}.${Date.now()}.tmp`;
+          try {
+            await fs.promises.copyFile(stagedDbPath, sameDirTmp);
+            await fs.promises.rename(sameDirTmp, this._filePath);
+            try { await fs.promises.unlink(stagedDbPath); } catch (_u) { /* ignore */ }
+            this._removeWalSidecarsSync();
+            return { ok: true, attempts: attempt + 1, method: 'copy-rename' };
+          } catch (exErr) {
+            lastErr = exErr;
+            try { await fs.promises.unlink(sameDirTmp); } catch (_u) { /* ignore */ }
+          }
+        } else if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+          // Ensure active handle is fully closed and retry copy fallback on later attempts
+          if (this._db) {
+            this.closeConnectionForSwap();
+          }
+          if (attempt >= 2) {
+            try {
+              await fs.promises.copyFile(stagedDbPath, this._filePath);
+              try { await fs.promises.unlink(stagedDbPath); } catch (_u) { /* ignore */ }
+              this._removeWalSidecarsSync();
+              return { ok: true, attempts: attempt + 1, method: 'copy-fallback' };
+            } catch (copyErr) {
+              lastErr = copyErr;
+            }
+          }
+        } else {
+          break;
+        }
+        const delayMs = Math.min(1000, baseDelayMs * Math.pow(2, attempt));
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+
+    const lockErr = new Error(
+      `تعذر استبدال ملف قاعدة البيانات (قد يكون مقفلاً من عملية أخرى): ${lastErr && lastErr.message ? lastErr.message : 'EPERM/EBUSY'}`
+    );
+    lockErr.code = (lastErr && lastErr.code) || 'DB_FILE_LOCKED';
+    throw lockErr;
+  }
+
+  /**
+   * Stage 5 helper (`reopen`): reopens `magazine.db` from disk, verifies integrity & required core tables,
+   * runs schema migrations, and restores the active in-memory SQLite handle cleanly.
+   */
+  reopenFromDisk() {
+    if (!this._filePath || !fs.existsSync(this._filePath)) {
+      throw new Error('تعذر إعادة فتح قاعدة البيانات: ملف magazine.db غير موجود على القرص.');
+    }
+    const diskBuf = fs.readFileSync(this._filePath);
+    if (diskBuf.length < 100 || !diskBuf.subarray(0, 16).equals(SQLITE_HEADER)) {
+      throw new Error('تعذر إعادة فتح قاعدة البيانات من القرص (ترويسة SQLite غير صالحة).');
+    }
+
+    let fresh = null;
+    try {
+      fresh = new this._SQL.Database(new Uint8Array(diskBuf));
+      const integrityStmt = fresh.prepare('PRAGMA integrity_check;');
+      let integrityOk = false;
+      try {
+        if (integrityStmt.step()) {
+          const val = String(Object.values(integrityStmt.getAsObject())[0] || '').toLowerCase();
+          integrityOk = val === 'ok';
+        }
+      } finally {
+        integrityStmt.free();
+      }
+      if (!integrityOk) {
+        throw new Error('فشل فحص سلامة قاعدة البيانات عند إعادة الفتح (Integrity Check).');
+      }
+
+      const tblStmt = fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'table'");
+      const tableSet = new Set();
+      try {
+        while (tblStmt.step()) {
+          tableSet.add(String(tblStmt.getAsObject().name || ''));
+        }
+      } finally {
+        tblStmt.free();
+      }
+      const missing = REQUIRED_CORE_TABLES.filter((t) => !tableSet.has(t));
+      if (missing.length > 0) {
+        throw new Error(`قاعدة البيانات بعد إعادة الفتح تفتقر إلى الجداول الأساسية (${missing.join(', ')}).`);
+      }
+
+      const previous = this._db;
+      this._db = fresh;
+      fresh = null;
+      this._inTransaction = false;
+      this._suppressPersist = true;
+      try {
+        ensureSchemaTables(this);
+      } finally {
+        this._suppressPersist = false;
+      }
+      this._dirty = false;
+      if (previous) {
+        try { previous.close(); } catch (_e) { /* ignore */ }
+      }
+      return { ok: true, sizeBytes: diskBuf.length };
+    } finally {
+      if (fresh) {
+        try { fresh.close(); } catch (_e) { /* ignore */ }
+      }
+    }
+  }
+
   exec(sql) {
     this._db.exec(sql);
     this._dirty = true;

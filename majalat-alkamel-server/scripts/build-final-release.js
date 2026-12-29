@@ -273,7 +273,7 @@ function buildFinalRelease() {
   // 8. Build RELEASE-MANIFEST.json with checksums and metadata
   const pkgJson = JSON.parse(fs.readFileSync(path.join(RELEASE_DIR, 'package.json'), 'utf8'));
   const backupsDir = path.join(RELEASE_DIR, 'backups');
-  const backupFiles = fs.readdirSync(backupsDir).filter((f) => f.endsWith('.db')).sort();
+  const backupFiles = fs.readdirSync(backupsDir).filter((f) => f.toLowerCase().endsWith('.zip')).sort();
   const dbPath = path.join(RELEASE_DIR, 'magazine.db');
   const allReleaseFiles = listAllFiles(RELEASE_DIR);
   const totalBytes = allReleaseFiles.reduce((sum, f) => sum + f.size, 0);

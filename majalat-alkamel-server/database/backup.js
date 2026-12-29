@@ -9,12 +9,14 @@ const {
   readZipEntries,
   readZipEntriesAsync,
   inspectZipDirectory,
-  extractZipEntryBufferAsync
+  extractZipEntryBufferAsync,
+  extractZipEntryToFileStreaming
 } = require('../lib/zip-archive');
 const { normalizePathNorm } = require('../lib/db');
 
-const BACKUP_FILE_EXT_RE = /\.(db|zip|sqlite|sqlite3|bak)$/i;
-const SAFE_BACKUP_NAME_RE = /^[^<>:"/\\|?*\u0000-\u001F\u007F]{3,220}\.(db|zip|sqlite|sqlite3|bak)$/i;
+const BACKUP_FILE_EXT_RE = /\.zip$/i;
+const SAFE_BACKUP_NAME_RE = /^[^<>:"/\\|?*\u0000-\u001F\u007F]{3,220}\.zip$/i;
+const DISALLOWED_DB_EXT_RE = /\.(db|sqlite|sqlite3|bak)$/i;
 const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 const LIVE_DB_BASENAME_RE = /^(magazine|estra7ah)\.db(-(wal|shm|journal))?$/i;
 const ALKAMEL_BACKUP_HINT_RE = /(alkamel|estra7|straha|backup|snapshot|pre-restore|initial-release|نسخ|الكامل|استراح)/i;
@@ -24,6 +26,13 @@ const MAX_STORED_BACKUPS = 40;
 const MAX_PRE_RESTORE_BACKUPS = 2;
 const PRE_RESTORE_DEDUP_WINDOW_MS = 5 * 60 * 1000;
 const ALLOWED_IMAGE_EXT_RE = /\.(jpg|jpeg|png|webp|gif|bmp|svg|ico|avif)$/i;
+const DEFAULT_RESTORE_STAGE_TIMEOUTS_MS = {
+  extraction: 45000,
+  'db-checkpoint': 20000,
+  'pre-restore-zip': 30000,
+  swap: 45000,
+  reopen: 20000
+};
 
 const NOTIFICATION_SETTING_KEYS = [
   'notifications_enabled',
@@ -273,17 +282,14 @@ function resolveSafeBackupPathInDirs(backupsDir, fileName, { extraDirs = [], sou
 }
 
 function hasValidBackupMagicHeader(fullPath, ext) {
+  if (ext !== '.zip') return false;
   try {
     const fd = fs.openSync(fullPath, 'r');
     try {
-      const hdr = Buffer.alloc(16);
-      const bytesRead = fs.readSync(fd, hdr, 0, 16, 0);
+      const hdr = Buffer.alloc(4);
+      const bytesRead = fs.readSync(fd, hdr, 0, 4, 0);
       if (bytesRead < 4) return false;
-      if (ext === '.zip') {
-        return hdr[0] === 0x50 && hdr[1] === 0x4b && (hdr[2] === 0x03 || hdr[2] === 0x05 || hdr[2] === 0x07);
-      }
-      if (bytesRead >= 16 && hdr.subarray(0, 16).equals(SQLITE_HEADER)) return true;
-      return hdr[0] === 0x50 && hdr[1] === 0x4b;
+      return hdr[0] === 0x50 && hdr[1] === 0x4b && (hdr[2] === 0x03 || hdr[2] === 0x05 || hdr[2] === 0x07);
     } finally {
       fs.closeSync(fd);
     }
@@ -294,15 +300,11 @@ function hasValidBackupMagicHeader(fullPath, ext) {
 
 function classifyBackupFileName(name) {
   const clean = path.basename(String(name || '').trim());
-  const ext = path.extname(clean).toLowerCase();
-  const isZip = ext === '.zip';
-  const isPreRestore = !isZip && PRE_RESTORE_NAME_RE.test(clean);
-  const format = isZip ? 'zip' : 'db';
-  const formatLabel = isZip ? 'ZIP' : (isPreRestore ? 'نسخة أمان (DB)' : (ext === '.bak' ? 'نسخة (BAK)' : 'SQLite'));
+  const isPreRestore = PRE_RESTORE_NAME_RE.test(clean);
   return {
-    extension: ext || (isZip ? '.zip' : '.db'),
-    format,
-    formatLabel,
+    extension: '.zip',
+    format: 'zip',
+    formatLabel: isPreRestore ? 'نسخة أمان (ZIP)' : 'ZIP',
     isPreRestore
   };
 }
@@ -422,71 +424,126 @@ function pruneExcessPreRestoreBackups(backupsDir, maxSafety = MAX_PRE_RESTORE_BA
   } catch (_e) { /* ignore */ }
 }
 
-function createBackupSnapshot(db, backupsDir, label = 'manual') {
-  const resolvedDir = path.resolve(backupsDir);
-  fs.mkdirSync(resolvedDir, { recursive: true });
-  db.persist(true);
+function createBackupSnapshot(db, backupsDir, label = 'manual', options = {}) {
+  return createZipBackupSnapshot(db, backupsDir, {
+    ...options,
+    label: label || 'manual'
+  });
+}
 
-  const safeLabel = sanitizeBackupLabel(label);
-  const fileName = `alkamel-${safeLabel}-${formatBackupStamp()}.db`;
-  const fullPath = resolveSafeBackupPath(resolvedDir, fileName);
-  const buffer = db.exportBuffer();
-  fs.writeFileSync(fullPath, buffer);
-  pruneOldBackups(resolvedDir);
-
-  const meta = classifyBackupFileName(fileName);
-  return {
-    name: fileName,
-    extension: meta.extension,
-    format: meta.format,
-    formatLabel: meta.formatLabel,
-    isPreRestore: meta.isPreRestore,
-    path: fullPath,
-    sizeBytes: buffer.length,
-    createdAt: new Date().toISOString()
-  };
+function readSafetyZipDbSha256(zipPath) {
+  try {
+    const buf = fs.readFileSync(zipPath);
+    if (!isZipBuffer(buf)) return '';
+    const inspected = inspectZipDirectory(buf, { tolerant: true });
+    const manifestMeta = (inspected.entries || []).find((e) => !e.isDir && /(^|\/)manifest\.json$/i.test(e.name));
+    if (manifestMeta) {
+      const entries = readZipEntries(buf, { tolerant: true });
+      const manifestEntry = entries.find((e) => !e.isDir && /(^|\/)manifest\.json$/i.test(e.name));
+      if (manifestEntry && !manifestEntry.corrupt && manifestEntry.data.length > 0) {
+        const parsed = JSON.parse(manifestEntry.data.toString('utf8'));
+        if (parsed && typeof parsed.dbSha256 === 'string' && parsed.dbSha256) {
+          return parsed.dbSha256;
+        }
+      }
+    }
+  } catch (_e) { /* fallback */ }
+  return '';
 }
 
 /**
- * Creates (or reuses) a pre-restore safety snapshot cleanly:
- * - Called ONLY after the incoming restore archive/DB passes full validation
- * - Reuses an identical recent pre-restore snapshot within 5 minutes (same SHA-256)
+ * Creates (or reuses) a pre-restore safety ZIP package cleanly (`pre-restore-*.zip`):
+ * - Always stored as a ZIP archive containing `db/magazine.db` + `db/*.json` + `manifest.json`
+ * - Called ONLY after the incoming restore ZIP passes full validation
+ * - Reuses an identical recent `pre-restore-*.zip` within 5 minutes (same SQLite SHA-256)
  *   to prevent flooding backups/ on repeated restore attempts
- * - Caps stored pre-restore safety files to MAX_PRE_RESTORE_BACKUPS (2)
+ * - Caps stored `pre-restore-*.zip` files to MAX_PRE_RESTORE_BACKUPS (2)
  */
-function createSafetyPreRestoreSnapshot(db, backupsDir) {
+function createSafetyPreRestoreSnapshot(db, backupsDir, options = {}) {
   const resolvedDir = path.resolve(backupsDir);
   fs.mkdirSync(resolvedDir, { recursive: true });
 
-  // Export live DB buffer ONCE (no redundant double persist + double WASM export)
-  const currentBuf = db.exportBuffer();
+  const currentBuf = Buffer.isBuffer(options.liveDbBuffer) && options.liveDbBuffer.length >= 100
+    ? options.liveDbBuffer
+    : db.exportBuffer();
   const currentHash = crypto.createHash('sha256').update(currentBuf).digest('hex');
   const nowMs = Date.now();
 
-  const existingPre = listBackupSnapshots(resolvedDir).filter((s) => s.isPreRestore);
+  const existingPre = listBackupSnapshots(resolvedDir, { includeSubdirs: false })
+    .filter((s) => s.isPrimaryDir && s.isPreRestore);
   for (const prev of existingPre) {
     const prevTime = Date.parse(prev.createdAt) || 0;
-    if (nowMs - prevTime <= PRE_RESTORE_DEDUP_WINDOW_MS && prev.sizeBytes === currentBuf.length) {
+    if (nowMs - prevTime <= PRE_RESTORE_DEDUP_WINDOW_MS) {
       const prevPath = resolveSafeBackupPath(resolvedDir, prev.name);
       if (prevPath && fs.existsSync(prevPath)) {
-        try {
-          const prevHash = crypto.createHash('sha256').update(fs.readFileSync(prevPath)).digest('hex');
-          if (prevHash === currentHash) {
-            pruneExcessPreRestoreBackups(resolvedDir);
-            return {
-              ...prev,
-              path: prevPath,
-              reused: true
-            };
-          }
-        } catch (_e) { /* continue */ }
+        const prevDbHash = readSafetyZipDbSha256(prevPath);
+        if (prevDbHash && prevDbHash === currentHash) {
+          pruneExcessPreRestoreBackups(resolvedDir);
+          return {
+            ...prev,
+            path: prevPath,
+            dbSha256: currentHash,
+            reused: true
+          };
+        }
       }
     }
   }
 
-  const fileName = `alkamel-pre-restore-${formatBackupStamp()}.db`;
+  const payload = options.livePayload || buildEstra7ahExportPayload(db);
+  const nowIso = new Date().toISOString();
+  const jsonBuf = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+  const announcementsJsonBuf = Buffer.from(JSON.stringify({
+    format: 'alkamel-announcements-backup',
+    version: payload.version,
+    exportedAt: nowIso,
+    popupAnnouncements: payload.popupAnnouncements,
+    promoBanners: payload.promoBanners,
+    settings: payload.notificationSettings
+  }, null, 2), 'utf8');
+  const notificationsJsonBuf = Buffer.from(JSON.stringify({
+    format: 'alkamel-notifications-backup',
+    version: payload.version,
+    exportedAt: nowIso,
+    notifications: payload.notifications,
+    settings: payload.notificationSettings
+  }, null, 2), 'utf8');
+  const manifestBuf = Buffer.from(JSON.stringify({
+    format: 'alkamel-straha-pre-restore-zip',
+    version: '2.3.0',
+    createdAt: nowIso,
+    dbSha256: currentHash,
+    dbSizeBytes: currentBuf.length,
+    sectionsCount: payload.sections.length,
+    itemsCount: payload.items.length
+  }, null, 2), 'utf8');
+
+  const entries = [
+    { name: 'manifest.json', data: manifestBuf },
+    { name: 'db/', isDir: true },
+    { name: 'db/magazine.db', data: currentBuf },
+    { name: 'db/estra7ah.json', data: jsonBuf },
+    { name: 'db/announcements.json', data: announcementsJsonBuf },
+    { name: 'db/notifications.json', data: notificationsJsonBuf }
+  ];
+
+  // Fast deflate level 1 so pre-restore safety ZIP takes milliseconds without blocking
+  const zipBuffer = createZipBuffer(entries, { compressionLevel: 1 });
+  const fileName = `pre-restore-${formatBackupStamp()}.zip`;
   const fullPath = resolveSafeBackupPath(resolvedDir, fileName);
-  fs.writeFileSync(fullPath, currentBuf);
+  if (!fullPath) {
+    throw new Error('تعذر توليد اسم ملف صالح لنسخة الأمان المضغوطة (ZIP).');
+  }
+
+  const tmpSafetyPath = `${fullPath}.tmp.${process.pid}`;
+  try {
+    fs.writeFileSync(tmpSafetyPath, zipBuffer);
+    fs.renameSync(tmpSafetyPath, fullPath);
+  } catch (writeErr) {
+    try { if (fs.existsSync(tmpSafetyPath)) fs.unlinkSync(tmpSafetyPath); } catch (_e) { /* ignore */ }
+    throw writeErr;
+  }
+
   pruneOldBackups(resolvedDir);
   pruneExcessPreRestoreBackups(resolvedDir);
   const meta = classifyBackupFileName(fileName);
@@ -497,8 +554,9 @@ function createSafetyPreRestoreSnapshot(db, backupsDir) {
     formatLabel: meta.formatLabel,
     isPreRestore: meta.isPreRestore,
     path: fullPath,
-    sizeBytes: currentBuf.length,
-    createdAt: new Date().toISOString()
+    dbSha256: currentHash,
+    sizeBytes: zipBuffer.length,
+    createdAt: nowIso
   };
 }
 
@@ -692,6 +750,7 @@ function createZipBackupSnapshot(db, backupsDir, options = {}) {
   fs.mkdirSync(resolvedDir, { recursive: true });
   db.persist(true);
 
+  const includeImages = options.includeImages !== false;
   const postersDir = options.postersDir ? path.resolve(options.postersDir) : '';
   const uploadsDir = options.uploadsDir ? path.resolve(options.uploadsDir) : (postersDir ? path.dirname(postersDir) : '');
   const announcementsDir = options.announcementsDir
@@ -701,6 +760,8 @@ function createZipBackupSnapshot(db, backupsDir, options = {}) {
     ? path.resolve(options.bannersDir)
     : (uploadsDir ? path.join(uploadsDir, 'banners') : '');
 
+  const liveDbBuf = db.exportBuffer();
+  const dbSha256 = crypto.createHash('sha256').update(liveDbBuf).digest('hex');
   const payload = buildEstra7ahExportPayload(db);
   const jsonBuf = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
   const announcementsJsonBuf = Buffer.from(JSON.stringify({
@@ -718,14 +779,23 @@ function createZipBackupSnapshot(db, backupsDir, options = {}) {
     notifications: payload.notifications,
     settings: payload.notificationSettings
   }, null, 2), 'utf8');
+  const manifestBuf = Buffer.from(JSON.stringify({
+    format: 'alkamel-straha-zip-backup',
+    version: '2.3.0',
+    exportedAt: payload.exportedAt,
+    includesSqliteDb: true,
+    includesImages: includeImages,
+    dbSha256,
+    dbSizeBytes: liveDbBuf.length
+  }, null, 2), 'utf8');
 
-  const secsImages = collectDirectoryImages(postersDir, 'SecsImag');
-  const announcementImages = collectDirectoryImages(announcementsDir, 'announcements');
-  const bannerImages = collectDirectoryImages(bannersDir, 'banners');
+  const secsImages = includeImages ? collectDirectoryImages(postersDir, 'SecsImag') : [];
+  const announcementImages = includeImages ? collectDirectoryImages(announcementsDir, 'announcements') : [];
+  const bannerImages = includeImages ? collectDirectoryImages(bannersDir, 'banners') : [];
   const extsImages = [];
   const seenExts = new Set();
 
-  if (uploadsDir) {
+  if (includeImages && uploadsDir) {
     const extDirs = [
       path.join(uploadsDir, 'exts'),
       path.join(uploadsDir, 'avatars')
@@ -741,7 +811,9 @@ function createZipBackupSnapshot(db, backupsDir, options = {}) {
   }
 
   const entries = [
+    { name: 'manifest.json', data: manifestBuf },
     { name: 'db/', isDir: true },
+    { name: 'db/magazine.db', data: liveDbBuf },
     { name: 'db/estra7ah.json', data: jsonBuf },
     { name: 'db/announcements.json', data: announcementsJsonBuf },
     { name: 'db/notifications.json', data: notificationsJsonBuf },
@@ -755,7 +827,8 @@ function createZipBackupSnapshot(db, backupsDir, options = {}) {
     ...bannerImages.map((img) => ({ name: img.name, data: img.data }))
   ];
 
-  const zipBuffer = createZipBuffer(entries);
+  const compressionLevel = Number.isInteger(options.compressionLevel) ? options.compressionLevel : 4;
+  const zipBuffer = createZipBuffer(entries, { compressionLevel });
   const now = new Date();
   const stampId = Date.now();
   const rawLabel = String(options.label || '').trim();
@@ -768,7 +841,14 @@ function createZipBackupSnapshot(db, backupsDir, options = {}) {
     throw new Error('تعذر توليد اسم ملف صالح للنسخة الاحتياطية المضغوطة.');
   }
 
-  fs.writeFileSync(fullPath, zipBuffer);
+  const tmpZipPath = `${fullPath}.tmp.${process.pid}`;
+  try {
+    fs.writeFileSync(tmpZipPath, zipBuffer);
+    fs.renameSync(tmpZipPath, fullPath);
+  } catch (writeErr) {
+    try { if (fs.existsSync(tmpZipPath)) fs.unlinkSync(tmpZipPath); } catch (_e) { /* ignore */ }
+    throw writeErr;
+  }
   pruneOldBackups(resolvedDir);
 
   const meta = classifyBackupFileName(fileName);
@@ -2560,15 +2640,32 @@ function buildRestoreSummaryMessage({
   return `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر، ${imagesRestored} صورة${extraPart}${orphanWarning ? ` — ${orphanWarning}` : ''}`;
 }
 
+function assertZipOnlyBackupInput(rawBuffer, sourceName = '') {
+  const buf = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || []);
+  const cleanName = String(sourceName || '').trim();
+  if (cleanName && DISALLOWED_DB_EXT_RE.test(cleanName)) {
+    throw new Error('صيغة .db لم تعد مدعومة — نظام النسخ الاحتياطي والاستعادة يعتمد حزم .zip فقط.');
+  }
+  if (buf.length >= 16 && buf.subarray(0, 16).equals(SQLITE_HEADER)) {
+    throw new Error('صيغة .db لم تعد مدعومة — يرجى استعادة حزمة نسخة احتياطية بصيغة .zip فقط.');
+  }
+  if (!isZipBuffer(buf)) {
+    throw new Error('الملف المرفوع ليس أرشيف ZIP صالحاً — نظام الاستعادة يقبل حزم .zip فقط.');
+  }
+  return buf;
+}
+
 /**
- * Safely validates and restores a ZIP backup archive:
+ * Safely validates and restores a ZIP backup archive synchronously:
  * - Hardened against Zip Slip / Path Traversal
- * - Validates db/estra7ah.json (+ optional db/announcements.json & db/notifications.json) OR embedded SQLite .db BEFORE mutating DB or creating safety snapshots
- * - Copies valid images from SecsImag/, ExtsImage/, announcements/, and banners/ into their target upload directories (skipping corrupt/empty files safely)
- * - Creates/reuses automatic safety backup pre-restore-*.db BEFORE mutating DB
+ * - Enforces ZIP-only input (rejects raw .db files)
+ * - Prefers valid embedded SQLite (db/magazine.db) when present, falling back to db/estra7ah.json
+ * - Copies valid images from SecsImag/, ExtsImage/, announcements/, banners/, avatars/
+ * - Creates/reuses automatic safety backup pre-restore-*.zip BEFORE mutating DB
  */
 function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip', options = {}) {
-  const entries = readZipEntries(buffer, { tolerant: true });
+  const buf = assertZipOnlyBackupInput(buffer, sourceName);
+  const entries = readZipEntries(buf, { tolerant: true });
   if (entries.length === 0) {
     throw new Error('أرشيف ZIP فارغ ولا يحتوي على بيانات للاستعادة.');
   }
@@ -2576,65 +2673,62 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
   let jsonEntry = entries.find((e) => !e.isDir && /(^|\/)db\/estra7ah\.json$/i.test(e.name))
     || entries.find((e) => !e.isDir && /(^|\/)estra7ah\.json$/i.test(e.name));
 
-  const sqliteEntry = entries.find((e) =>
+  let sqliteEntry = entries.find((e) =>
     !e.isDir &&
     !e.corrupt &&
     /\.(db|sqlite|sqlite3)$/i.test(e.name) &&
     e.data.length >= 100 &&
     e.data.subarray(0, 16).equals(SQLITE_HEADER)
-  );
+  ) || null;
+
+  if (sqliteEntry && typeof db.validateBuffer === 'function') {
+    try {
+      db.validateBuffer(sqliteEntry.data);
+    } catch (sqlValErr) {
+      if (!jsonEntry) throw sqlValErr;
+      sqliteEntry = null;
+    }
+  }
 
   if (!jsonEntry && !sqliteEntry) {
-    throw new Error('أرشيف ZIP غير صالح: لم يتم العثور على db/estra7ah.json أو قاعدة بيانات SQLite سليمة داخل الأرشيف.');
+    throw new Error('أرشيف ZIP غير صالح: لم يتم العثور على magazine.db أو db/estra7ah.json سليم داخل الأرشيف.');
   }
 
   const media = collectZipMediaEntries(entries);
   let skippedFiles = media.skippedFiles;
 
   let normalizedJson = null;
-  if (jsonEntry) {
+  if (!sqliteEntry && jsonEntry) {
     if (jsonEntry.corrupt || jsonEntry.data.length === 0) {
-      if (!sqliteEntry) {
-        throw new Error('ملف db/estra7ah.json داخل الأرشيف تالف أو فارغ.');
-      }
-      jsonEntry = null;
-    } else {
-      const parsedJson = parseEstra7ahJsonBuffer(jsonEntry.data);
-      normalizedJson = normalizeIncomingPayload(parsedJson, media.imageHintSets);
-      const { skippedAux } = mergeAuxiliaryNotificationFiles(entries, normalizedJson);
-      skippedFiles += skippedAux;
-      appendFallbackAnnouncementAndBannerCopies(normalizedJson, media);
-
-      const totalMapped =
-        normalizedJson.sections.length +
-        normalizedJson.items.length +
-        normalizedJson.extensions.length +
-        normalizedJson.liveChannels.length +
-        normalizedJson.newsItems.length +
-        normalizedJson.popupAnnouncements.length +
-        normalizedJson.promoBanners.length +
-        normalizedJson.notifications.length;
-
-      if (
-        totalMapped <= 0 &&
-        !normalizedJson.hasPopupAnnouncements &&
-        !normalizedJson.hasPromoBanners &&
-        !normalizedJson.hasNotifications
-      ) {
-        if (sqliteEntry) {
-          normalizedJson = null;
-        } else {
-          const keysHint = normalizedJson.detectedTopKeys.length > 0
-            ? ` (المفاتيح المكتشفة في الملف: ${normalizedJson.detectedTopKeys.join(', ')})`
-            : '';
-          throw new Error(`ملف db/estra7ah.json لا يحتوي على أي أقسام أو عناصر قابلة للاستعادة${keysHint}.`);
-        }
-      }
+      throw new Error('ملف db/estra7ah.json داخل الأرشيف تالف أو فارغ.');
     }
-  }
+    const parsedJson = parseEstra7ahJsonBuffer(jsonEntry.data);
+    normalizedJson = normalizeIncomingPayload(parsedJson, media.imageHintSets);
+    const { skippedAux } = mergeAuxiliaryNotificationFiles(entries, normalizedJson);
+    skippedFiles += skippedAux;
+    appendFallbackAnnouncementAndBannerCopies(normalizedJson, media);
 
-  if (!normalizedJson && sqliteEntry && typeof db.validateBuffer === 'function') {
-    db.validateBuffer(sqliteEntry.data);
+    const totalMapped =
+      normalizedJson.sections.length +
+      normalizedJson.items.length +
+      normalizedJson.extensions.length +
+      normalizedJson.liveChannels.length +
+      normalizedJson.newsItems.length +
+      normalizedJson.popupAnnouncements.length +
+      normalizedJson.promoBanners.length +
+      normalizedJson.notifications.length;
+
+    if (
+      totalMapped <= 0 &&
+      !normalizedJson.hasPopupAnnouncements &&
+      !normalizedJson.hasPromoBanners &&
+      !normalizedJson.hasNotifications
+    ) {
+      const keysHint = normalizedJson.detectedTopKeys.length > 0
+        ? ` (المفاتيح المكتشفة في الملف: ${normalizedJson.detectedTopKeys.join(', ')})`
+        : '';
+      throw new Error(`ملف db/estra7ah.json لا يحتوي على أي أقسام أو عناصر قابلة للاستعادة${keysHint}.`);
+    }
   }
 
   const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
@@ -2676,40 +2770,45 @@ function restoreZipBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip
   extractBucketSync(media.bannerEntries, bannersDir, copiedMaps.banners, 'banners');
   extractBucketSync(media.avatarEntries || [], avatarsDir, copiedMaps.avatars, 'avatars');
 
-  let finalSizeBytes = buffer.length;
+  let finalSizeBytes = buf.length;
   let restoreDetails = {};
 
-  if (normalizedJson) {
-    restoreDetails = importEstra7ahJsonIntoDb(db, normalizedJson, copiedMaps);
-    try {
-      finalSizeBytes = (db._filePath && fs.existsSync(db._filePath))
-        ? fs.statSync(db._filePath).size
-        : buffer.length;
-    } catch (_szErr) {
-      finalSizeBytes = buffer.length;
+  try {
+    if (sqliteEntry) {
+      const sqlRes = db.restoreFromBuffer(sqliteEntry.data);
+      finalSizeBytes = sqlRes.sizeBytes;
+      const totalSecs = safeCount(db, 'sections');
+      const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
+      const subSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
+      const notificationStats = computeNotificationStatsFromDb(db);
+      restoreDetails = {
+        restoredSqliteEntry: sqliteEntry.name,
+        sectionsCount: totalSecs,
+        rootSectionsCount: rootSecs,
+        subSectionsCount: subSecs,
+        itemsCount: safeCount(db, 'library_items'),
+        orphanItemsCount: 0,
+        orphanSectionCreated: false,
+        liveChannelsCount: safeCount(db, 'live_channels'),
+        newsItemsCount: safeCount(db, 'news_items'),
+        popupAnnouncementsCount: notificationStats.totalAnnouncements,
+        promoBannersCount: notificationStats.promoBannersCount,
+        notificationsCount: notificationStats.totalNotifications,
+        notificationStats
+      };
+    } else if (normalizedJson) {
+      restoreDetails = importEstra7ahJsonIntoDb(db, normalizedJson, copiedMaps);
+      try {
+        finalSizeBytes = (db._filePath && fs.existsSync(db._filePath))
+          ? fs.statSync(db._filePath).size
+          : buf.length;
+      } catch (_szErr) {
+        finalSizeBytes = buf.length;
+      }
     }
-  } else if (sqliteEntry) {
-    const sqlRes = db.restoreFromBuffer(sqliteEntry.data);
-    finalSizeBytes = sqlRes.sizeBytes;
-    const totalSecs = safeCount(db, 'sections');
-    const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
-    const subSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
-    const notificationStats = computeNotificationStatsFromDb(db);
-    restoreDetails = {
-      restoredSqliteEntry: sqliteEntry.name,
-      sectionsCount: totalSecs,
-      rootSectionsCount: rootSecs,
-      subSectionsCount: subSecs,
-      itemsCount: safeCount(db, 'library_items'),
-      orphanItemsCount: 0,
-      orphanSectionCreated: false,
-      liveChannelsCount: safeCount(db, 'live_channels'),
-      newsItemsCount: safeCount(db, 'news_items'),
-      popupAnnouncementsCount: notificationStats.totalAnnouncements,
-      promoBannersCount: notificationStats.promoBannersCount,
-      notificationsCount: notificationStats.totalNotifications,
-      notificationStats
-    };
+  } catch (err) {
+    rollbackDatabaseFromSafetySnapshot(db, safetySnapshot);
+    throw err;
   }
 
   const verifiedSections = Number(restoreDetails.sectionsCount || 0);
@@ -2814,29 +2913,46 @@ async function writeBufferStreaming(destPath, dataBuf) {
   });
 }
 
-async function writeFileIfChangedStreaming(destPath, dataBuf) {
-  const buf = Buffer.isBuffer(dataBuf) ? dataBuf : Buffer.from(dataBuf || []);
+async function swapStagedFileIfChangedWithRetry(stagedFilePath, destPath, { maxRetries = 4, baseDelayMs = 60 } = {}) {
+  const stagedStat = await fs.promises.stat(stagedFilePath);
   try {
-    const st = await fs.promises.stat(destPath);
-    if (st.isFile() && st.size === buf.length) {
-      if (buf.length <= 2 * 1024 * 1024) {
-        const existing = await fs.promises.readFile(destPath);
-        if (existing.equals(buf)) {
-          return { skippedUnchanged: true, written: false };
-        }
-      } else {
-        const existingHash = await computeFileSha256Async(destPath);
-        const incomingHash = crypto.createHash('sha256').update(buf).digest('hex');
-        if (existingHash === incomingHash) {
-          return { skippedUnchanged: true, written: false };
-        }
+    const destStat = await fs.promises.stat(destPath);
+    if (destStat.isFile() && destStat.size === stagedStat.size) {
+      const [h1, h2] = await Promise.all([
+        computeFileSha256Async(stagedFilePath),
+        computeFileSha256Async(destPath)
+      ]);
+      if (h1 === h2) {
+        return { skippedUnchanged: true, written: false };
       }
     }
-  } catch (_statErr) {
-    // Destination does not exist yet or unreadable — proceed to write
+  } catch (_e) {
+    // Destination doesn't exist yet
   }
-  await writeBufferStreaming(destPath, buf);
-  return { skippedUnchanged: false, written: true };
+
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    try {
+      await fs.promises.rename(stagedFilePath, destPath);
+      return { skippedUnchanged: false, written: true };
+    } catch (err) {
+      lastErr = err;
+      const code = err && err.code ? String(err.code) : '';
+      if (code === 'EXDEV' || code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+        try {
+          await fs.promises.copyFile(stagedFilePath, destPath);
+          try { await fs.promises.unlink(stagedFilePath); } catch (_u) { /* ignore */ }
+          return { skippedUnchanged: false, written: true };
+        } catch (copyErr) {
+          lastErr = copyErr;
+        }
+      } else {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * Math.pow(2, attempt)));
+    }
+  }
+  throw lastErr || new Error(`تعذر استبدال الملف ${path.basename(destPath)}`);
 }
 
 const DISK_SPACE_SAFETY_MARGIN_BYTES = 10 * 1024 * 1024; // 10 MB headroom
@@ -2874,6 +2990,25 @@ async function checkSufficientDiskSpace(targetDir, requiredBytes = 0) {
   }
 }
 
+function extractSqliteFromSafetyZipBuffer(safetyZipBuf) {
+  if (!isZipBuffer(safetyZipBuf)) {
+    // Legacy compatibility if an external caller passed raw SQLite buffer
+    if (safetyZipBuf.length >= 100 && safetyZipBuf.subarray(0, 16).equals(SQLITE_HEADER)) {
+      return safetyZipBuf;
+    }
+    return null;
+  }
+  const entries = readZipEntries(safetyZipBuf, { tolerant: true });
+  const dbEntry = entries.find((e) =>
+    !e.isDir &&
+    !e.corrupt &&
+    /\.(db|sqlite|sqlite3)$/i.test(e.name) &&
+    e.data.length >= 100 &&
+    e.data.subarray(0, 16).equals(SQLITE_HEADER)
+  );
+  return dbEntry ? dbEntry.data : null;
+}
+
 function rollbackDatabaseFromSafetySnapshot(db, safetySnapshot) {
   if (!db || !safetySnapshot || !safetySnapshot.path) {
     return { rolledBack: false, reason: 'no_snapshot' };
@@ -2882,14 +3017,54 @@ function rollbackDatabaseFromSafetySnapshot(db, safetySnapshot) {
     if (!fs.existsSync(safetySnapshot.path)) {
       return { rolledBack: false, reason: 'snapshot_missing' };
     }
-    const safetyBuf = fs.readFileSync(safetySnapshot.path);
+    const rawBuf = fs.readFileSync(safetySnapshot.path);
+    const sqliteBuf = extractSqliteFromSafetyZipBuffer(rawBuf);
+    if (!sqliteBuf) {
+      return { rolledBack: false, reason: 'safety_sqlite_missing' };
+    }
     if (typeof db.restoreFromBuffer === 'function') {
-      db.restoreFromBuffer(safetyBuf);
+      db.restoreFromBuffer(sqliteBuf);
       return { rolledBack: true, safetyBackupName: safetySnapshot.name };
     }
     return { rolledBack: false, reason: 'no_restore_method' };
   } catch (rbErr) {
     return { rolledBack: false, reason: rbErr && rbErr.message ? rbErr.message : String(rbErr) };
+  }
+}
+
+async function rollbackDatabaseFromSafetySnapshotAsync(db, safetySnapshot) {
+  if (!db || !safetySnapshot || !safetySnapshot.path) {
+    return { rolledBack: false, reason: 'no_snapshot' };
+  }
+  const tmpRollbackPath = db._filePath ? `${db._filePath}.rollback.${process.pid}.${Date.now()}.tmp` : '';
+  try {
+    if (!fs.existsSync(safetySnapshot.path)) {
+      return { rolledBack: false, reason: 'snapshot_missing' };
+    }
+    const rawBuf = await fs.promises.readFile(safetySnapshot.path);
+    const sqliteBuf = extractSqliteFromSafetyZipBuffer(rawBuf);
+    if (!sqliteBuf) {
+      return { rolledBack: false, reason: 'safety_sqlite_missing' };
+    }
+    if (tmpRollbackPath && typeof db.swapDatabaseFileWithRetry === 'function' && typeof db.reopenFromDisk === 'function') {
+      if (typeof db.closeConnectionForSwap === 'function') {
+        db.closeConnectionForSwap();
+      }
+      await fs.promises.writeFile(tmpRollbackPath, sqliteBuf);
+      await db.swapDatabaseFileWithRetry(tmpRollbackPath, { maxRetries: 6, baseDelayMs: 80 });
+      db.reopenFromDisk();
+      return { rolledBack: true, safetyBackupName: safetySnapshot.name };
+    }
+    return rollbackDatabaseFromSafetySnapshot(db, safetySnapshot);
+  } catch (rbErr) {
+    try {
+      if (db && !db._db && typeof db.reopenFromDisk === 'function') db.reopenFromDisk();
+    } catch (_reopenErr) { /* ignore */ }
+    return { rolledBack: false, reason: rbErr && rbErr.message ? rbErr.message : String(rbErr) };
+  } finally {
+    if (tmpRollbackPath) {
+      try { if (fs.existsSync(tmpRollbackPath)) await fs.promises.unlink(tmpRollbackPath); } catch (_e) { /* ignore */ }
+    }
   }
 }
 
@@ -3017,291 +3192,596 @@ function appendFallbackAnnouncementAndBannerMetadata(normalizedJson, mediaMeta) 
   }
 }
 
+async function readImageHeaderSampleAsync(filePath, maxBytes = 512) {
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const { bytesRead } = await fh.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
 /**
- * Non-blocking streaming async ZIP backup restore with real-time progress reporting & automatic rollback:
- * 1. Pre-flight Central Directory inspection (zero bulk decompression RAM) + disk space verification
- * 2. Inflates ONLY JSON / SQLite metadata entries first and validates them before touching live DB
- * 3. Captures (or reuses) single-write pre-restore safety snapshot
- * 4. Runs batched SQLite DB transaction / atomic swap (with WAL/SHM sidecar cleanup)
- * 5. Stream-extracts each image entry ONE BY ONE (extract -> validate -> write -> release buffer),
- *    updating progress smoothly 65% -> 92% so it never stalls at 65%
- * 6. Automatically rolls back magazine.db from safety snapshot if any unexpected failure occurs mid-restore
+ * 5-Stage Non-Blocking Streaming ZIP Restore Pipeline with Independent Stage Timeouts,
+ * Lock Retry, Stage Diagnostics (`extraction -> db-checkpoint -> pre-restore-zip -> swap -> reopen`),
+ * and Automatic Rollback to `pre-restore-*.zip`.
+ *
+ * Heavy disk scanning & library sync is NEVER executed inside this pipeline — it runs
+ * asynchronously as a Background Job after `reopen` returns immediately.
  */
 async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 'upload.zip', options = {}) {
+  const buf = assertZipOnlyBackupInput(buffer, sourceName);
   const report = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const t0 = Date.now();
-  report({ stage: 'parse', percent: 8, message: 'جاري فحص الفهرس المركزي للأرشيف والتحقق من المساحة المتاحة...' });
-  await yieldEventLoopTick();
+  const stageTimeouts = {
+    ...DEFAULT_RESTORE_STAGE_TIMEOUTS_MS,
+    ...(options.stageTimeouts && typeof options.stageTimeouts === 'object' ? options.stageTimeouts : {}),
+    ...(options.stageTimeoutsMs && typeof options.stageTimeoutsMs === 'object' ? options.stageTimeoutsMs : {})
+  };
+  const stageLog = [];
+  const stageTimingsMs = {};
+  let currentStage = 'extraction';
 
-  const inspected = inspectZipDirectory(buffer, { tolerant: true });
-  const dirEntries = inspected.entries || [];
-  if (dirEntries.length === 0) {
-    throw new Error('أرشيف ZIP فارغ ولا يحتوي على بيانات للاستعادة.');
+  const snapshotStageLog = () => stageLog.map((s) => ({ ...s }));
+  const emitProgress = (payload) => {
+    report({
+      ...payload,
+      stageLog: snapshotStageLog()
+    });
+  };
+
+  async function runStage(stageName, startPercent, startMessage, workFn) {
+    currentStage = stageName;
+    const timeoutMs = Math.max(50, Number(stageTimeouts[stageName]) || 30000);
+    const startedAtMs = Date.now();
+    const record = {
+      stage: stageName,
+      status: 'running',
+      startedAt: new Date(startedAtMs).toISOString(),
+      finishedAt: '',
+      durationMs: 0,
+      timeoutMs,
+      message: startMessage
+    };
+    stageLog.push(record);
+    emitProgress({ stage: stageName, percent: startPercent, message: startMessage });
+    await yieldEventLoopTick();
+
+    let stageTimedOut = false;
+    let timer = null;
+    const checkAbort = () => {
+      if (stageTimedOut) {
+        const abortErr = new Error(`انتهت مهلة مرحلة الاستعادة (${stageName}) بعد ${Math.max(1, Math.round(timeoutMs / 1000))} ثانية.`);
+        abortErr.stage = stageName;
+        abortErr.code = 'STAGE_TIMEOUT';
+        throw abortErr;
+      }
+    };
+
+    const timeoutPromise = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => {
+        stageTimedOut = true;
+        const err = new Error(`انتهت مهلة مرحلة الاستعادة (${stageName}) بعد ${Math.max(1, Math.round(timeoutMs / 1000))} ثانية.`);
+        err.stage = stageName;
+        err.code = 'STAGE_TIMEOUT';
+        reject(err);
+      }, timeoutMs);
+    });
+
+    try {
+      const result = await Promise.race([workFn(checkAbort), timeoutPromise]);
+      const elapsed = Date.now() - startedAtMs;
+      record.status = 'completed';
+      record.finishedAt = new Date().toISOString();
+      record.durationMs = elapsed;
+      stageTimingsMs[stageName] = elapsed;
+      return result;
+    } catch (err) {
+      const elapsed = Date.now() - startedAtMs;
+      record.status = 'failed';
+      record.finishedAt = new Date().toISOString();
+      record.durationMs = elapsed;
+      record.error = err && err.message ? err.message : String(err);
+      stageTimingsMs[stageName] = elapsed;
+      if (err && typeof err === 'object' && !err.stage) {
+        err.stage = stageName;
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   const { postersDir, uploadsDir, announcementsDir, bannersDir, avatarsDir } = resolveRestoreTargetDirs(options);
-  const spaceCheckDir = uploadsDir || postersDir || backupsDir || (db && db._filePath ? path.dirname(db._filePath) : '');
-  await checkSufficientDiskSpace(spaceCheckDir, inspected.totalUncompressedBytes);
+  const stagingRootBase = db && db._filePath ? path.dirname(path.resolve(db._filePath)) : path.resolve(backupsDir);
+  const stagingDir = path.join(stagingRootBase, `.alkamel-restore-stage-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
 
-  report({
-    stage: 'parse',
-    percent: 16,
-    processed: dirEntries.length,
-    total: dirEntries.length,
-    message: `تم التحقق من فهرس الأرشيف (${dirEntries.length} ملف) — جاري قراءة بيانات القاعدة...`
-  });
-  await yieldEventLoopTick();
-
-  const jsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/estra7ah\.json$/i.test(e.name))
-    || dirEntries.find((e) => !e.isDir && /(^|\/)estra7ah\.json$/i.test(e.name));
-  const annJsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/announcements\.json$/i.test(e.name))
-    || dirEntries.find((e) => !e.isDir && /(^|\/)announcements\.json$/i.test(e.name));
-  const notifJsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/notifications\.json$/i.test(e.name))
-    || dirEntries.find((e) => !e.isDir && /(^|\/)notifications\.json$/i.test(e.name));
-  const sqliteCandidateMetas = dirEntries.filter((e) => !e.isDir && !e.corrupt && /\.(db|sqlite|sqlite3)$/i.test(e.name));
-
-  let jsonEntry = jsonMeta ? await extractZipEntryBufferAsync(buffer, jsonMeta, { tolerant: true }) : null;
-  let sqliteEntry = null;
-  for (const cand of sqliteCandidateMetas) {
-    const extracted = await extractZipEntryBufferAsync(buffer, cand, { tolerant: true });
-    if (!extracted.corrupt && extracted.data.length >= 100 && extracted.data.subarray(0, 16).equals(SQLITE_HEADER)) {
-      sqliteEntry = extracted;
-      break;
-    }
-  }
-
-  if (!jsonEntry && !sqliteEntry) {
-    throw new Error('أرشيف ZIP غير صالح: لم يتم العثور على db/estra7ah.json أو قاعدة بيانات SQLite سليمة داخل الأرشيف.');
-  }
-
-  const media = collectZipMediaMetadata(dirEntries);
-  let skippedFiles = media.skippedFiles;
-
-  report({ stage: 'validate', percent: 24, message: 'جاري تحليل الأقسام والعناصر والإشعارات والتحقق من سلامتها...' });
-  await yieldEventLoopTick();
-
-  let normalizedJson = null;
-  if (jsonEntry) {
-    if (jsonEntry.corrupt || jsonEntry.data.length === 0) {
-      if (!sqliteEntry) {
-        throw new Error('ملف db/estra7ah.json داخل الأرشيف تالف أو فارغ.');
-      }
-      jsonEntry = null;
-    } else {
-      const parsedJson = parseEstra7ahJsonBuffer(jsonEntry.data);
-      normalizedJson = normalizeIncomingPayload(parsedJson, media.imageHintSets);
-      const auxEntries = [];
-      if (annJsonMeta) auxEntries.push(await extractZipEntryBufferAsync(buffer, annJsonMeta, { tolerant: true }));
-      if (notifJsonMeta) auxEntries.push(await extractZipEntryBufferAsync(buffer, notifJsonMeta, { tolerant: true }));
-      const { skippedAux } = mergeAuxiliaryNotificationFiles(auxEntries, normalizedJson);
-      skippedFiles += skippedAux;
-      appendFallbackAnnouncementAndBannerMetadata(normalizedJson, media);
-
-      const totalMapped =
-        normalizedJson.sections.length +
-        normalizedJson.items.length +
-        normalizedJson.extensions.length +
-        normalizedJson.liveChannels.length +
-        normalizedJson.newsItems.length +
-        normalizedJson.popupAnnouncements.length +
-        normalizedJson.promoBanners.length +
-        normalizedJson.notifications.length;
-
-      if (
-        totalMapped <= 0 &&
-        !normalizedJson.hasPopupAnnouncements &&
-        !normalizedJson.hasPromoBanners &&
-        !normalizedJson.hasNotifications
-      ) {
-        if (sqliteEntry) {
-          normalizedJson = null;
-        } else {
-          const keysHint = normalizedJson.detectedTopKeys.length > 0
-            ? ` (المفاتيح المكتشفة في الملف: ${normalizedJson.detectedTopKeys.join(', ')})`
-            : '';
-          throw new Error(`ملف db/estra7ah.json لا يحتوي على أي أقسام أو عناصر قابلة للاستعادة${keysHint}.`);
-        }
-      }
-    }
-  }
-
-  if (!normalizedJson && sqliteEntry && typeof db.validateBuffer === 'function') {
-    db.validateBuffer(sqliteEntry.data);
-  }
-
-  report({ stage: 'safety_backup', percent: 34, message: 'جاري حفظ نسخة أمان تلقائية قبل الاستعادة...' });
-  await yieldEventLoopTick();
-  const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
-
-  report({ stage: 'import_db', percent: 50, message: 'جاري إدراج الأقسام والإشعارات والإعلانات في قاعدة البيانات (دفعة واحدة)...' });
-  await yieldEventLoopTick();
-
-  let restoreDetails = {};
-  let finalSizeBytes = buffer.length;
-  let dbMutated = false;
-
+  let safetySnapshot = null;
+  let dbSwapped = false;
+  let skippedFiles = 0;
   let imagesRestored = 0;
   let imagesWritten = 0;
   let imagesSkippedUnchanged = 0;
   let announcementImagesRestored = 0;
   let bannerImagesRestored = 0;
+  let finalSizeBytes = buf.length;
+  let restoreDetails = {};
 
   try {
-    if (normalizedJson) {
-      const plannedForImport = {
-        posters: postersDir ? media.plannedMaps.posters : new Map(),
-        announcements: announcementsDir ? media.plannedMaps.announcements : new Map(),
-        banners: bannersDir ? media.plannedMaps.banners : new Map()
-      };
-      dbMutated = true;
-      restoreDetails = importEstra7ahJsonIntoDb(db, normalizedJson, plannedForImport);
-      try {
-        finalSizeBytes = (db._filePath && fs.existsSync(db._filePath))
-          ? fs.statSync(db._filePath).size
-          : buffer.length;
-      } catch (_szErr) {
-        finalSizeBytes = buffer.length;
-      }
-    } else if (sqliteEntry) {
-      dbMutated = true;
-      const sqlRes = db.restoreFromBuffer(sqliteEntry.data);
-      finalSizeBytes = sqlRes.sizeBytes;
-      const totalSecs = safeCount(db, 'sections');
-      const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
-      const subSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
-      const notificationStats = computeNotificationStatsFromDb(db);
-      restoreDetails = {
-        restoredSqliteEntry: sqliteEntry.name,
-        sectionsCount: totalSecs,
-        rootSectionsCount: rootSecs,
-        subSectionsCount: subSecs,
-        itemsCount: safeCount(db, 'library_items'),
-        orphanItemsCount: 0,
-        orphanSectionCreated: false,
-        liveChannelsCount: safeCount(db, 'live_channels'),
-        newsItemsCount: safeCount(db, 'news_items'),
-        popupAnnouncementsCount: notificationStats.totalAnnouncements,
-        promoBannersCount: notificationStats.promoBannersCount,
-        notificationsCount: notificationStats.totalNotifications,
-        notificationStats
-      };
-    }
-
-    // Optional test/fault-injection hook for verifying automatic rollback behavior
-    if (typeof options.afterDbImportHook === 'function') {
-      await options.afterDbImportHook({ db, safetySnapshot, restoreDetails });
-    }
-
-    // True streaming entry-by-entry extraction: inflates & writes ONE image at a time,
-    // immediately releasing each buffer and updating progress 65% -> 92% after every file
-    const extractQueue = [];
-    if (postersDir) {
-      for (const img of media.posterEntries) extractQueue.push({ ...img, targetDir: postersDir });
-    }
-    if (announcementsDir) {
-      for (const img of media.announcementEntries) extractQueue.push({ ...img, targetDir: announcementsDir });
-    }
-    if (bannersDir) {
-      for (const img of media.bannerEntries) extractQueue.push({ ...img, targetDir: bannersDir });
-    }
-    if (avatarsDir && Array.isArray(media.avatarEntries)) {
-      for (const img of media.avatarEntries) extractQueue.push({ ...img, targetDir: avatarsDir });
-    }
-
-    let failedImageWrites = 0;
-    let validAttemptedImages = 0;
-    let lastWriteErrorMsg = '';
-
-    if (extractQueue.length > 0) {
-      const dirsToEnsure = new Set(extractQueue.map((q) => q.targetDir));
-      for (const d of dirsToEnsure) {
-        try {
-          await fs.promises.mkdir(d, { recursive: true });
-        } catch (mkdirErr) {
-          const msg = `تعذر إنشاء مجلد استخراج الصور (${path.basename(d)}): ${mkdirErr.message}`;
-          throw new Error(msg);
+    // =========================================================================
+    // STAGE 1: extraction — Inspect ZIP, verify disk space, stream-extract to temp staging dir & validate integrity
+    // =========================================================================
+    const extractedState = await runStage(
+      'extraction',
+      8,
+      'المرحلة 1/5 (extraction): فحص الأرشيف واستخراج الملفات بالتدفق إلى مجلد مؤقت...',
+      async (checkAbort) => {
+        if (typeof options.beforeStageHook === 'function') {
+          await options.beforeStageHook('extraction');
         }
-      }
-      const totalImages = extractQueue.length;
-      let processedCount = 0;
-      report({
-        stage: 'extract_images',
-        percent: 65,
-        processed: 0,
-        total: totalImages,
-        message: `جاري استخراج الصور والبنرات بالتدفق المباشر (0 / ${totalImages})...`
-      });
-      await yieldEventLoopTick();
+        checkAbort();
+        const inspected = inspectZipDirectory(buf, { tolerant: true });
+        const dirEntries = inspected.entries || [];
+        if (dirEntries.length === 0) {
+          throw new Error('أرشيف ZIP فارغ ولا يحتوي على بيانات للاستعادة.');
+        }
 
-      for (let i = 0; i < totalImages; i++) {
-        const img = extractQueue[i];
-        const destPath = resolveSafeExtractionPath(img.targetDir, img.safeFileName);
-        if (!destPath) {
-          skippedFiles++;
-        } else {
-          let extracted = null;
-          try {
-            extracted = await extractZipEntryBufferAsync(buffer, img.meta, { tolerant: true });
-          } catch (_extractErr) {
-            extracted = { corrupt: true, data: Buffer.alloc(0) };
-          }
-          if (!extracted || extracted.corrupt || !extracted.data || extracted.data.length === 0 || !isValidImageBuffer(img.safeFileName, extracted.data)) {
-            skippedFiles++;
-          } else {
-            validAttemptedImages++;
-            try {
-              const writeRes = await writeFileIfChangedStreaming(destPath, extracted.data);
-              imagesRestored++;
-              if (writeRes.skippedUnchanged) {
-                imagesSkippedUnchanged++;
+        const spaceCheckDir = uploadsDir || postersDir || backupsDir || stagingRootBase;
+        await checkSufficientDiskSpace(spaceCheckDir, inspected.totalUncompressedBytes);
+        await fs.promises.mkdir(stagingDir, { recursive: true });
+
+        const jsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/estra7ah\.json$/i.test(e.name))
+          || dirEntries.find((e) => !e.isDir && /(^|\/)estra7ah\.json$/i.test(e.name));
+        const annJsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/announcements\.json$/i.test(e.name))
+          || dirEntries.find((e) => !e.isDir && /(^|\/)announcements\.json$/i.test(e.name));
+        const notifJsonMeta = dirEntries.find((e) => !e.isDir && /(^|\/)db\/notifications\.json$/i.test(e.name))
+          || dirEntries.find((e) => !e.isDir && /(^|\/)notifications\.json$/i.test(e.name));
+        const sqliteCandidateMetas = dirEntries.filter((e) => !e.isDir && !e.corrupt && /\.(db|sqlite|sqlite3)$/i.test(e.name));
+
+        // Prefer embedded db/magazine.db (exact SQLite binary snapshot) when present & valid
+        let stagedSqlitePath = '';
+        let stagedSqliteName = '';
+        let stagedSqliteBuf = null;
+        for (let idx = 0; idx < sqliteCandidateMetas.length; idx++) {
+          checkAbort();
+          const cand = sqliteCandidateMetas[idx];
+          const destDbStage = path.join(stagingDir, 'db', `incoming-${idx}.db`);
+          const res = await extractZipEntryToFileStreaming(buf, cand, destDbStage, { tolerant: true });
+          if (!res.corrupt && res.destPath && res.size >= 100) {
+            const candidateBuf = await fs.promises.readFile(res.destPath);
+            if (candidateBuf.length >= 100 && candidateBuf.subarray(0, 16).equals(SQLITE_HEADER)) {
+              if (typeof db.validateBuffer === 'function') {
+                try {
+                  db.validateBuffer(candidateBuf);
+                  stagedSqlitePath = res.destPath;
+                  stagedSqliteName = cand.name;
+                  stagedSqliteBuf = candidateBuf;
+                  break;
+                } catch (sqlErr) {
+                  if (!jsonMeta) throw sqlErr;
+                }
               } else {
-                imagesWritten++;
+                stagedSqlitePath = res.destPath;
+                stagedSqliteName = cand.name;
+                stagedSqliteBuf = candidateBuf;
+                break;
               }
-              if (img.bucket === 'announcements') announcementImagesRestored++;
-              else if (img.bucket === 'banners') bannerImagesRestored++;
-            } catch (writeErr) {
-              skippedFiles++;
-              failedImageWrites++;
-              lastWriteErrorMsg = writeErr && writeErr.message ? writeErr.message : String(writeErr);
             }
           }
-          // Release buffer reference immediately after each file
-          extracted = null;
         }
-        processedCount = i + 1;
-        const pct = 65 + Math.round((processedCount / totalImages) * 27);
-        report({
-          stage: 'extract_images',
-          percent: Math.min(92, pct),
-          processed: processedCount,
-          total: totalImages,
-          currentFile: img.safeFileName,
-          message: `جاري استخراج الصور والبنرات (${processedCount} / ${totalImages})${imagesSkippedUnchanged > 0 ? ` — تم تخطي ${imagesSkippedUnchanged} مطابقة` : ''}...`
-        });
-        await yieldEventLoopTick();
-      }
 
-      if (validAttemptedImages > 0 && failedImageWrites === validAttemptedImages) {
-        const msg = `تعذر استخراج الصور والبنرات إلى القرص (${failedImageWrites} / ${validAttemptedImages}): ${lastWriteErrorMsg || 'خطأ في الكتابة على المجلد'}`;
-        throw new Error(msg);
+        let stagedJsonBuf = null;
+        if (!stagedSqlitePath && jsonMeta) {
+          checkAbort();
+          const destJsonStage = path.join(stagingDir, 'db', 'estra7ah.json');
+          const jRes = await extractZipEntryToFileStreaming(buf, jsonMeta, destJsonStage, { tolerant: true });
+          if (jRes.corrupt || !jRes.destPath || jRes.size === 0) {
+            throw new Error('ملف db/estra7ah.json داخل الأرشيف تالف أو فارغ.');
+          }
+          stagedJsonBuf = await fs.promises.readFile(jRes.destPath);
+        }
+
+        if (!stagedSqlitePath && !stagedJsonBuf) {
+          throw new Error('أرشيف ZIP غير صالح: لم يتم العثور على magazine.db أو db/estra7ah.json سليم داخل الأرشيف.');
+        }
+
+        const media = collectZipMediaMetadata(dirEntries);
+        let localSkipped = media.skippedFiles;
+        let normalizedJson = null;
+
+        if (!stagedSqlitePath && stagedJsonBuf) {
+          const parsedJson = parseEstra7ahJsonBuffer(stagedJsonBuf);
+          normalizedJson = normalizeIncomingPayload(parsedJson, media.imageHintSets);
+          const auxEntries = [];
+          if (annJsonMeta) {
+            const p = path.join(stagingDir, 'db', 'announcements.json');
+            const r = await extractZipEntryToFileStreaming(buf, annJsonMeta, p, { tolerant: true });
+            auxEntries.push({
+              name: annJsonMeta.name,
+              isDir: false,
+              corrupt: r.corrupt,
+              data: (!r.corrupt && r.destPath) ? await fs.promises.readFile(r.destPath) : Buffer.alloc(0)
+            });
+          }
+          if (notifJsonMeta) {
+            const p = path.join(stagingDir, 'db', 'notifications.json');
+            const r = await extractZipEntryToFileStreaming(buf, notifJsonMeta, p, { tolerant: true });
+            auxEntries.push({
+              name: notifJsonMeta.name,
+              isDir: false,
+              corrupt: r.corrupt,
+              data: (!r.corrupt && r.destPath) ? await fs.promises.readFile(r.destPath) : Buffer.alloc(0)
+            });
+          }
+          const { skippedAux } = mergeAuxiliaryNotificationFiles(auxEntries, normalizedJson);
+          localSkipped += skippedAux;
+          appendFallbackAnnouncementAndBannerMetadata(normalizedJson, media);
+
+          const totalMapped =
+            normalizedJson.sections.length +
+            normalizedJson.items.length +
+            normalizedJson.extensions.length +
+            normalizedJson.liveChannels.length +
+            normalizedJson.newsItems.length +
+            normalizedJson.popupAnnouncements.length +
+            normalizedJson.promoBanners.length +
+            normalizedJson.notifications.length;
+
+          if (
+            totalMapped <= 0 &&
+            !normalizedJson.hasPopupAnnouncements &&
+            !normalizedJson.hasPromoBanners &&
+            !normalizedJson.hasNotifications
+          ) {
+            const keysHint = normalizedJson.detectedTopKeys.length > 0
+              ? ` (المفاتيح المكتشفة في الملف: ${normalizedJson.detectedTopKeys.join(', ')})`
+              : '';
+            throw new Error(`ملف db/estra7ah.json لا يحتوي على أي أقسام أو عناصر قابلة للاستعادة${keysHint}.`);
+          }
+        }
+
+        // Stream-extract ALL valid image files directly into temp staging folders
+        const mediaQueue = [];
+        if (postersDir) for (const img of media.posterEntries) mediaQueue.push({ ...img, targetDir: postersDir });
+        if (announcementsDir) for (const img of media.announcementEntries) mediaQueue.push({ ...img, targetDir: announcementsDir });
+        if (bannersDir) for (const img of media.bannerEntries) mediaQueue.push({ ...img, targetDir: bannersDir });
+        if (avatarsDir && Array.isArray(media.avatarEntries)) for (const img of media.avatarEntries) mediaQueue.push({ ...img, targetDir: avatarsDir });
+
+        const stagedImages = [];
+        const totalMedia = mediaQueue.length;
+        for (let i = 0; i < totalMedia; i++) {
+          checkAbort();
+          const img = mediaQueue[i];
+          const stagedImgPath = path.join(stagingDir, 'media', img.bucket, `${i}_${img.safeFileName}`);
+          const exRes = await extractZipEntryToFileStreaming(buf, img.meta, stagedImgPath, { tolerant: true });
+          if (exRes.corrupt || !exRes.destPath || exRes.size === 0) {
+            localSkipped++;
+          } else {
+            const headerSample = await readImageHeaderSampleAsync(exRes.destPath, 512);
+            if (!isValidImageBuffer(img.safeFileName, headerSample)) {
+              localSkipped++;
+              try { await fs.promises.unlink(exRes.destPath); } catch (_e) { /* ignore */ }
+            } else {
+              stagedImages.push({
+                bucket: img.bucket,
+                safeFileName: img.safeFileName,
+                targetDir: img.targetDir,
+                stagedPath: exRes.destPath
+              });
+            }
+          }
+          if ((i + 1) % 6 === 0 || i + 1 === totalMedia) {
+            const pct = 14 + Math.round(((i + 1) / Math.max(1, totalMedia)) * 26);
+            emitProgress({
+              stage: 'extraction',
+              percent: Math.min(40, pct),
+              processed: i + 1,
+              total: totalMedia,
+              currentFile: img.safeFileName,
+              message: `المرحلة 1/5 (extraction): استخراج متدفق للملفات (${i + 1} / ${totalMedia})...`
+            });
+            await yieldEventLoopTick();
+          }
+        }
+
+        return {
+          stagedSqlitePath,
+          stagedSqliteName,
+          stagedSqliteBuf,
+          normalizedJson,
+          media,
+          stagedImages,
+          skippedFiles: localSkipped
+        };
+      }
+    );
+
+    skippedFiles = extractedState.skippedFiles;
+
+    // =========================================================================
+    // STAGE 2: db-checkpoint — Checkpoint live SQLite/WAL, export live state & build final staged DB off-live
+    // =========================================================================
+    const checkpointState = await runStage(
+      'db-checkpoint',
+      44,
+      'المرحلة 2/5 (db-checkpoint): تنفيذ WAL Checkpoint وتجهيز قاعدة البيانات المستعادة بأمان...',
+      async (checkAbort) => {
+        if (typeof options.beforeStageHook === 'function') {
+          await options.beforeStageHook('db-checkpoint');
+        }
+        checkAbort();
+
+        const cp = typeof db.checkpointAndPrepareSwap === 'function'
+          ? db.checkpointAndPrepareSwap()
+          : { liveBuffer: db.exportBuffer(), filePath: db._filePath };
+        const liveDbBuffer = cp.liveBuffer;
+        const livePayload = buildEstra7ahExportPayload(db);
+
+        const stagedFinalDbPath = path.join(stagingDir, 'magazine.final.db');
+        let preSwapDetails = {};
+
+        if (extractedState.stagedSqliteBuf) {
+          checkAbort();
+          if (typeof db.createStagingClone === 'function') {
+            const migrated = db.createStagingClone(extractedState.stagedSqliteBuf, stagedFinalDbPath);
+            try {
+              migrated.persist(true);
+            } finally {
+              migrated.close();
+            }
+          } else {
+            await writeBufferStreaming(stagedFinalDbPath, extractedState.stagedSqliteBuf);
+          }
+          preSwapDetails = { restoredSqliteEntry: extractedState.stagedSqliteName };
+        } else if (extractedState.normalizedJson) {
+          checkAbort();
+          const plannedForImport = {
+            posters: postersDir ? extractedState.media.plannedMaps.posters : new Map(),
+            announcements: announcementsDir ? extractedState.media.plannedMaps.announcements : new Map(),
+            banners: bannersDir ? extractedState.media.plannedMaps.banners : new Map()
+          };
+          if (typeof db.createStagingClone === 'function') {
+            const stagedAdapter = db.createStagingClone(liveDbBuffer, stagedFinalDbPath);
+            try {
+              preSwapDetails = importEstra7ahJsonIntoDb(stagedAdapter, extractedState.normalizedJson, plannedForImport);
+              stagedAdapter.persist(true);
+            } finally {
+              stagedAdapter.close();
+            }
+          } else {
+            preSwapDetails = importEstra7ahJsonIntoDb(db, extractedState.normalizedJson, plannedForImport);
+            await writeBufferStreaming(stagedFinalDbPath, db.exportBuffer());
+          }
+        }
+
+        if (!fs.existsSync(stagedFinalDbPath)) {
+          throw new Error('تعذر تجهيز ملف magazine.db النهائي داخل المجلد المؤقت.');
+        }
+
+        return {
+          liveDbBuffer,
+          livePayload,
+          stagedFinalDbPath,
+          preSwapDetails
+        };
+      }
+    );
+
+    restoreDetails = { ...checkpointState.preSwapDetails };
+
+    // =========================================================================
+    // STAGE 3: pre-restore-zip — Create/reuse automatic pre-restore-*.zip safety package
+    // =========================================================================
+    safetySnapshot = await runStage(
+      'pre-restore-zip',
+      56,
+      'المرحلة 3/5 (pre-restore-zip): حفظ نسخة الأمان التلقائية بصيغة ZIP قبل الاستبدال...',
+      async (checkAbort) => {
+        if (typeof options.beforeStageHook === 'function') {
+          await options.beforeStageHook('pre-restore-zip');
+        }
+        checkAbort();
+        const snap = createSafetyPreRestoreSnapshot(db, backupsDir, {
+          liveDbBuffer: checkpointState.liveDbBuffer,
+          livePayload: checkpointState.livePayload
+        });
+        if (!snap || !snap.path || !fs.existsSync(snap.path)) {
+          throw new Error('تعذر التحقق من حفظ حزمة الأمان التلقائية (pre-restore-*.zip).');
+        }
+        return snap;
+      }
+    );
+
+    // =========================================================================
+    // STAGE 4: swap — Close SQLite handle, atomically swap magazine.db with lock retry & swap staged images
+    // =========================================================================
+    await runStage(
+      'swap',
+      66,
+      'المرحلة 4/5 (swap): إغلاق اتصال القاعدة واستبدال magazine.db والبوسترات بأمان...',
+      async (checkAbort) => {
+        if (typeof options.beforeStageHook === 'function') {
+          await options.beforeStageHook('swap');
+        }
+        checkAbort();
+
+        if (typeof db.closeConnectionForSwap === 'function') {
+          db.closeConnectionForSwap();
+        }
+        if (typeof db.swapDatabaseFileWithRetry === 'function') {
+          await db.swapDatabaseFileWithRetry(checkpointState.stagedFinalDbPath, { maxRetries: 6, baseDelayMs: 80 });
+        } else {
+          const finalBuf = await fs.promises.readFile(checkpointState.stagedFinalDbPath);
+          db.restoreFromBuffer(finalBuf);
+        }
+        dbSwapped = true;
+
+        // Swap staged images into upload directories (skipping unchanged files, retrying on file locks)
+        const stagedImages = extractedState.stagedImages || [];
+        let failedImageWrites = 0;
+        let lastWriteErrorMsg = '';
+        if (stagedImages.length > 0) {
+          const dirsToEnsure = new Set(stagedImages.map((q) => q.targetDir));
+          for (const d of dirsToEnsure) {
+            try {
+              await fs.promises.mkdir(d, { recursive: true });
+            } catch (mkdirErr) {
+              throw new Error(`تعذر إنشاء مجلد استخراج الصور (${path.basename(d)}): ${mkdirErr.message}`);
+            }
+          }
+
+          const totalImages = stagedImages.length;
+          emitProgress({
+            stage: 'swap',
+            percent: 70,
+            processed: 0,
+            total: totalImages,
+            message: `المرحلة 4/5 (swap): استبدال الصور والبوسترات (0 / ${totalImages})...`
+          });
+
+          for (let i = 0; i < totalImages; i++) {
+            checkAbort();
+            const img = stagedImages[i];
+            const destPath = resolveSafeExtractionPath(img.targetDir, img.safeFileName);
+            if (!destPath) {
+              skippedFiles++;
+            } else {
+              try {
+                const writeRes = await swapStagedFileIfChangedWithRetry(img.stagedPath, destPath);
+                imagesRestored++;
+                if (writeRes.skippedUnchanged) imagesSkippedUnchanged++;
+                else imagesWritten++;
+                if (img.bucket === 'announcements') announcementImagesRestored++;
+                else if (img.bucket === 'banners') bannerImagesRestored++;
+              } catch (writeErr) {
+                skippedFiles++;
+                failedImageWrites++;
+                lastWriteErrorMsg = writeErr && writeErr.message ? writeErr.message : String(writeErr);
+              }
+            }
+            const progressStep = totalImages <= 25 ? 1 : 5;
+            if ((i + 1) % progressStep === 0 || i + 1 === totalImages) {
+              const pct = 70 + Math.round(((i + 1) / totalImages) * 18);
+              emitProgress({
+                stage: 'swap',
+                percent: Math.min(88, pct),
+                processed: i + 1,
+                total: totalImages,
+                currentFile: img.safeFileName,
+                message: `المرحلة 4/5 (swap): استبدال الصور والبوسترات (${i + 1} / ${totalImages})${imagesSkippedUnchanged > 0 ? ` — تخطي ${imagesSkippedUnchanged} مطابقة` : ''}...`
+              });
+              await yieldEventLoopTick();
+            }
+          }
+
+          if (stagedImages.length > 0 && failedImageWrites === stagedImages.length) {
+            throw new Error(`تعذر استبدال الصور والبنرات على القرص (${failedImageWrites} / ${stagedImages.length}): ${lastWriteErrorMsg || 'ملف مقفل أو خطأ كتابة'}`);
+          }
+        }
+
+        // Optional test/fault-injection hook for verifying automatic rollback behavior
+        if (typeof options.afterDbImportHook === 'function') {
+          await options.afterDbImportHook({ db, safetySnapshot, restoreDetails, stage: 'swap' });
+        }
+      }
+    );
+
+    // =========================================================================
+    // STAGE 5: reopen — Reopen magazine.db from disk, verify integrity & counts immediately
+    // =========================================================================
+    await runStage(
+      'reopen',
+      92,
+      'المرحلة 5/5 (reopen): إعادة فتح قاعدة البيانات والتحقق من سلامتها...',
+      async (checkAbort) => {
+        if (typeof options.beforeStageHook === 'function') {
+          await options.beforeStageHook('reopen');
+        }
+        checkAbort();
+        if (typeof db.reopenFromDisk === 'function') {
+          const reopenRes = db.reopenFromDisk();
+          finalSizeBytes = reopenRes.sizeBytes || finalSizeBytes;
+        } else if (typeof db.reloadFromDisk === 'function') {
+          const reloadRes = db.reloadFromDisk();
+          finalSizeBytes = reloadRes.sizeBytes || finalSizeBytes;
+        }
+
+        const totalSecs = safeCount(db, 'sections');
+        const rootSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
+        const subSecs = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
+        const totalItems = safeCount(db, 'library_items');
+        const notificationStats = computeNotificationStatsFromDb(db);
+        restoreDetails = {
+          ...restoreDetails,
+          sectionsCount: totalSecs,
+          rootSectionsCount: rootSecs,
+          subSectionsCount: subSecs,
+          itemsCount: totalItems,
+          orphanItemsCount: Number(restoreDetails.orphanItemsCount || 0),
+          orphanSectionCreated: Boolean(restoreDetails.orphanSectionCreated),
+          liveChannelsCount: safeCount(db, 'live_channels'),
+          newsItemsCount: safeCount(db, 'news_items'),
+          popupAnnouncementsCount: notificationStats.totalAnnouncements,
+          promoBannersCount: notificationStats.promoBannersCount,
+          notificationsCount: notificationStats.totalNotifications,
+          notificationStats
+        };
+      }
+    );
+  } catch (restoreErr) {
+    const failedStage = (restoreErr && restoreErr.stage) ? String(restoreErr.stage) : currentStage;
+    let rolledBack = false;
+    if ((dbSwapped || failedStage === 'swap' || failedStage === 'reopen') && safetySnapshot && safetySnapshot.path) {
+      emitProgress({
+        stage: 'rollback',
+        failedStage,
+        percent: 90,
+        message: `تعطلت المرحلة (${failedStage}) — جاري التراجع التلقائي إلى نسخة الأمان (${safetySnapshot.name})...`
+      });
+      const rb = await rollbackDatabaseFromSafetySnapshotAsync(db, safetySnapshot);
+      rolledBack = Boolean(rb.rolledBack);
+    } else if (db && !db._db && typeof db.reopenFromDisk === 'function') {
+      // Ensure live DB connection is ALWAYS reopened if swap failed before replacing disk file
+      try { db.reopenFromDisk(); } catch (_reopenErr) {
+        if (safetySnapshot && safetySnapshot.path) {
+          const rb = await rollbackDatabaseFromSafetySnapshotAsync(db, safetySnapshot);
+          rolledBack = Boolean(rb.rolledBack);
+        }
       }
     }
-  } catch (restoreErr) {
-    let rolledBack = false;
-    if (dbMutated && safetySnapshot && safetySnapshot.path) {
-      report({ stage: 'rollback', percent: 90, message: 'حدث خطأ أثناء الاستعادة — جاري التراجع التلقائي إلى نسخة الأمان...' });
-      const rb = rollbackDatabaseFromSafetySnapshot(db, safetySnapshot);
-      rolledBack = Boolean(rb.rolledBack);
-    }
+
     const baseMsg = restoreErr && restoreErr.message ? restoreErr.message : 'فشلت عملية الاستعادة.';
-    const finalMsg = rolledBack
-      ? `${baseMsg} (تم التراجع التلقائي واستعادة القاعدة السابقة بأمان).`
-      : baseMsg;
-    report({ stage: 'error', percent: 65, message: finalMsg, done: true, error: finalMsg, rolledBack });
+    const stageTag = `[مرحلة: ${failedStage}]`;
+    const rollbackNote = rolledBack
+      ? ` (تم التراجع التلقائي إلى نسخة الأمان ${safetySnapshot.name} بأمان).`
+      : '';
+    const finalMsg = `${stageTag} ${baseMsg}${rollbackNote}`;
+    emitProgress({
+      stage: 'error',
+      failedStage,
+      percent: 100,
+      message: finalMsg,
+      done: true,
+      error: finalMsg,
+      rolledBack,
+      safetyBackupName: safetySnapshot ? safetySnapshot.name : ''
+    });
     const wrapped = new Error(finalMsg);
+    wrapped.stage = failedStage;
+    wrapped.failedStage = failedStage;
+    wrapped.stageLog = snapshotStageLog();
+    wrapped.stageTimingsMs = { ...stageTimingsMs };
     wrapped.rolledBack = rolledBack;
     wrapped.safetyBackupName = safetySnapshot ? safetySnapshot.name : '';
     throw wrapped;
+  } finally {
+    try {
+      if (fs.existsSync(stagingDir)) {
+        await fs.promises.rm(stagingDir, { recursive: true, force: true });
+      }
+    } catch (_cleanupErr) { /* best-effort */ }
   }
 
   const verifiedSections = Number(restoreDetails.sectionsCount || 0);
@@ -3328,7 +3808,11 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
     orphanWarning
   });
 
-  report({ stage: 'finalizing', percent: 95, message: 'جاري تحديث الذاكرة والفهرس السريع وعدادات الإشعارات...' });
+  emitProgress({
+    stage: 'reopen',
+    percent: 98,
+    message: 'تمت إعادة فتح قاعدة البيانات والتحقق منها بنجاح — جاري إتمام الاستجابة...'
+  });
 
   return {
     ok: true,
@@ -3337,6 +3821,8 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
     restoredFrom: sourceName,
     sizeBytes: finalSizeBytes,
     elapsedMs,
+    stageLog: snapshotStageLog(),
+    stageTimingsMs: { ...stageTimingsMs },
     safetyBackupName: safetySnapshot.name,
     safetyBackupReused: Boolean(safetySnapshot.reused),
     imagesRestored,
@@ -3359,135 +3845,28 @@ async function restoreZipBackupBufferAsync(db, backupsDir, buffer, sourceName = 
   };
 }
 
-function restoreBackupBuffer(db, backupsDir, buffer, sourceName = 'upload', options = {}) {
-  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
-  const looksZip = isZipBuffer(buf) || String(sourceName || '').toLowerCase().endsWith('.zip');
-  if (looksZip) {
-    return restoreZipBackupBuffer(db, backupsDir, buf, sourceName, options);
-  }
-
-  // Validate SQLite .db BEFORE creating any pre-restore safety snapshot so invalid files never spam backups/
-  if (typeof db.validateBuffer === 'function') {
-    db.validateBuffer(buf);
-  }
-
-  const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
-  let result;
-  try {
-    result = db.restoreFromBuffer(buf);
-  } catch (err) {
-    rollbackDatabaseFromSafetySnapshot(db, safetySnapshot);
-    throw err;
-  }
-
-  const verifiedSections = safeCount(db, 'sections');
-  const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
-  const verifiedSubSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
-  const verifiedItems = safeCount(db, 'library_items');
-  const notificationStats = computeNotificationStatsFromDb(db);
-
-  return {
-    ok: true,
-    format: 'db',
-    restoredFrom: sourceName,
-    sizeBytes: result.sizeBytes,
-    safetyBackupName: safetySnapshot.name,
-    safetyBackupReused: Boolean(safetySnapshot.reused),
-    sectionsCount: verifiedSections,
-    rootSectionsCount: verifiedRootSections,
-    subSectionsCount: verifiedSubSections,
-    itemsCount: verifiedItems,
-    popupAnnouncementsCount: notificationStats.totalAnnouncements,
-    promoBannersCount: notificationStats.promoBannersCount,
-    notificationsCount: notificationStats.totalNotifications,
-    notificationStats,
-    imagesRestored: 0,
-    announcementImagesRestored: 0,
-    bannerImagesRestored: 0,
-    orphanItemsCount: 0,
-    orphanWarning: '',
-    message: `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر`
-  };
+function restoreBackupBuffer(db, backupsDir, buffer, sourceName = 'upload.zip', options = {}) {
+  const buf = assertZipOnlyBackupInput(buffer, sourceName);
+  return restoreZipBackupBuffer(db, backupsDir, buf, sourceName, options);
 }
 
-async function restoreBackupBufferAsync(db, backupsDir, buffer, sourceName = 'upload', options = {}) {
-  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
-  const looksZip = isZipBuffer(buf) || String(sourceName || '').toLowerCase().endsWith('.zip');
-  if (looksZip) {
-    return restoreZipBackupBufferAsync(db, backupsDir, buf, sourceName, options);
-  }
-  const report = typeof options.onProgress === 'function' ? options.onProgress : () => {};
-  const t0 = Date.now();
-  report({ stage: 'validate', percent: 20, message: 'جاري فحص سلامة ملف قاعدة البيانات (.db) والمساحة المتاحة...' });
-  await yieldEventLoopTick();
-  const targetDbDir = db && db._filePath ? path.dirname(db._filePath) : backupsDir;
-  await checkSufficientDiskSpace(targetDbDir, buf.length * 2);
-  if (typeof db.validateBuffer === 'function') {
-    db.validateBuffer(buf);
-  }
-  report({ stage: 'safety_backup', percent: 45, message: 'جاري حفظ نسخة أمان تلقائية قبل الاستعادة...' });
-  await yieldEventLoopTick();
-  const safetySnapshot = createSafetyPreRestoreSnapshot(db, backupsDir);
-
-  report({ stage: 'import_db', percent: 75, message: 'جاري استبدال وتفعيل قاعدة البيانات...' });
-  await yieldEventLoopTick();
-  let result;
-  try {
-    result = db.restoreFromBuffer(buf);
-    if (typeof options.afterDbImportHook === 'function') {
-      await options.afterDbImportHook({ db, safetySnapshot });
-    }
-  } catch (err) {
-    const rb = rollbackDatabaseFromSafetySnapshot(db, safetySnapshot);
-    const msg = rb.rolledBack
-      ? `${err.message || 'فشل استبدال قاعدة البيانات.'} (تم التراجع التلقائي واستعادة القاعدة السابقة بأمان).`
-      : (err.message || 'فشل استبدال قاعدة البيانات.');
-    report({ stage: 'error', percent: 75, message: msg, done: true, error: msg, rolledBack: Boolean(rb.rolledBack) });
-    const wrapped = new Error(msg);
-    wrapped.rolledBack = Boolean(rb.rolledBack);
-    throw wrapped;
-  }
-
-  const verifiedSections = safeCount(db, 'sections');
-  const verifiedRootSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NULL').get()?.cnt || 0);
-  const verifiedSubSections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE parent_id IS NOT NULL').get()?.cnt || 0);
-  const verifiedItems = safeCount(db, 'library_items');
-  const notificationStats = computeNotificationStatsFromDb(db);
-
-  report({ stage: 'finalizing', percent: 95, message: 'جاري تحديث الذاكرة والكاش...' });
-  return {
-    ok: true,
-    format: 'db',
-    restoredFrom: sourceName,
-    sizeBytes: result.sizeBytes,
-    elapsedMs: Date.now() - t0,
-    safetyBackupName: safetySnapshot.name,
-    safetyBackupReused: Boolean(safetySnapshot.reused),
-    sectionsCount: verifiedSections,
-    rootSectionsCount: verifiedRootSections,
-    subSectionsCount: verifiedSubSections,
-    itemsCount: verifiedItems,
-    popupAnnouncementsCount: notificationStats.totalAnnouncements,
-    promoBannersCount: notificationStats.promoBannersCount,
-    notificationsCount: notificationStats.totalNotifications,
-    notificationStats,
-    imagesRestored: 0,
-    announcementImagesRestored: 0,
-    bannerImagesRestored: 0,
-    orphanItemsCount: 0,
-    orphanWarning: '',
-    message: `تمت الاستعادة: ${verifiedSections} قسم (${verifiedRootSections} رئيسي، ${verifiedSubSections} فرعي)، ${verifiedItems} عنصر`
-  };
+async function restoreBackupBufferAsync(db, backupsDir, buffer, sourceName = 'upload.zip', options = {}) {
+  const buf = assertZipOnlyBackupInput(buffer, sourceName);
+  return restoreZipBackupBufferAsync(db, backupsDir, buf, sourceName, options);
 }
 
 function restoreBackupSnapshot(db, backupsDir, fileName, options = {}) {
+  const cleanName = String(fileName || '').trim();
+  if (DISALLOWED_DB_EXT_RE.test(cleanName) || !BACKUP_FILE_EXT_RE.test(cleanName)) {
+    throw new Error('صيغة .db لم تعد مدعومة — يرجى اختيار نسخة احتياطية بصيغة .zip فقط.');
+  }
   const extraDirs = Array.isArray(options.extraDirs) ? options.extraDirs : [];
-  const resolved = resolveSafeBackupPathInDirs(backupsDir, fileName, {
+  const resolved = resolveSafeBackupPathInDirs(backupsDir, cleanName, {
     extraDirs,
     sourceId: String(options.sourceId || ''),
     relPath: String(options.relPath || '')
   });
-  const fullPath = resolved ? resolved.fullPath : resolveSafeBackupPath(backupsDir, fileName);
+  const fullPath = resolved ? resolved.fullPath : resolveSafeBackupPath(backupsDir, cleanName);
   if (!fullPath || !fs.existsSync(fullPath)) {
     throw new Error('ملف النسخة الاحتياطية المطلوب غير موجود.');
   }
@@ -3496,13 +3875,17 @@ function restoreBackupSnapshot(db, backupsDir, fileName, options = {}) {
 }
 
 async function restoreBackupSnapshotAsync(db, backupsDir, fileName, options = {}) {
+  const cleanName = String(fileName || '').trim();
+  if (DISALLOWED_DB_EXT_RE.test(cleanName) || !BACKUP_FILE_EXT_RE.test(cleanName)) {
+    throw new Error('صيغة .db لم تعد مدعومة — يرجى اختيار نسخة احتياطية بصيغة .zip فقط.');
+  }
   const extraDirs = Array.isArray(options.extraDirs) ? options.extraDirs : [];
-  const resolved = resolveSafeBackupPathInDirs(backupsDir, fileName, {
+  const resolved = resolveSafeBackupPathInDirs(backupsDir, cleanName, {
     extraDirs,
     sourceId: String(options.sourceId || ''),
     relPath: String(options.relPath || '')
   });
-  const fullPath = resolved ? resolved.fullPath : resolveSafeBackupPath(backupsDir, fileName);
+  const fullPath = resolved ? resolved.fullPath : resolveSafeBackupPath(backupsDir, cleanName);
   if (!fullPath || !fs.existsSync(fullPath)) {
     throw new Error('ملف النسخة الاحتياطية المطلوب غير موجود.');
   }
@@ -3511,6 +3894,7 @@ async function restoreBackupSnapshotAsync(db, backupsDir, fileName, options = {}
 }
 
 module.exports = {
+  DEFAULT_RESTORE_STAGE_TIMEOUTS_MS,
   isSafeBackupFileName,
   resolveSafeBackupPath,
   resolveSafeBackupPathInDirs,
@@ -3518,6 +3902,7 @@ module.exports = {
   classifyBackupFileName,
   checkSufficientDiskSpace,
   rollbackDatabaseFromSafetySnapshot,
+  rollbackDatabaseFromSafetySnapshotAsync,
   listBackupSnapshots,
   createBackupSnapshot,
   createSafetyPreRestoreSnapshot,

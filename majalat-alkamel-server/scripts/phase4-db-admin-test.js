@@ -441,7 +441,16 @@ async function runPhase4Tests() {
     assert.strictEqual(eventsRes.status, 200);
     assert.ok(eventsRes.json.logs.length >= 5, 'Activity logs must record admin actions');
 
-    // 10. Database Backup Snapshot + Download + Delete Data + Validated Restore
+    // 10. Database Backup Snapshot (ZIP-Only) + Download + Delete Data + Validated Restore
+    const rejectDbFmt = await httpRequest({
+      port: port1,
+      method: 'POST',
+      reqPath: '/api/admin/database/backups',
+      headers: adminAuthHeaders,
+      body: { label: 'legacy-db-attempt', format: 'db' }
+    });
+    assert.strictEqual(rejectDbFmt.status, 400, 'format=db backup creation must be rejected with 400');
+
     const createSnap = await httpRequest({
       port: port1,
       method: 'POST',
@@ -451,7 +460,7 @@ async function runPhase4Tests() {
     });
     assert.strictEqual(createSnap.status, 201);
     const snapName = createSnap.json.snapshot.name;
-    assert.ok(snapName.endsWith('.db'));
+    assert.ok(snapName.endsWith('.zip'), `Backup snapshot must be .zip, got ${snapName}`);
 
     const dlSnap = await httpRequest({
       port: port1,
@@ -459,7 +468,12 @@ async function runPhase4Tests() {
       headers: adminAuthHeaders
     });
     assert.strictEqual(dlSnap.status, 200);
-    assert.strictEqual(dlSnap.raw.subarray(0, 15).toString('ascii'), 'SQLite format 3', 'Backup file must be valid SQLite');
+    assert.strictEqual(dlSnap.raw.readUInt32LE(0), 0x04034b50, 'Backup file must be valid ZIP');
+    const snapEntries = readZipEntries(dlSnap.raw);
+    const snapDbEntry = snapEntries.find((e) => e.name === 'db/magazine.db');
+    assert.ok(snapDbEntry, 'Exported ZIP backup must contain db/magazine.db');
+    const snapSqliteBytes = snapDbEntry.data;
+    assert.strictEqual(snapSqliteBytes.subarray(0, 15).toString('ascii'), 'SQLite format 3', 'Embedded db/magazine.db must be valid SQLite');
 
     // Now delete the item, section, and library path to prove restore really brings them back!
     const delItem = await httpRequest({ port: port1, method: 'DELETE', reqPath: `/api/admin/items/${itemId}`, headers: adminAuthHeaders });
@@ -473,17 +487,17 @@ async function runPhase4Tests() {
     const checkDeletedItem = await httpRequest({ port: port1, reqPath: `/api/library/item/${itemId}` });
     assert.strictEqual(checkDeletedItem.status, 404, 'Deleted item should return 404 before restore');
 
-    // Reject corrupted non-SQLite file restore gracefully
+    // Reject .db / corrupted upload restore gracefully with 400
     const badRestore = await httpRequest({
       port: port1,
       method: 'POST',
       reqPath: '/api/admin/database/restore',
       headers: adminAuthHeaders,
-      body: { backupBase64: Buffer.from('not-a-valid-sqlite-database').toString('base64'), fileName: 'corrupt.db' }
+      body: { backupBase64: snapSqliteBytes.toString('base64'), fileName: 'legacy.db' }
     });
-    assert.strictEqual(badRestore.status, 400, 'Corrupted backup upload must be rejected with 400');
+    assert.strictEqual(badRestore.status, 400, 'Raw .db backup upload must be rejected with 400');
 
-    // Restore from saved snapshot
+    // Restore from saved ZIP snapshot
     const restoreSnap = await httpRequest({
       port: port1,
       method: 'POST',
@@ -492,7 +506,10 @@ async function runPhase4Tests() {
       body: { backupName: snapName }
     });
     assert.strictEqual(restoreSnap.status, 200, `Restore failed: ${restoreSnap.body}`);
-    assert.ok(restoreSnap.json.safetyBackupName.includes('pre-restore-'), 'Restore must create automatic pre-restore safety backup');
+    assert.ok(
+      restoreSnap.json.safetyBackupName.startsWith('pre-restore-') && restoreSnap.json.safetyBackupName.endsWith('.zip'),
+      `Restore must create automatic pre-restore-*.zip safety backup, got ${restoreSnap.json.safetyBackupName}`
+    );
 
     // Confirm deleted item, section, and library path are ALL restored!
     const restoredItem = await httpRequest({ port: port1, reqPath: `/api/library/item/${itemId}` });
@@ -502,15 +519,15 @@ async function runPhase4Tests() {
     const restoredLp = await httpRequest({ port: port1, reqPath: '/api/admin/library-paths', headers: adminAuthHeaders });
     assert.ok(restoredLp.json.paths.some((p) => p.label === 'مكتبة الوثائقيات المعتمدة'), 'Deleted library path must be restored');
 
-    // Also verify Base64 upload restore works
+    // Also verify Base64 ZIP upload restore works
     const restoreUpload = await httpRequest({
       port: port1,
       method: 'POST',
       reqPath: '/api/admin/database/restore',
       headers: adminAuthHeaders,
-      body: { backupBase64: dlSnap.raw.toString('base64'), fileName: 'uploaded-check.db' }
+      body: { backupBase64: dlSnap.raw.toString('base64'), fileName: 'uploaded-check.zip' }
     });
-    assert.strictEqual(restoreUpload.status, 200, 'Base64 .db upload restore must succeed');
+    assert.strictEqual(restoreUpload.status, 200, 'Base64 .zip upload restore must succeed');
 
     // =========================================================================
     // Boot #2: Full Server Stop & Restart Persistence Verification
@@ -1160,7 +1177,7 @@ async function runPhase4Tests() {
 
     // 11f. Restore ZIP containing an embedded SQLite .db file (restoring back our earlier DB snapshot)
     const embeddedDbZip = createZipBuffer([
-      { name: 'db/magazine.db', data: dlSnap.raw }
+      { name: 'db/magazine.db', data: snapSqliteBytes }
     ]);
     const embeddedRestoreRes = await httpRequest({
       port: port2,
@@ -1175,8 +1192,8 @@ async function runPhase4Tests() {
     });
     assert.strictEqual(embeddedRestoreRes.status, 200, `Embedded SQLite ZIP restore failed: ${embeddedRestoreRes.body}`);
 
-    // Verify backup table classification (ZIP vs Safety DB vs SQLite) and pre-restore cap (<= 2)
-    // (Using adminAuthHeaders from Boot #1 since dlSnap was taken during Boot #1)
+    // Verify backup table classification (ZIP vs Safety ZIP) and pre-restore cap (<= 2)
+    // (Using adminAuthHeaders from Boot #1 since snapSqliteBytes was taken during Boot #1)
     const finalBackupsList = await httpRequest({ port: port2, reqPath: '/api/admin/database/backups', headers: adminAuthHeaders });
     assert.strictEqual(finalBackupsList.status, 200);
     assert.ok(String(finalBackupsList.headers['cache-control'] || '').includes('no-store'), '/api/admin/database/backups must send Cache-Control: no-store');
@@ -1188,9 +1205,12 @@ async function runPhase4Tests() {
 
     const preRestoreEntries = finalBackupsList.json.snapshots.filter((s) => s.isPreRestore);
     assert.ok(preRestoreEntries.length >= 1 && preRestoreEntries.length <= 2, `Pre-restore safety backups must be capped to <= 2, got ${preRestoreEntries.length}`);
-    assert.ok(preRestoreEntries.every((s) => s.formatLabel === 'نسخة أمان (DB)'), 'Pre-restore entries must carry formatLabel "نسخة أمان (DB)"');
+    assert.ok(
+      preRestoreEntries.every((s) => s.formatLabel === 'نسخة أمان (ZIP)' && s.name.endsWith('.zip')),
+      `Pre-restore entries must be .zip with formatLabel "نسخة أمان (ZIP)", got ${JSON.stringify(preRestoreEntries)}`
+    );
 
-    console.log('✅ Phase 4 DB & Admin tests passed (Auth/scrypt/HttpOnly, RBAC, CRUD, Reorder, Library Paths, Watch History, SQLite + ZIP Backup/Restore, PascalCase/LokiJS Mapping, Pre-Restore Cap, Zip Slip Protection, Speed Throttling, Restart Persistence)');
+    console.log('✅ Phase 4 DB & Admin tests passed (Auth/scrypt/HttpOnly, RBAC, CRUD, Reorder, Library Paths, Watch History, ZIP-Only Backup/Restore, PascalCase/LokiJS Mapping, Pre-Restore ZIP Cap, Zip Slip Protection, Speed Throttling, Restart Persistence)');
   } finally {
     if (instance) {
       await instance.close();

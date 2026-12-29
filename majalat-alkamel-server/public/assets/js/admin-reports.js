@@ -320,16 +320,16 @@
     rescanBtn.type = 'button';
     rescanBtn.addEventListener('click', () => triggerGlobalSync());
 
-    const backupNowBtn = el('button', 'btn btn-green', '💾 نسخة احتياطية فورية');
+    const backupNowBtn = el('button', 'btn btn-green', '💾 نسخة احتياطية فورية (ZIP)');
     backupNowBtn.type = 'button';
     backupNowBtn.addEventListener('click', async () => {
       try {
         backupNowBtn.disabled = true;
-        await api('/api/admin/database/backups', { method: 'POST', body: JSON.stringify({ label: 'dashboard' }) });
-        toast('تم إنشاء نسخة احتياطية جديدة لقاعدة البيانات بنجاح');
+        await api('/api/admin/database/backups/zip', { method: 'POST', body: JSON.stringify({ label: 'dashboard' }) });
+        toast('تم إنشاء نسخة احتياطية جديدة (ZIP) بنجاح');
         renderExecutiveDashboard(container, ctx);
       } catch (err) {
-        toast(err.message || 'تعذر إنشاء النسخة الاحتياطية', true);
+        toast(err.message || 'تعذر إنشاء النسخة الاحتياطية (ZIP)', true);
         backupNowBtn.disabled = false;
       }
     });

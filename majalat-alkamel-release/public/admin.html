@@ -2696,9 +2696,13 @@
     </div>
 
     <div class="field">
-      <label for="pfSectionSelect">نطاق الجلب (القسم المستهدف)</label>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+        <label for="pfSectionSelect" style="margin-bottom:0;">نطاق الجلب (القسم أو المجلد الفرعي المستهدف — حتى 5 مستويات)</label>
+        <button type="button" id="pfLoadDeeperBtn" class="btn btn-sm btn-ghost" style="display:none; padding:2px 8px; font-size:11px;" onclick="loadDeeperPosterScopeBranch()">📂 تحميل الفروع الأعمق</button>
+      </div>
+      <input type="text" id="pfScopeFilterInput" class="input" style="margin-bottom:6px; padding:6px 10px; font-size:12px;" placeholder="🔍 تصفية سريعة في شجرة الأقسام والمجلدات (مثل: 2026 هندي@ أو أنمي)..." oninput="onPosterScopeFilterInput()" autocomplete="off" />
       <select id="pfSectionSelect" class="select" onchange="onPosterFetchSectionChanged()">
-        <option value="all" data-section-id="all" data-section-slug="all" data-section-path="">جميع الأقسام (المكتبة بالكامل)</option>
+        <option value="all" data-node-type="all" data-section-id="all" data-folder-item-id="" data-section-slug="all" data-section-path="" data-level="0">جميع الأقسام (المكتبة بالكامل)</option>
       </select>
       <div id="pfSectionsStatus" style="display:none; margin-top:6px; font-size:11.5px; color:#94a3b8; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;"></div>
     </div>
@@ -4652,9 +4656,11 @@
   }
 
   const SECTION_OPTIONS_LS_KEY = 'alkamel_admin_sections_opts_v1';
+  const POSTER_SCOPE_TREE_SS_KEY = 'alkamel_admin_poster_scope_tree_v1';
   let posterFetchSummaryReqSeq = 0;
   let posterFetchSummaryAbort = null;
   let posterFetchSectionsReqSeq = 0;
+  let posterScopeFilterDebounce = null;
 
   function makeAdminSectionSlug(sec) {
     if (sec && sec.slug) return String(sec.slug);
@@ -4769,46 +4775,210 @@
     return normalizeAdminSectionOptions(merged);
   }
 
+  function normalizePosterScopeNodes(rawList) {
+    if (!Array.isArray(rawList) || rawList.length === 0) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of rawList) {
+      if (!raw) continue;
+      const isFolder = String(raw.nodeType || '').toLowerCase() === 'folder' ||
+        (raw.folderItemId !== undefined && raw.folderItemId !== null && Number(raw.folderItemId) > 0) ||
+        /^folder:\d+$/i.test(String(raw.value || ''));
+      const folderItemId = isFolder
+        ? (Number(raw.folderItemId) > 0 ? Number(raw.folderItemId) : Number.parseInt(String(raw.value || '').replace(/^folder:/i, ''), 10))
+        : null;
+      const sectionId = Number(raw.sectionId ?? (isFolder ? raw.section_id : raw.id)) || 0;
+      const value = isFolder
+        ? `folder:${folderItemId}`
+        : String(raw.value || sectionId || '').trim();
+      if (!value || value === '0' || seen.has(value)) continue;
+      seen.add(value);
+      const title = String(raw.title || raw.name || '').trim();
+      if (!title) continue;
+      const depth = Number.isFinite(Number(raw.depth))
+        ? Math.max(0, Number(raw.depth))
+        : (Number.isFinite(Number(raw.level)) ? Math.max(0, Number(raw.level) - 1) : 0);
+      const level = Number.isFinite(Number(raw.level)) && Number(raw.level) > 0 ? Number(raw.level) : (depth + 1);
+      const hierarchyPath = String(raw.hierarchyPath || title);
+      out.push({
+        value,
+        nodeType: isFolder ? 'folder' : 'section',
+        id: isFolder ? folderItemId : sectionId,
+        sectionId,
+        folderItemId,
+        parentValue: String(raw.parentValue || (raw.parentId ? String(raw.parentId) : 'all')),
+        title,
+        name: title,
+        slug: String(raw.slug || (isFolder ? `folder-${folderItemId}` : makeAdminSectionSlug({ id: sectionId, title }))),
+        path: String(raw.path || hierarchyPath),
+        hierarchyPath,
+        depth,
+        level,
+        sectionType: String(raw.sectionType || raw.section_type || 'main'),
+        isHidden: Boolean(raw.isHidden || raw.is_hidden),
+        childFolderCount: Number(raw.childFolderCount || 0),
+        directChildCount: Number(raw.directChildCount || 0),
+        hasDeeperChildren: Boolean(raw.hasDeeperChildren)
+      });
+    }
+    return out;
+  }
+
+  function persistPosterScopeTreeCache(rawNodes) {
+    const normalized = normalizePosterScopeNodes(rawNodes);
+    if (!normalized.length) return [];
+    state.posterScopeTreeCache = normalized;
+    state._posterScopeTreeCacheAt = Date.now();
+    try {
+      sessionStorage.setItem(POSTER_SCOPE_TREE_SS_KEY, JSON.stringify({ savedAt: state._posterScopeTreeCacheAt, nodes: normalized }));
+    } catch (_e) {}
+    return normalized;
+  }
+
+  function getCachedPosterScopeTree() {
+    if (Array.isArray(state.posterScopeTreeCache) && state.posterScopeTreeCache.length) {
+      return state.posterScopeTreeCache;
+    }
+    try {
+      const raw = sessionStorage.getItem(POSTER_SCOPE_TREE_SS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.nodes) && parsed.nodes.length) {
+          const normalized = normalizePosterScopeNodes(parsed.nodes);
+          state.posterScopeTreeCache = normalized;
+          state._posterScopeTreeCacheAt = Number(parsed.savedAt || 0);
+          return normalized;
+        }
+      }
+    } catch (_e) {}
+    // Fallback to lightweight section options cache so dropdown is never empty
+    return normalizePosterScopeNodes(getCachedAdminSectionOptions());
+  }
+
   function getSelectedPosterSectionTarget() {
     const sel = document.getElementById('pfSectionSelect');
-    if (!sel) return { scope: 'all', sectionId: 'all', sectionSlug: 'all', sectionPath: '' };
+    if (!sel) return { scope: 'all', sectionId: 'all', folderItemId: null, sectionSlug: 'all', sectionPath: '', folderPath: '', hierarchyPath: 'جميع الأقسام', level: 0, hasDeeperChildren: false };
     const rawVal = String(sel.value || '').trim();
     const opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
     if (!rawVal || rawVal === 'all') {
-      return { scope: 'all', sectionId: 'all', sectionSlug: 'all', sectionPath: '' };
+      return { scope: 'all', sectionId: 'all', folderItemId: null, sectionSlug: 'all', sectionPath: '', folderPath: '', hierarchyPath: 'جميع الأقسام', level: 0, hasDeeperChildren: false };
     }
-    const parsedId = Number.parseInt(rawVal, 10);
+    const nodeType = String(opt?.dataset?.nodeType || (/^folder:\d+$/i.test(rawVal) ? 'folder' : 'section')).toLowerCase();
+    const level = Number.parseInt(String(opt?.dataset?.level || '1'), 10) || 1;
+    const hasDeeperChildren = String(opt?.dataset?.hasDeeper || '') === '1';
+    const hierarchyPath = String(opt?.dataset?.hierarchyPath || opt?.textContent || '').trim();
+    if (nodeType === 'folder' || /^folder:\d+$/i.test(rawVal)) {
+      const folderItemId = Number.parseInt(String(opt?.dataset?.folderItemId || rawVal.replace(/^folder:/i, '')), 10) || null;
+      const sectionId = Number.parseInt(String(opt?.dataset?.sectionId || ''), 10) || null;
+      const folderPath = String(opt?.dataset?.sectionPath || '');
+      return {
+        scope: 'folder',
+        value: rawVal,
+        sectionId,
+        folderItemId,
+        sectionSlug: String(opt?.dataset?.sectionSlug || (folderItemId ? `folder-${folderItemId}` : '')),
+        sectionPath: folderPath,
+        folderPath,
+        hierarchyPath,
+        level,
+        hasDeeperChildren
+      };
+    }
+    const parsedId = Number.parseInt(String(opt?.dataset?.sectionId || rawVal), 10);
     return {
       scope: 'section',
+      value: rawVal,
       sectionId: Number.isInteger(parsedId) && parsedId > 0 ? parsedId : rawVal,
+      folderItemId: null,
       sectionSlug: String(opt?.dataset?.sectionSlug || ''),
-      sectionPath: String(opt?.dataset?.sectionPath || '')
+      sectionPath: String(opt?.dataset?.sectionPath || ''),
+      folderPath: '',
+      hierarchyPath,
+      level,
+      hasDeeperChildren
     };
   }
 
-  function populatePosterFetchSectionSelect(sections, preferredValue = null) {
+  function syncPosterScopeDeeperButton() {
+    const btn = document.getElementById('pfLoadDeeperBtn');
+    if (!btn) return;
+    const target = getSelectedPosterSectionTarget();
+    const canExpand = target.scope !== 'all' && (target.hasDeeperChildren || target.scope === 'section' || target.scope === 'folder');
+    if (canExpand && target.hasDeeperChildren) {
+      btn.style.display = 'inline-flex';
+      btn.textContent = '📂 تحميل الفروع الأعمق';
+      btn.disabled = false;
+    } else if (target.scope === 'folder' && target.level < 5) {
+      btn.style.display = 'inline-flex';
+      btn.textContent = '📂 فحص فروع أعمق';
+      btn.disabled = false;
+    } else {
+      btn.style.display = 'none';
+    }
+  }
+
+  function formatPosterScopeOptionLabel(node) {
+    const depth = Math.max(0, Number(node.depth || 0));
+    const level = Math.max(1, Number(node.level || (depth + 1)));
+    const indent = depth > 0 ? `${'↳ '.repeat(Math.min(5, depth))}` : '📁 ';
+    const levelTag = level >= 2 ? ` (مستوى ${level})` : '';
+    const deeperTag = node.hasDeeperChildren ? ' [+]' : '';
+    const hiddenTag = node.isHidden ? ' [مخفي]' : '';
+    const baseText = depth > 0 ? (node.hierarchyPath || node.title) : node.title;
+    return `${indent}${baseText}${levelTag}${deeperTag}${hiddenTag}`;
+  }
+
+  function populatePosterFetchSectionSelect(nodes, preferredValue = null, filterQuery = null) {
     const sel = document.getElementById('pfSectionSelect');
     if (!sel) return;
     const prevValue = preferredValue !== null && preferredValue !== undefined && String(preferredValue).trim() !== ''
       ? String(preferredValue).trim()
       : String(sel.value || 'all').trim();
-    const list = normalizeAdminSectionOptions(sections);
+    const filterEl = document.getElementById('pfScopeFilterInput');
+    const rawFilter = filterQuery !== null && filterQuery !== undefined
+      ? String(filterQuery)
+      : (filterEl ? String(filterEl.value || '') : '');
+    const normFilter = rawFilter.trim().toLowerCase().replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+
+    const fullList = normalizePosterScopeNodes(nodes);
+    const list = normFilter
+      ? fullList.filter((n) => {
+          const hay = `${n.hierarchyPath} ${n.title} ${n.path} مستوى ${n.level}`
+            .toLowerCase()
+            .replace(/[أإآٱ]/g, 'ا')
+            .replace(/ة/g, 'ه')
+            .replace(/ى/g, 'ي');
+          return hay.includes(normFilter) || n.value === prevValue;
+        })
+      : fullList;
+
     const optionsHtml = [
-      `<option value="all" data-section-id="all" data-section-slug="all" data-section-path="">جميع الأقسام (المكتبة بالكامل)</option>`,
-      ...list.map((s) => {
-        const indent = s.depth > 0 ? `${'↳ '.repeat(Math.min(3, s.depth))}` : '📁 ';
-        const label = s.depth > 0
-          ? `${indent}${s.hierarchyPath} (فرعي)`
-          : `${indent}${s.title}`;
-        return `<option value="${s.id}" data-section-id="${s.id}" data-section-slug="${esc(s.slug)}" data-section-path="${esc(s.path)}">${esc(label)}${s.isHidden ? ' [مخفي]' : ''}</option>`;
+      `<option value="all" data-node-type="all" data-section-id="all" data-folder-item-id="" data-section-slug="all" data-section-path="" data-hierarchy-path="جميع الأقسام" data-level="0" data-has-deeper="0">جميع الأقسام (المكتبة بالكامل)</option>`,
+      ...list.map((n) => {
+        const label = formatPosterScopeOptionLabel(n);
+        return `<option value="${esc(n.value)}" data-node-type="${esc(n.nodeType)}" data-section-id="${esc(n.sectionId || '')}" data-folder-item-id="${esc(n.folderItemId || '')}" data-section-slug="${esc(n.slug)}" data-section-path="${esc(n.path)}" data-hierarchy-path="${esc(n.hierarchyPath)}" data-level="${n.level}" data-has-deeper="${n.hasDeeperChildren ? '1' : '0'}">${esc(label)}</option>`;
       })
     ];
     sel.innerHTML = optionsHtml.join('');
     if (prevValue && prevValue !== 'all' && Array.from(sel.options).some((o) => o.value === prevValue)) {
       sel.value = prevValue;
+    } else if (!normFilter) {
+      sel.value = 'all';
+    } else if (sel.options.length > 1) {
+      sel.selectedIndex = 1;
     } else {
       sel.value = 'all';
     }
+    syncPosterScopeDeeperButton();
+  }
+
+  function onPosterScopeFilterInput() {
+    if (posterScopeFilterDebounce) clearTimeout(posterScopeFilterDebounce);
+    posterScopeFilterDebounce = setTimeout(() => {
+      const sel = document.getElementById('pfSectionSelect');
+      const keepVal = sel ? sel.value : 'all';
+      populatePosterFetchSectionSelect(getCachedPosterScopeTree(), keepVal);
+    }, 120);
   }
 
   function setPosterFetchSectionsStatus(html, isError = false) {
@@ -4826,7 +4996,7 @@
 
   async function loadPosterFetchSections({ forceRefresh = false, preselectSectionId = null } = {}) {
     const reqId = ++posterFetchSectionsReqSeq;
-    const cached = getCachedAdminSectionOptions();
+    const cached = getCachedPosterScopeTree();
     const desired = preselectSectionId !== null && preselectSectionId !== undefined && String(preselectSectionId).trim() !== ''
       ? String(preselectSectionId).trim()
       : null;
@@ -4837,45 +5007,125 @@
       populatePosterFetchSectionSelect([], desired || 'all');
     }
 
-    const cacheFresh = !forceRefresh && state.sectionOptionsCache.length > 0 && (Date.now() - Number(state._sectionOptionsCacheAt || 0) < 30000);
+    const cacheFresh = !forceRefresh &&
+      Array.isArray(state.posterScopeTreeCache) &&
+      state.posterScopeTreeCache.length > 0 &&
+      (Date.now() - Number(state._posterScopeTreeCacheAt || 0) < 45000);
     if (cacheFresh) {
-      setPosterFetchSectionsStatus('', false);
-      return state.sectionOptionsCache;
+      setPosterFetchSectionsStatus(
+        `<span>تم تحميل ${state.posterScopeTreeCache.length} قسماً ومجلداً فرعياً (حتى 5 مستويات) من الكاش المحلي.</span>
+         <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="retryPosterFetchSections()">🔄 تحديث الشجرة</button>`,
+        false
+      );
+      return state.posterScopeTreeCache;
     }
 
     setPosterFetchSectionsStatus(
       cached.length > 0
-        ? `<span>جاري تحديث قائمة الأقسام (${cached.length} قسم محمّل من الكاش)...</span>`
-        : '<span>جاري تحميل قائمة الأقسام الفعلية...</span>',
+        ? `<span>جاري تحديث الشجرة الهرمية للأقسام والمجلدات (${cached.length} نطاق محمّل من الكاش)...</span>`
+        : '<span>جاري تحميل الشجرة الهرمية للأقسام والمجلدات من الفهرس المحلي...</span>',
       false
     );
 
     try {
-      const res = await api('/api/admin/sections/options', { timeoutMs: 25000 });
-      if (reqId !== posterFetchSectionsReqSeq) return state.sectionOptionsCache;
-      const fresh = persistAdminSectionOptionsCache(res.sections || []);
-      populatePosterFetchSectionSelect(fresh, desired);
-      setPosterFetchSectionsStatus('', false);
-      return fresh;
+      const res = await api('/api/admin/posters/scope-tree?maxDepth=5', { timeoutMs: 12000 });
+      if (reqId !== posterFetchSectionsReqSeq) return state.posterScopeTreeCache || cached;
+      const freshNodes = persistPosterScopeTreeCache(res.nodes || []);
+      // Keep sectionOptionsCache synced too
+      const sectionOnly = freshNodes.filter((n) => n.nodeType === 'section');
+      if (sectionOnly.length > 0) persistAdminSectionOptionsCache(sectionOnly);
+      populatePosterFetchSectionSelect(freshNodes, desired);
+      const deepCount = freshNodes.filter((n) => n.level >= 3).length;
+      setPosterFetchSectionsStatus(
+        `<span>✅ الشجرة جاهزة: ${freshNodes.length} نطاقاً${deepCount > 0 ? ` (منها ${deepCount} فرع بالمستوى 3+)` : ''} من فهرس القاعدة السريع.</span>
+         <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="retryPosterFetchSections()">🔄 تحديث</button>`,
+        false
+      );
+      return freshNodes;
     } catch (err) {
       if (reqId !== posterFetchSectionsReqSeq) return cached;
-      // Automatic fallback to cached page/localStorage sections without emptying the dropdown
-      const fallback = getCachedAdminSectionOptions();
+      // Graceful fallback to lightweight /api/admin/sections/options or local cache without emptying dropdown
+      try {
+        const liteRes = await api('/api/admin/sections/options', { timeoutMs: 10000 });
+        if (reqId !== posterFetchSectionsReqSeq) return cached;
+        const freshSecs = persistAdminSectionOptionsCache(liteRes.sections || []);
+        const fallbackNodes = normalizePosterScopeNodes(freshSecs);
+        if (fallbackNodes.length > 0) {
+          populatePosterFetchSectionSelect(fallbackNodes, desired);
+          setPosterFetchSectionsStatus(
+            `<span>تم عرض ${fallbackNodes.length} قسم (وضع خفيف).</span>
+             <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="retryPosterFetchSections()">🔄 إعادة تحميل الفروع العميقة</button>`,
+            false
+          );
+          return fallbackNodes;
+        }
+      } catch (_liteErr) {}
+
+      const fallback = getCachedPosterScopeTree();
       if (fallback.length > 0) {
         populatePosterFetchSectionSelect(fallback, desired);
         setPosterFetchSectionsStatus(
-          `<span>تم عرض ${fallback.length} قسم من الكاش المحلي (${esc(err.message || 'تأخر رد السيرفر')}).</span>
+          `<span>تم عرض ${fallback.length} نطاق من الكاش المحلي (${esc(err.message || 'تأخر رد السيرفر')}).</span>
            <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="retryPosterFetchSections()">🔄 إعادة المحاولة</button>`,
           true
         );
         return fallback;
       }
       setPosterFetchSectionsStatus(
-        `<span>تعذّر تحميل قائمة الأقسام: ${esc(err.message || 'انتهت مهلة الاتصال')}.</span>
+        `<span>تعذّر تحميل الشجرة الهرمية: ${esc(err.message || 'انتهت مهلة الاتصال')}.</span>
          <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="retryPosterFetchSections()">🔄 إعادة المحاولة</button>`,
         true
       );
       return [];
+    }
+  }
+
+  async function loadDeeperPosterScopeBranch() {
+    const target = getSelectedPosterSectionTarget();
+    const btn = document.getElementById('pfLoadDeeperBtn');
+    if (target.scope === 'all') return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ جاري التحميل...';
+    }
+    try {
+      const qs = new URLSearchParams();
+      qs.set('maxDepth', '5');
+      qs.set('includeLeafFolders', '1');
+      if (target.scope === 'folder' && target.folderItemId) {
+        qs.set('parentFolderId', String(target.folderItemId));
+      } else if (target.sectionId) {
+        qs.set('sectionId', String(target.sectionId));
+      }
+      const res = await api(`/api/admin/posters/scope-tree?${qs.toString()}`, { timeoutMs: 12000 });
+      const newNodes = normalizePosterScopeNodes(res.nodes || []);
+      const existing = getCachedPosterScopeTree();
+      if (newNodes.length === 0) {
+        toast('لا توجد مجلدات فرعية أعمق داخل هذا النطاق في الفهرس الحالي.');
+      } else {
+        // Splice newly loaded child nodes immediately after the selected parent node
+        const existingValues = new Set(existing.map((n) => n.value));
+        const toInsert = newNodes.filter((n) => !existingValues.has(n.value));
+        const anchorIdx = existing.findIndex((n) => n.value === target.value);
+        let merged;
+        if (anchorIdx >= 0) {
+          merged = [
+            ...existing.slice(0, anchorIdx + 1),
+            ...toInsert,
+            ...existing.slice(anchorIdx + 1)
+          ];
+          merged[anchorIdx] = { ...merged[anchorIdx], hasDeeperChildren: false };
+        } else {
+          merged = [...existing, ...toInsert];
+        }
+        persistPosterScopeTreeCache(merged);
+        populatePosterFetchSectionSelect(merged, target.value);
+        toast(`تم تحميل ${toInsert.length} فرعاً أعمق داخل «${target.hierarchyPath}».`);
+      }
+    } catch (err) {
+      toast(err.message || 'تعذّر تحميل الفروع الأعمق.', 'err');
+    } finally {
+      syncPosterScopeDeeperButton();
     }
   }
 
@@ -4928,6 +5178,7 @@
   }
 
   function onPosterFetchSectionChanged() {
+    syncPosterScopeDeeperButton();
     syncPosterFetchStartButtonState();
     refreshPosterFetchSummary();
   }
@@ -4962,10 +5213,16 @@
     try {
       const params = new URLSearchParams();
       params.set('scope', target.scope);
-      params.set('sectionId', String(target.sectionId));
+      if (target.scope === 'folder' && target.folderItemId) {
+        params.set('folderItemId', String(target.folderItemId));
+        params.set('sectionId', `folder:${target.folderItemId}`);
+        if (target.folderPath) params.set('folderPath', target.folderPath);
+      } else {
+        params.set('sectionId', String(target.sectionId));
+        if (target.scope === 'section' && target.sectionSlug) params.set('sectionSlug', target.sectionSlug);
+        if (target.scope === 'section' && target.sectionPath) params.set('sectionPath', target.sectionPath);
+      }
       params.set('fetchMode', fetchMode);
-      if (target.scope === 'section' && target.sectionSlug) params.set('sectionSlug', target.sectionSlug);
-      if (target.scope === 'section' && target.sectionPath) params.set('sectionPath', target.sectionPath);
       const res = await api(`/api/admin/posters/missing-summary?${params.toString()}`, {
         timeoutMs: 10000,
         signal: controller ? controller.signal : undefined
@@ -4979,10 +5236,13 @@
       const inherited = Number(res.inheritedCount || 0);
       const validOwn = Number(res.validOwnCount ?? res.existingCount ?? 0);
       const existing = Number(res.existingCount || 0);
+      const levelBadge = Number(res.level || 0) >= 3
+        ? ` <span style="display:inline-block; padding:1px 6px; border-radius:999px; background:rgba(139,92,246,0.22); color:#ddd6fe; font-size:10.5px;">مستوى ${Number(res.level)}</span>`
+        : '';
       const estimateHint = res.fromIndexEstimate
         ? ' <span style="color:#94a3b8; font-weight:400;">(معاينة سريعة من فهرس القاعدة — يتم الفحص الكامل في الخلفية عند البدء)</span>'
         : '';
-      const scopeLabel = res.sectionName ? `<div style="margin-bottom:4px; font-size:11.5px; color:#7dd3fc;">النطاق المختار: <strong>${esc(res.sectionName)}</strong>${estimateHint}</div>` : '';
+      const scopeLabel = res.sectionName ? `<div style="margin-bottom:4px; font-size:11.5px; color:#7dd3fc;">النطاق المختار: <strong>${esc(res.sectionName)}</strong>${levelBadge}${estimateHint}</div>` : '';
       const samples = Array.isArray(res.sampleTitles) && res.sampleTitles.length
         ? `<div style="margin-top:6px; font-size:11.5px; color:#94a3b8;">أمثلة سيتم تنظيف اسمها والبحث عنها: ${res.sampleTitles.slice(0, 4).map((x) => `<strong>${esc(x.cleanedTitle || x.title)}</strong>`).join(' • ')}</div>`
         : '';
@@ -5041,23 +5301,29 @@
     if (modeEl && !activePosterFetchJobId) {
       modeEl.value = 'missing_only';
     }
+    const filterEl = document.getElementById('pfScopeFilterInput');
+    if (filterEl) filterEl.value = '';
     updatePosterFetchModeUi();
     syncPosterFetchStartButtonState();
     const desired = preselectSectionId !== null && preselectSectionId !== undefined && String(preselectSectionId).trim() !== ''
       ? String(preselectSectionId).trim()
       : 'all';
-    // Populate instantly from preloaded page/local cache (non-blocking), then refresh from fast lightweight endpoint
-    const cached = getCachedAdminSectionOptions();
+    // Populate instantly from sessionStorage / preloaded cache (non-blocking), then refresh from fast SQLite scope-tree endpoint
+    const cached = getCachedPosterScopeTree();
     populatePosterFetchSectionSelect(cached, desired);
     const sectionsPromise = loadPosterFetchSections({ forceRefresh: false, preselectSectionId: desired });
     // Fire optional lightweight preview without blocking user interaction
     refreshPosterFetchSummary();
-    const updatedSecs = await sectionsPromise;
+    const updatedNodes = await sectionsPromise;
     // If preselectSectionId wasn't in initial cache but arrived from server, select it and refresh summary
     const sel = document.getElementById('pfSectionSelect');
-    if (desired !== 'all' && sel && sel.value !== desired && Array.isArray(updatedSecs) && updatedSecs.some((s) => String(s.id) === desired)) {
-      sel.value = desired;
-      refreshPosterFetchSummary();
+    if (desired !== 'all' && sel && sel.value !== desired && Array.isArray(updatedNodes) && updatedNodes.some((n) => String(n.value) === desired || String(n.id) === desired)) {
+      const match = updatedNodes.find((n) => String(n.value) === desired || String(n.id) === desired);
+      if (match) {
+        sel.value = match.value;
+        syncPosterScopeDeeperButton();
+        refreshPosterFetchSummary();
+      }
     }
   }
 
@@ -5078,14 +5344,25 @@
     try {
       const payload = target.scope === 'all'
         ? { scope: 'all', sectionId: 'all', saveMode, fetchMode }
-        : {
-            scope: 'section',
-            sectionId: target.sectionId,
-            sectionSlug: target.sectionSlug,
-            sectionPath: target.sectionPath,
-            saveMode,
-            fetchMode
-          };
+        : (target.scope === 'folder' && target.folderItemId
+          ? {
+              scope: 'folder',
+              sectionId: `folder:${target.folderItemId}`,
+              folderItemId: target.folderItemId,
+              folderPath: target.folderPath,
+              sectionSlug: target.sectionSlug,
+              sectionPath: target.sectionPath,
+              saveMode,
+              fetchMode
+            }
+          : {
+              scope: 'section',
+              sectionId: target.sectionId,
+              sectionSlug: target.sectionSlug,
+              sectionPath: target.sectionPath,
+              saveMode,
+              fetchMode
+            });
       const res = await api('/api/admin/posters/auto-fetch', {
         method: 'POST',
         body: payload,
@@ -7520,12 +7797,9 @@
   function renderBackupSnapshotsRowsHtml(snapshots, limit) {
     return snapshots.slice(0, limit).map((s) => {
       const lowerName = String(s.name || '').toLowerCase();
-      const isZip = s.format === 'zip' || lowerName.endsWith('.zip');
       const isPreRestore = Boolean(s.isPreRestore) || /^(alkamel-)?pre-restore-/i.test(lowerName);
-      const badgeClass = isZip ? 'pill-purple' : (isPreRestore ? 'pill-amber' : 'pill-slate');
-      const badgeLabel = isZip
-        ? 'ZIP'
-        : (isPreRestore ? 'نسخة أمان (DB)' : (s.formatLabel || 'SQLite'));
+      const badgeClass = isPreRestore ? 'pill-amber' : 'pill-purple';
+      const badgeLabel = isPreRestore ? 'نسخة أمان (ZIP)' : (s.formatLabel || 'ZIP');
       const qs = buildBackupQueryString(s);
       const srcIdAttr = escJsAttr(s.sourceId || 'primary');
       const relAttr = escJsAttr(s.relPath || s.name || '');
@@ -7556,7 +7830,7 @@
     if (!snapshots || snapshots.length === 0) {
       return `
         <div class="empty-state">
-          لا توجد نسخ احتياطية محفوظة بعد — اضغط «إنشاء نسخة احتياطية» أو «تصدير وحفظ نسخة ZIP» أعلاه، أو اضغط «إعادة فحص مجلد النسخ» للتحقق من وجود ملفات <code class="ltr">.zip / .db</code> محفوظة مسبقاً.
+          لا توجد نسخ احتياطية محفوظة بعد — اضغط «إنشاء وحفظ نسخة احتياطية (ZIP)» أعلاه، أو اضغط «إعادة فحص مجلد النسخ» للتحقق من وجود حزم <code class="ltr">.zip</code> محفوظة مسبقاً.
         </div>`;
     }
     return `
@@ -7594,8 +7868,8 @@
         dirsNote.textContent = `المسارات المفحوصة (${formattedDirs.length}): ${formattedDirs.join('  •  ')}`;
       }
       toast(snapshots.length > 0
-        ? `تم إعادة فحص مجلدات النسخ — تم العثور على ${snapshots.length} نسخة`
-        : 'تم فحص مجلدات النسخ ولم يتم العثور على ملفات (.zip / .db) حتى الآن');
+        ? `تم إعادة فحص مجلدات النسخ — تم العثور على ${snapshots.length} حزمة ZIP`
+        : 'تم فحص مجلدات النسخ ولم يتم العثور على حزم (.zip) حتى الآن');
     } catch (err) {
       toast(err.message || 'تعذر إعادة فحص مجلد النسخ', 'err');
     } finally {
@@ -7620,6 +7894,43 @@
     }
   }
 
+  const RESTORE_STAGE_DEFS = [
+    { key: 'extraction', label: '1. فك الضغط' },
+    { key: 'db-checkpoint', label: '2. تجميد القاعدة' },
+    { key: 'pre-restore-zip', label: '3. نسخة أمان ZIP' },
+    { key: 'swap', label: '4. استبدال الملفات' },
+    { key: 'reopen', label: '5. إعادة الفتح' }
+  ];
+
+  function renderRestoreStagePillsHtml(meta = null) {
+    const stageLog = Array.isArray(meta?.stageLog) ? meta.stageLog : [];
+    const byStage = new Map();
+    for (const item of stageLog) {
+      if (item && item.stage) byStage.set(item.stage, item);
+    }
+    const activeStage = String(meta?.stage || '');
+    const failedStage = String(meta?.failedStage || '');
+    return RESTORE_STAGE_DEFS.map((def) => {
+      const entry = byStage.get(def.key);
+      let cls = 'pill-slate';
+      let icon = '○';
+      let msTxt = '';
+      if (failedStage === def.key || entry?.status === 'failed') {
+        cls = 'pill-red';
+        icon = '✖';
+        if (entry && Number.isFinite(entry.durationMs)) msTxt = ` (${entry.durationMs}ms)`;
+      } else if (entry?.status === 'completed' || activeStage === 'done') {
+        cls = 'pill-green';
+        icon = '✓';
+        if (entry && Number.isFinite(entry.durationMs)) msTxt = ` (${entry.durationMs}ms)`;
+      } else if (activeStage === def.key || entry?.status === 'started') {
+        cls = 'pill-sky';
+        icon = '⏳';
+      }
+      return `<span class="pill ${cls}" data-restore-stage="${def.key}" style="font-size:11.5px;">${icon} ${def.label}${msTxt}</span>`;
+    }).join('');
+  }
+
   async function renderDatabaseView(el) {
     const [d, bData] = await Promise.all([
       state.dashboardData ? Promise.resolve(state.dashboardData) : api('/api/admin/dashboard'),
@@ -7640,8 +7951,8 @@
     el.innerHTML = `
       <div class="page-head">
         <div>
-          <div class="page-title">إدارة قاعدة البيانات والنسخ الاحتياطي والاستعادة</div>
-          <div class="page-desc">قاعدة بيانات محلية دائمة (SQLite) تعمل دون إنترنت مع نسخ احتياطي فوري واستعادة آمنة</div>
+          <div class="page-title">إدارة قاعدة البيانات والنسخ الاحتياطي (ZIP فقط)</div>
+          <div class="page-desc">قاعدة بيانات محلية دائمة (SQLite) مع نظام نسخ احتياطي واستعادة حصري بصيغة ZIP فقط وفصل كامل لمزامنة الأقراص في الخلفية</div>
         </div>
       </div>
 
@@ -7650,17 +7961,16 @@
       <div class="panel">
         <div class="panel-title"><span>حالة قاعدة البيانات الحالية</span><span class="pill pill-green">${esc(bData.dbSizeFormatted)}</span></div>
         <p style="margin-bottom:8px;">ملف قاعدة البيانات: <code class="ltr">${esc(bData.dbPath)}</code></p>
-        <p style="margin-bottom:8px;">مجلد النسخ الاحتياطية: <code class="ltr">${esc(bData.backupsDir)}</code></p>
+        <p style="margin-bottom:8px;">مجلد النسخ الاحتياطية (ZIP فقط): <code class="ltr">${esc(bData.backupsDir)}</code></p>
         <p style="margin-bottom:16px; color:var(--muted);">مجلد البوسترات: <code class="ltr">${esc(d.postersDir)}</code></p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
           <input id="bkLabelInput" class="input" style="max-width:240px;" placeholder="تسمية النسخة (اختياري، مثل before-update)" />
-          <button class="btn btn-primary" onclick="createServerBackup()">+ إنشاء نسخة احتياطية (.db)</button>
-          <button class="btn btn-primary" style="background:linear-gradient(135deg,#7c3aed,#4f46e5);" onclick="createZipServerBackup(true)">📦 تصدير وحفظ نسخة ZIP</button>
-          <button class="btn btn-sky" onclick="downloadAuthenticatedFile('/api/admin/database/backup', 'alkamel-straha-backup.db')">⬇ تنزيل magazine.db الحالي</button>
+          <button class="btn btn-primary" onclick="createZipServerBackup(false)">📦 إنشاء وحفظ نسخة احتياطية (ZIP)</button>
+          <button class="btn btn-sky" style="background:linear-gradient(135deg,#7c3aed,#4f46e5);" onclick="createZipServerBackup(true)">⬇ تصدير وتنزيل حزمة ZIP</button>
           <button class="btn btn-green" onclick="vacuumDatabase()">⚡ ضغط وصيانة (VACUUM)</button>
         </div>
         <p style="font-size:12px; color:var(--muted); margin-top:10px;">
-          حزمة ZIP تصدّر تلقائياً بنمط <code class="ltr">Alkamel-Straha-Backup-YYYY-MM-DD-&lt;timestamp&gt;.zip</code> وتضم <code class="ltr">db/estra7ah.json</code> و <code class="ltr">db/announcements.json</code> و <code class="ltr">db/notifications.json</code> مع صور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> و <code class="ltr">announcements/</code> و <code class="ltr">banners/</code>.
+          يتم تصدير جميع النسخ الاحتياطية (اليدوية والتلقائية ونسخ الأمان <code class="ltr">pre-restore-*.zip</code>) بصيغة <code class="ltr">.zip</code> حصراً، وتضم <code class="ltr">db/magazine.db</code> و <code class="ltr">db/estra7ah.json</code> و <code class="ltr">db/announcements.json</code> و <code class="ltr">db/notifications.json</code> مع صور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> و <code class="ltr">announcements/</code> و <code class="ltr">banners/</code>.
         </p>
       </div>
 
@@ -7676,22 +7986,24 @@
       </div>
 
       <div class="panel">
-        <div class="panel-title"><span>استعادة النسخة الاحتياطية من ملف خارجي (.zip أو .db)</span></div>
+        <div class="panel-title"><span>استعادة النسخة الاحتياطية من ملف ZIP (.zip)</span><span class="pill pill-purple">ZIP فقط</span></div>
         <p style="font-size:13px; color:var(--muted); margin-bottom:12px;">
-          يدعم السيرفر استعادة حزم النسخ الاحتياطي المضغوطة (<code class="ltr">.zip</code> المتضمنة <code class="ltr">db/estra7ah.json</code> وصور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> أو قاعدة SQLite) وكذلك ملفات <code class="ltr">.db</code> المباشرة. يتم التحقق من صحة البيانات قبل التنفيذ وحفظ نسخة أمان تلقائية (<code class="ltr">alkamel-pre-restore-*.db</code>) عند الحاجة فقط.
+          يعتمد نظام الاستعادة حزم <code class="ltr">.zip</code> فقط (المتضمنة <code class="ltr">db/magazine.db</code> أو <code class="ltr">db/estra7ah.json</code> مع صور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code>). يتم فك الضغط بتدفق آمن داخل مجلد مؤقت، وحفظ نسخة أمان تلقائية (<code class="ltr">pre-restore-*.zip</code>) قبل الاستبدال، وتنفيذ مزامنة الأقراص وفهرس البحث في الخلفية فور انتهاء الاستعادة.
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-          <input id="restoreFileInput" class="input" type="file" accept=".zip,.db,.sqlite,.sqlite3" style="max-width:340px;" />
-          <button id="restoreUploadBtn" class="btn btn-amber" onclick="uploadAndRestoreBackup()">↺ استعادة من الملف المحدد</button>
+          <input id="restoreFileInput" class="input" type="file" accept=".zip,application/zip,application/x-zip-compressed" style="max-width:340px;" />
+          <button id="restoreUploadBtn" class="btn btn-amber" onclick="uploadAndRestoreBackup()">↺ استعادة من حزمة ZIP المحددة</button>
         </div>
-        <div id="restoreProgressBox" style="display:none; margin-top:12px; padding:10px 12px; border-radius:10px; background:rgba(14,165,233,0.10); border:1px solid rgba(56,189,248,0.35);">
+        <div id="restoreProgressBox" style="display:none; margin-top:12px; padding:12px 14px; border-radius:10px; background:rgba(14,165,233,0.10); border:1px solid rgba(56,189,248,0.35);">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; font-size:12.5px;">
             <span id="restoreProgressLabel" style="font-weight:700; color:#7dd3fc;">جاري تجهيز الاستعادة...</span>
             <strong id="restoreProgressPct" style="color:#e2e8f0;">0%</strong>
           </div>
-          <div style="width:100%; height:8px; border-radius:999px; background:rgba(15,23,42,0.75); overflow:hidden;">
+          <div style="width:100%; height:8px; border-radius:999px; background:rgba(15,23,42,0.75); overflow:hidden; margin-bottom:10px;">
             <div id="restoreProgressFill" style="width:0%; height:100%; background:linear-gradient(90deg, #0ea5e9, #10b981); transition:width 0.18s ease;"></div>
           </div>
+          <div id="restoreStageSteps" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">${renderRestoreStagePillsHtml(null)}</div>
+          <div id="restoreStageDiagNote" style="display:none; margin-top:8px; font-size:12px; color:#fca5a5;"></div>
         </div>
         ${state.lastRestoreSummary ? `
           <div id="restoreResultBanner" style="margin-top:14px; padding:12px 14px; border-radius:10px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35);">
@@ -7704,12 +8016,13 @@
               ${state.lastRestoreSummary.orphanItemsCount > 0 ? `<span class="pill pill-amber">⚠ عناصر يتيمة: ${Number(state.lastRestoreSummary.orphanItemsCount)}</span>` : ''}
               <button class="btn btn-sm btn-primary" style="margin-right:auto;" onclick="navigate('sections')">📂 فتح الأقسام المستعادة</button>
             </div>
+            ${Array.isArray(state.lastRestoreSummary.stageLog) && state.lastRestoreSummary.stageLog.length ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">${renderRestoreStagePillsHtml({ stage: 'done', stageLog: state.lastRestoreSummary.stageLog })}</div>` : ''}
             ${state.lastRestoreSummary.orphanWarning ? `<p style="margin-top:8px; font-size:12.5px; color:#fbbf24;">⚠ ${esc(state.lastRestoreSummary.orphanWarning)}</p>` : ''}
           </div>
         ` : ''}
       </div>
     `;
-    if (state.postRestoreSyncStatus && state.postRestoreSyncStatus.status === 'running') {
+    if (state.postRestoreSyncStatus && (state.postRestoreSyncStatus.status === 'running' || state.postRestoreSyncStatus.status === 'queued' || state.postRestoreSyncStatus.active)) {
       startPostRestoreSyncMonitor(state.postRestoreSyncStatus);
     }
   }
@@ -7733,7 +8046,10 @@
     state._allSectionsCacheAt = 0;
     state.sectionOptionsCache = [];
     state._sectionOptionsCacheAt = 0;
+    state.posterScopeTreeCache = [];
+    state._posterScopeTreeCacheAt = 0;
     try { localStorage.removeItem(SECTION_OPTIONS_LS_KEY); } catch (_e) {}
+    try { sessionStorage.removeItem(POSTER_SCOPE_TREE_SS_KEY); } catch (_e) {}
     state._settingsCache = null;
     state._settingsCacheAt = 0;
     state.dashboardData = null;
@@ -7754,6 +8070,7 @@
         imagesRestored: Number(restoreRes.imagesRestored || 0),
         orphanItemsCount: Number(restoreRes.orphanItemsCount || 0),
         orphanWarning: String(restoreRes.orphanWarning || ''),
+        stageLog: Array.isArray(restoreRes.stageLog) ? restoreRes.stageLog : [],
         message: formatRestoreSuccessMessage(restoreRes)
       };
     }
@@ -7764,15 +8081,6 @@
         if (ov && ov.stats) syncNotificationAdminCountersUi(ov.stats);
       })
       .catch(() => {});
-  }
-
-  async function createServerBackup() {
-    try {
-      const label = (document.getElementById('bkLabelInput')?.value || '').trim() || 'manual';
-      const res = await api('/api/admin/database/backups', { method: 'POST', body: { label, format: 'db' } });
-      toast(`تم إنشاء النسخة الاحتياطية: ${res.snapshot?.name || ''}`);
-      renderCurrentView();
-    } catch (err) { toast(err.message, 'err'); }
   }
 
   async function createZipServerBackup(autoDownload = true) {
@@ -7797,7 +8105,7 @@
 
   function renderPostRestoreSyncBannerHtml(sync) {
     if (!sync || !sync.status || sync.status === 'idle') return '';
-    const isRunning = sync.status === 'running' || Boolean(sync.active);
+    const isRunning = sync.status === 'running' || sync.status === 'queued' || Boolean(sync.active);
     const isError = sync.status === 'error';
     const total = Number(sync.totalSections || 0);
     const processed = Number(sync.processedSections || 0);
@@ -7876,7 +8184,7 @@
     }
     if (initialSync && initialSync.status && initialSync.status !== 'idle') {
       updatePostRestoreSyncBannerDom(initialSync);
-      if (initialSync.status !== 'running' && !initialSync.active) {
+      if (initialSync.status !== 'running' && initialSync.status !== 'queued' && !initialSync.active) {
         return;
       }
     }
@@ -7902,7 +8210,7 @@
         const sync = data && data.sync ? data.sync : null;
         if (sync && sync.status && sync.status !== 'idle') {
           updatePostRestoreSyncBannerDom(sync);
-          if (sync.status === 'completed' || sync.status === 'error' || !sync.active) {
+          if (sync.status === 'completed' || sync.status === 'error' || (!sync.active && sync.status !== 'queued')) {
             clearInterval(state._postRestoreSyncPollTimer);
             state._postRestoreSyncPollTimer = null;
             if (sync.status === 'completed') {
@@ -7915,7 +8223,7 @@
       } catch (_e) { /* keep polling */ } finally {
         inFlight = false;
       }
-    }, 1200);
+    }, 1000);
   }
 
   function formatRestoreSuccessMessage(res) {
@@ -7928,17 +8236,19 @@
       ? res.message.trim()
       : `تمت الاستعادة: ${totalSecs} قسم (${rootSecs} رئيسي، ${subSecs} فرعي)، ${items} عنصر، ${imgs} صورة`;
     const safety = res?.safetyBackupName
-      ? ` — نسخة الأمان: ${res.safetyBackupName}`
+      ? ` — نسخة الأمان (ZIP): ${res.safetyBackupName}`
       : '';
     return `${baseMsg}${safety}`;
   }
 
-  function setRestoreProgressUi(visible, percent = 0, label = '', isError = false) {
+  function setRestoreProgressUi(visible, percent = 0, label = '', isError = false, meta = null) {
     const box = document.getElementById('restoreProgressBox');
     const fill = document.getElementById('restoreProgressFill');
     const txt = document.getElementById('restoreProgressLabel');
     const pct = document.getElementById('restoreProgressPct');
     const btn = document.getElementById('restoreUploadBtn');
+    const stepsEl = document.getElementById('restoreStageSteps');
+    const diagEl = document.getElementById('restoreStageDiagNote');
     if (box) {
       box.style.display = visible ? 'block' : 'none';
       if (isError) {
@@ -7964,72 +8274,26 @@
       txt.textContent = label;
       txt.style.color = isError ? '#fca5a5' : '#7dd3fc';
     }
-    if (btn) btn.disabled = Boolean(visible && !isError && clamped < 100);
-  }
-
-  function startRestoreProgressPolling(jobId) {
-    let active = true;
-    let inFlight = false;
-    let consecutiveFailures = 0;
-    const timer = setInterval(async () => {
-      if (!active || inFlight) return;
-      inFlight = true;
-      try {
-        const res = await fetch(`/api/admin/database/restore/progress/${encodeURIComponent(jobId)}?_t=${Date.now()}`, {
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { 'X-Requested-With': 'XMLHttpRequest' }
-        });
-        if (!res.ok) {
-          consecutiveFailures += 1;
-          if (consecutiveFailures >= 12 && active) {
-            active = false;
-            clearInterval(timer);
-            setRestoreProgressUi(true, 100, `❌ تعذر متابعة حالة الاستعادة (HTTP ${res.status}) — يرجى التحقق وإعادة المحاولة`, true);
-          }
-          return;
-        }
-        consecutiveFailures = 0;
-        const p = await res.json().catch(() => null);
-        if (p && active) {
-          const isError = p.stage === 'error' || Boolean(p.error);
-          if (isError) {
-            active = false;
-            clearInterval(timer);
-            const errMsg = p.error || p.message || 'فشلت عملية الاستعادة';
-            setRestoreProgressUi(true, Number(p.percent || 100), `❌ ${errMsg}`, true);
-            return;
-          }
-          let displayLabel = p.message || 'جاري الاستعادة...';
-          if (
-            p.stage === 'extract_images' &&
-            Number.isFinite(Number(p.total)) &&
-            Number(p.total) > 0 &&
-            !String(displayLabel).includes('/')
-          ) {
-            displayLabel = `${displayLabel} (${Number(p.processed || 0)} / ${Number(p.total)})`;
-          }
-          setRestoreProgressUi(true, Number(p.percent || 10), displayLabel, false);
-          if (p.done) {
-            active = false;
-            clearInterval(timer);
-          }
-        }
-      } catch (_e) {
-        consecutiveFailures += 1;
-        if (consecutiveFailures >= 16 && active) {
-          active = false;
-          clearInterval(timer);
-          setRestoreProgressUi(true, 100, '❌ انقطع الاتصال بالسيرفر أثناء متابعة الاستعادة', true);
-        }
-      } finally {
-        inFlight = false;
+    if (stepsEl && meta) {
+      stepsEl.innerHTML = renderRestoreStagePillsHtml(meta);
+    }
+    if (diagEl) {
+      const diagParts = [];
+      if (isError && meta?.failedStage) {
+        diagParts.push(`المرحلة الفاشلة: ${meta.failedStage}`);
       }
-    }, 220);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
+      if (isError && meta?.rolledBack) {
+        diagParts.push(`تم التراجع التلقائي إلى نسخة الأمان (${meta.safetyBackupName || 'pre-restore-*.zip'}) بنجاح.`);
+      }
+      if (diagParts.length > 0) {
+        diagEl.style.display = 'block';
+        diagEl.textContent = diagParts.join(' — ');
+      } else {
+        diagEl.style.display = 'none';
+        diagEl.textContent = '';
+      }
+    }
+    if (btn) btn.disabled = Boolean(visible && !isError && clamped < 100);
   }
 
   function waitForRestoreJobCompletion(jobId, { timeoutMs = 200000 } = {}) {
@@ -8078,21 +8342,27 @@
           if (!p) return;
           const isError = p.stage === 'error' || Boolean(p.error);
           if (isError) {
-            finish(new Error(p.error || p.message || 'فشلت عملية الاستعادة'));
+            const err = new Error(p.error || p.message || 'فشلت عملية الاستعادة');
+            err.failedStage = p.failedStage || '';
+            err.stageLog = Array.isArray(p.stageLog) ? p.stageLog : [];
+            err.rolledBack = Boolean(p.rolledBack);
+            err.safetyBackupName = p.safetyBackupName || '';
+            setRestoreProgressUi(true, Number(p.percent || 100), `❌ ${err.message}`, true, p);
+            finish(err);
             return;
           }
           let displayLabel = p.message || 'جاري الاستعادة...';
           if (
-            p.stage === 'extract_images' &&
+            (p.stage === 'swap' || p.stage === 'extraction') &&
             Number.isFinite(Number(p.total)) &&
             Number(p.total) > 0 &&
             !String(displayLabel).includes('/')
           ) {
             displayLabel = `${displayLabel} (${Number(p.processed || 0)} / ${Number(p.total)})`;
           }
-          setRestoreProgressUi(true, Number(p.percent || 10), displayLabel, false);
+          setRestoreProgressUi(true, Number(p.percent || 10), displayLabel, false, p);
           if (p.done) {
-            finish(null, p.result || { ok: true, message: p.message || 'اكتملت الاستعادة بنجاح' });
+            finish(null, p.result || { ok: true, message: p.message || 'اكتملت الاستعادة بنجاح', stageLog: p.stageLog || [] });
           }
         } catch (_e) {
           consecutiveFailures += 1;
@@ -8102,14 +8372,17 @@
         } finally {
           inFlight = false;
         }
-      }, 240);
+      }, 220);
     });
   }
 
   async function restoreServerBackup(name, sourceId = '', relPath = '') {
-    if (!confirm(`استعادة البيانات من النسخة «${name}»؟ سيتم التحقق من صحة الملف وحفظ نسخة أمان تلقائية للبيانات الحالية قبل التنفيذ.`)) return;
+    if (!/\.zip$/i.test(String(name || ''))) {
+      return toast('نظام الاستعادة يدعم حزم .zip فقط.', 'err');
+    }
+    if (!confirm(`استعادة البيانات من حزمة ZIP «${name}»؟ سيتم التحقق من سلامة الأرشيف وحفظ نسخة أمان تلقائية (pre-restore-*.zip) قبل التنفيذ.`)) return;
     const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    setRestoreProgressUi(true, 8, `جاري تجهيز استعادة النسخة «${name}»...`, false);
+    setRestoreProgressUi(true, 8, `جاري تجهيز استعادة الحزمة «${name}»...`, false, { stage: 'start', stageLog: [] });
     try {
       const startRes = await api('/api/admin/database/restore?async=1', {
         method: 'POST',
@@ -8119,7 +8392,7 @@
       const finalRes = (startRes && startRes.async && startRes.jobId)
         ? await waitForRestoreJobCompletion(startRes.jobId, { timeoutMs: 200000 })
         : startRes;
-      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false);
+      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false, { stage: 'done', stageLog: finalRes?.stageLog || [] });
       resetClientDataCachesAfterRestore(finalRes);
       const syncStatus = finalRes?.postRestoreSyncStatus || finalRes?.postRestoreSync || null;
       if (syncStatus && syncStatus.status && syncStatus.status !== 'idle') {
@@ -8127,11 +8400,16 @@
       }
       toast(formatRestoreSuccessMessage(finalRes));
       await renderCurrentView();
-      if (syncStatus && syncStatus.status === 'running') {
+      if (syncStatus && (syncStatus.status === 'running' || syncStatus.status === 'queued' || syncStatus.active)) {
         startPostRestoreSyncMonitor(syncStatus);
       }
     } catch (err) {
-      setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true);
+      setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true, {
+        failedStage: err.failedStage || '',
+        stageLog: err.stageLog || [],
+        rolledBack: Boolean(err.rolledBack),
+        safetyBackupName: err.safetyBackupName || ''
+      });
       toast(err.message, 'err');
     }
   }
@@ -8162,15 +8440,15 @@
   async function uploadAndRestoreBackup() {
     const input = document.getElementById('restoreFileInput');
     const file = input?.files && input.files[0];
-    if (!file) return toast('اختر ملف نسخة احتياطية (.zip أو .db) أولاً', 'err');
+    if (!file) return toast('اختر ملف نسخة احتياطية بصيغة .zip أولاً', 'err');
     const lowerName = String(file.name || '').toLowerCase();
-    if (!/\.(zip|db|sqlite|sqlite3)$/i.test(lowerName)) {
-      return toast('الصيغة غير مدعومة — يرجى اختيار ملف .zip أو .db', 'err');
+    if (!/\.zip$/i.test(lowerName)) {
+      return toast('الصيغة غير مدعومة — نظام الاستعادة يعتمد حزم .zip فقط', 'err');
     }
-    if (!confirm(`استعادة البيانات من الملف «${file.name}»؟ سيتم التحقق من محتوى الملف وحفظ نسخة أمان تلقائية للوضع الحالي أولاً.`)) return;
+    if (!confirm(`استعادة البيانات من الحزمة «${file.name}»؟ سيتم فك الضغط بتدفق آمن وحفظ نسخة أمان تلقائية (pre-restore-*.zip) أولاً.`)) return;
 
     const jobId = `rst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    setRestoreProgressUi(true, 5, 'جاري رفع ملف النسخة الاحتياطية...', false);
+    setRestoreProgressUi(true, 5, 'جاري رفع حزمة النسخة الاحتياطية (.zip)...', false, { stage: 'start', stageLog: [] });
 
     try {
       const startData = await new Promise((resolve, reject) => {
@@ -8186,12 +8464,12 @@
 
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable && ev.total > 0) {
-            const upPct = Math.min(25, Math.max(5, Math.round((ev.loaded / ev.total) * 25)));
-            setRestoreProgressUi(true, upPct, `جاري رفع الملف (${Math.round((ev.loaded / ev.total) * 100)}%)...`, false);
+            const upPct = Math.min(20, Math.max(5, Math.round((ev.loaded / ev.total) * 20)));
+            setRestoreProgressUi(true, upPct, `جاري رفع حزمة ZIP (${Math.round((ev.loaded / ev.total) * 100)}%)...`, false);
           }
         };
         xhr.upload.onload = () => {
-          setRestoreProgressUi(true, 28, 'تم الرفع — جاري تشغيل الاستعادة غير المتزامنة...', false);
+          setRestoreProgressUi(true, 22, 'تم الرفع — جاري تنفيذ مراحل الاستعادة...', false);
         };
         xhr.onload = () => {
           let parsed = {};
@@ -8199,7 +8477,12 @@
           if (xhr.status >= 200 && xhr.status < 300) {
             resolve(parsed);
           } else {
-            reject(new Error(parsed.error || `فشلت الاستعادة (HTTP ${xhr.status})`));
+            const err = new Error(parsed.error || `فشلت الاستعادة (HTTP ${xhr.status})`);
+            err.failedStage = parsed.failedStage || '';
+            err.stageLog = Array.isArray(parsed.stageLog) ? parsed.stageLog : [];
+            err.rolledBack = Boolean(parsed.rolledBack);
+            err.safetyBackupName = parsed.safetyBackupName || '';
+            reject(err);
           }
         };
         xhr.ontimeout = () => reject(new Error('انتهت مهلة رفع ملف النسخة الاحتياطية — يرجى المحاولة مرة أخرى.'));
@@ -8211,7 +8494,7 @@
         ? await waitForRestoreJobCompletion(startData.jobId, { timeoutMs: 200000 })
         : startData;
 
-      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false);
+      setRestoreProgressUi(true, 100, 'اكتملت الاستعادة بنجاح!', false, { stage: 'done', stageLog: finalData?.stageLog || [] });
       resetClientDataCachesAfterRestore(finalData);
       const syncStatus = finalData?.postRestoreSyncStatus || finalData?.postRestoreSync || null;
       if (syncStatus && syncStatus.status && syncStatus.status !== 'idle') {
@@ -8220,11 +8503,16 @@
       if (input) input.value = '';
       toast(formatRestoreSuccessMessage(finalData));
       await renderCurrentView();
-      if (syncStatus && syncStatus.status === 'running') {
+      if (syncStatus && (syncStatus.status === 'running' || syncStatus.status === 'queued' || syncStatus.active)) {
         startPostRestoreSyncMonitor(syncStatus);
       }
     } catch (err) {
-      setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true);
+      setRestoreProgressUi(true, 100, `❌ فشلت الاستعادة: ${err.message || 'خطأ غير متوقع'}`, true, {
+        failedStage: err.failedStage || '',
+        stageLog: err.stageLog || [],
+        rolledBack: Boolean(err.rolledBack),
+        safetyBackupName: err.safetyBackupName || ''
+      });
       toast(err.message, 'err');
     }
   }
