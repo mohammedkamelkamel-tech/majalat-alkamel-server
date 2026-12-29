@@ -5195,12 +5195,17 @@ async function run() {
     assert.strictEqual(freshAdminHtml22.includes('إنشاء نسخة احتياطية (.db)'), false, 'admin.html must NOT display ".db" backup creation button');
     assert.strictEqual(freshAdminHtml22.includes('alkamel-straha-backup.db'), false, 'admin.html must NOT offer direct .db download button');
     assert.ok(
+      freshAdminHtml22.includes('window.hasPerm') &&
+      freshAdminHtml22.includes('Alkamel-Straha-Backup-') &&
+      freshAdminHtml22.includes('createZipServerBackup') &&
+      freshAdminHtml22.includes('id="createZipBackupBtn"') &&
+      freshAdminHtml22.includes('id="exportZipBackupBtn"') &&
       freshAdminHtml22.includes('accept=".zip,application/zip,application/x-zip-compressed"') &&
       freshAdminHtml22.includes('RESTORE_STAGE_DEFS') &&
       freshAdminHtml22.includes('id="restoreStageSteps"') &&
       freshAdminHtml22.includes('id="restoreStageDiagNote"') &&
       freshAdminHtml22.includes('pre-restore-*.zip'),
-      'admin.html must enforce ZIP-only file chooser and include 5-stage restore progress & failure diagnostics'
+      'admin.html must expose window.hasPerm, enforce ZIP-only file chooser/buttons (Alkamel-Straha-Backup-), and include 5-stage restore progress & failure diagnostics'
     );
 
     // =========================================================================

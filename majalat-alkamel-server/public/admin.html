@@ -7963,14 +7963,14 @@
         <p style="margin-bottom:8px;">ملف قاعدة البيانات: <code class="ltr">${esc(bData.dbPath)}</code></p>
         <p style="margin-bottom:8px;">مجلد النسخ الاحتياطية (ZIP فقط): <code class="ltr">${esc(bData.backupsDir)}</code></p>
         <p style="margin-bottom:16px; color:var(--muted);">مجلد البوسترات: <code class="ltr">${esc(d.postersDir)}</code></p>
-        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;" data-backup-format="zip">
           <input id="bkLabelInput" class="input" style="max-width:240px;" placeholder="تسمية النسخة (اختياري، مثل before-update)" />
-          <button class="btn btn-primary" onclick="createZipServerBackup(false)">📦 إنشاء وحفظ نسخة احتياطية (ZIP)</button>
-          <button class="btn btn-sky" style="background:linear-gradient(135deg,#7c3aed,#4f46e5);" onclick="createZipServerBackup(true)">⬇ تصدير وتنزيل حزمة ZIP</button>
+          <button id="createZipBackupBtn" class="btn btn-primary" data-backup-format="zip" onclick="createZipServerBackup(false)">📦 إنشاء وحفظ نسخة احتياطية (ZIP)</button>
+          <button id="exportZipBackupBtn" class="btn btn-sky" data-backup-format="zip" style="background:linear-gradient(135deg,#7c3aed,#4f46e5);" onclick="createZipServerBackup(true)">⬇ تصدير وتنزيل حزمة ZIP</button>
           <button class="btn btn-green" onclick="vacuumDatabase()">⚡ ضغط وصيانة (VACUUM)</button>
         </div>
         <p style="font-size:12px; color:var(--muted); margin-top:10px;">
-          يتم تصدير جميع النسخ الاحتياطية (اليدوية والتلقائية ونسخ الأمان <code class="ltr">pre-restore-*.zip</code>) بصيغة <code class="ltr">.zip</code> حصراً، وتضم <code class="ltr">db/magazine.db</code> و <code class="ltr">db/estra7ah.json</code> و <code class="ltr">db/announcements.json</code> و <code class="ltr">db/notifications.json</code> مع صور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> و <code class="ltr">announcements/</code> و <code class="ltr">banners/</code>.
+          يتم تصدير جميع النسخ الاحتياطية (اليدوية والتلقائية بصيغة <code class="ltr">Alkamel-Straha-Backup-*.zip</code> ونسخ الأمان <code class="ltr">pre-restore-*.zip</code>) بصيغة <code class="ltr">.zip</code> حصراً، وتضم <code class="ltr">db/magazine.db</code> و <code class="ltr">db/estra7ah.json</code> و <code class="ltr">db/announcements.json</code> و <code class="ltr">db/notifications.json</code> مع صور <code class="ltr">SecsImag/</code> و <code class="ltr">ExtsImage/</code> و <code class="ltr">announcements/</code> و <code class="ltr">banners/</code>.
         </p>
       </div>
 
@@ -8095,9 +8095,11 @@
       if (st.promoBannersCount) extras.push(`البنرات: ${st.promoBannersCount}`);
       if (st.notificationsCount) extras.push(`الإشعارات: ${st.notificationsCount}`);
       const extraTxt = extras.length ? `، ${extras.join('، ')}` : '';
-      toast(`تم إنشاء حزمة ZIP بنجاح: ${snap.name || ''} (الأقسام: ${st.sectionsCount || 0}، العناصر: ${st.itemsCount || 0}${extraTxt}، الصور: ${totalImgs})`);
-      if (autoDownload && snap.downloadUrl && snap.name) {
-        downloadAuthenticatedFile(snap.downloadUrl, snap.name);
+      const fallbackZipName = `Alkamel-Straha-Backup-${new Date().toISOString().slice(0, 10)}.zip`;
+      const finalZipName = snap.name || fallbackZipName;
+      toast(`تم إنشاء حزمة ZIP بنجاح: ${finalZipName} (الأقسام: ${st.sectionsCount || 0}، العناصر: ${st.itemsCount || 0}${extraTxt}، الصور: ${totalImgs})`);
+      if (autoDownload && snap.downloadUrl) {
+        downloadAuthenticatedFile(snap.downloadUrl, finalZipName);
       }
       renderCurrentView();
     } catch (err) { toast(err.message, 'err'); }

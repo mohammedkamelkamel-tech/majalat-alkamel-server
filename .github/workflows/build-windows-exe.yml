@@ -275,11 +275,14 @@ jobs:
               exit 1
             }
 
-            # Verify Admin panel has window.hasPerm + ZIP backup support
+            # Verify Admin panel has window.hasPerm + ZIP-only 5-stage backup/restore UI
             $adminHtml = (Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/admin" -UseBasicParsing -TimeoutSec 5).Content
-            if ($adminHtml -notmatch "window\.hasPerm" -or $adminHtml -notmatch "Alkamel-Straha-Backup-") {
-              Show-SmokeDiagnostics "Admin panel missing window.hasPerm or ZIP backup UI"
-              Write-Error "FATAL: Admin panel missing window.hasPerm or ZIP backup UI."
+            $hasPermOk = ($adminHtml -match "window\.hasPerm")
+            $hasZipUiOk = ($adminHtml -match "createZipServerBackup") -and ($adminHtml -match "restoreStageSteps") -and ($adminHtml -match "Alkamel-Straha-Backup-")
+            $noLegacyDbBtn = ($adminHtml -notmatch "createServerBackup\(")
+            if (-not $hasPermOk -or -not $hasZipUiOk -or -not $noLegacyDbBtn) {
+              Show-SmokeDiagnostics "Admin panel check failed (hasPerm=$hasPermOk, hasZipUi=$hasZipUiOk, noLegacyDbBtn=$noLegacyDbBtn)"
+              Write-Error "FATAL: Admin panel missing window.hasPerm or ZIP backup UI (hasPerm=$hasPermOk, hasZipUi=$hasZipUiOk, noLegacyDbBtn=$noLegacyDbBtn)."
               exit 1
             }
 

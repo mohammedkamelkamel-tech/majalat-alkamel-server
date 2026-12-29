@@ -178,3 +178,17 @@
 [2026-12-29T17:24:19.818Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798565059808_4erfy","title":"عاصفة الصحراء الهندية (2026)","contentKind":"movie","cleanedQuery":"عاصفة الصحراء الهندية","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
 [2026-12-29T17:24:19.839Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798565059808_4erfy","title":"Inception Deep Target (2026)","contentKind":"movie","cleanedQuery":"Inception Deep Target","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
 [2026-12-29T17:24:19.942Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
+[2026-12-29T17:36:46.047Z] [WARN] SCAN_ERROR
+[2026-12-29T17:36:46.050Z] [WARN] SCAN_ERROR
+[2026-12-29T17:36:46.087Z] [INFO] تم تشغيل سيرفر استراحة الكامل بنجاح | {"configuredHost":"10.10.10.10","bindHost":"127.0.0.1","port":59016,"fellBackFrom":"10.10.10.10","maxConnections":200}
+[2026-12-29T17:36:46.362Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798565806349_6jte2","title":"Inception 2010 1080p BluRay","contentKind":"series","cleanedQuery":"انسبشن","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-29T17:36:46.383Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798565806349_6jte2","title":"CorruptRemoteMovie 2026","contentKind":"series","cleanedQuery":"CorruptRemoteMovie","source":"custom","status":"not_found","reason":"DOWNLOAD_VALIDATION_FAILED","note":"تعذّر التحقق من سلامة ملف الصورة أو أبعادها"}
+[2026-12-29T17:36:46.404Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798565806349_6jte2","title":"مسلسل الصحراء الكبرى (2026) [1080p]","contentKind":"series","cleanedQuery":"الصحراء الكبرى","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-29T17:36:46.575Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798565806547_31w5k","title":"Agent Shaan Elite Pursuit (2026)","contentKind":"movie","cleanedQuery":"Agent Shaan","source":"mock-stage3-agent","status":"ok","reason":"","note":"تم استبدال الصورة الموروثة/الافتراضية بغلاف جديد (المرحلة 3: Agent Shaan)"}
+[2026-12-29T17:36:47.093Z] [WARN] SCAN_ERROR
+[2026-12-29T17:36:47.155Z] [WARN] SCAN_ERROR
+[2026-12-29T17:36:48.059Z] [WARN] SCAN_ERROR
+[2026-12-29T17:36:48.087Z] [WARN] SCAN_ERROR
+[2026-12-29T17:36:48.546Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798565808533_dqu83","title":"عاصفة الصحراء الهندية (2026)","contentKind":"movie","cleanedQuery":"عاصفة الصحراء الهندية","source":"mock-jpg","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-29T17:36:48.567Z] [INFO] جلب بوستر تلقائي | {"jobId":"pfetch_1798565808533_dqu83","title":"Inception Deep Target (2026)","contentKind":"movie","cleanedQuery":"Inception Deep Target","source":"mock-png","status":"ok","reason":"","note":"تم التحميل والحفظ بنجاح"}
+[2026-12-29T17:36:48.667Z] [INFO] تم إيقاف سيرفر استراحة الكامل بنظافة
