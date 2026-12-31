@@ -5438,7 +5438,41 @@ async function run() {
       'admin.html must support 5-level recursive scope tree, sessionStorage cache, quick filter, lazy deeper branch loading, and non-blocking start button'
     );
 
-    console.log(`✓ 22. Auto-Fetch Posters (Full 5-Level Deep Hierarchy Scope & Branch Isolation), Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, ZIP-Only Backup/Restore (${(largeZipBuf22.length / (1024 * 1024)).toFixed(1)} MB restored in ${largeRestoreElapsedMs}ms), 5-Stage Timeout/Rollback, Indexing Mutex & Decoupled Post-Restore Sync Verified`);
+    // =========================================================================
+    // 22n. Logger Detail Preservation, DRIVE_OFFLINE Quiet Logging & CI Smoke Alignment
+    // =========================================================================
+    const { createLogger } = require(path.join(repoRoot22, 'server', 'logger'));
+    const loggerTestDir22n = path.join(tmpDir22, 'logger-22n');
+    const testLogger22n = createLogger(loggerTestDir22n);
+    const logFile22n = testLogger22n.warn('SCAN_ERROR', 'قسم تجريبي: تفاصيل كاملة', { errorCode: 'EACCES', sectionId: 99 });
+    const logBody22n = fs.readFileSync(logFile22n, 'utf8');
+    assert.ok(
+      logBody22n.includes('SCAN_ERROR: قسم تجريبي: تفاصيل كاملة') && logBody22n.includes('"errorCode":"EACCES"'),
+      `Logger must preserve 3-arg detail & JSON metadata (no bare SCAN_ERROR), got: ${logBody22n}`
+    );
+
+    const workflowYmlPath = path.resolve(repoRoot22, '..', '.github', 'workflows', 'build-windows-exe.yml');
+    if (fs.existsSync(workflowYmlPath)) {
+      const wfText = fs.readFileSync(workflowYmlPath, 'utf8');
+      assert.ok(
+        wfText.includes('window\\.hasPerm') &&
+        wfText.includes('createZipServerBackup') &&
+        wfText.includes('restoreStageSteps') &&
+        wfText.includes('Alkamel-Straha-Backup-') &&
+        wfText.includes('theme-prism-v3'),
+        'build-windows-exe.yml must verify window.hasPerm, ZIP-only 5-stage UI, and Theme 3 assets'
+      );
+      // Mirror exact CI PowerShell regex checks against live /admin HTML
+      const liveAdmin22n = await httpRequest({ port: p22, method: 'GET', reqPath: '/admin' });
+      assert.strictEqual(liveAdmin22n.status, 200);
+      assert.ok(/window\.hasPerm/.test(liveAdmin22n.body), 'Live /admin must expose window.hasPerm');
+      assert.ok(/createZipServerBackup/.test(liveAdmin22n.body), 'Live /admin must include createZipServerBackup');
+      assert.ok(/restoreStageSteps/.test(liveAdmin22n.body), 'Live /admin must include restoreStageSteps');
+      assert.ok(/Alkamel-Straha-Backup-/.test(liveAdmin22n.body), 'Live /admin must include Alkamel-Straha-Backup-');
+      assert.strictEqual(/createServerBackup\(/.test(liveAdmin22n.body), false, 'Live /admin must NOT contain legacy createServerBackup(');
+    }
+
+    console.log(`✓ 22. Auto-Fetch Posters (Full 5-Level Deep Hierarchy Scope & Branch Isolation), Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, ZIP-Only Backup/Restore (${(largeZipBuf22.length / (1024 * 1024)).toFixed(1)} MB restored in ${largeRestoreElapsedMs}ms), 5-Stage Timeout/Rollback, Clean Logger/CI Smoke Alignment, Indexing Mutex & Decoupled Post-Restore Sync Verified`);
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

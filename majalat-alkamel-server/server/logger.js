@@ -75,11 +75,17 @@ function createLogger(logsDir) {
     return filePath;
   }
 
-  function info(message, meta = null) {
+  function info(message, meta = null, extraMeta = null) {
+    if (typeof meta === 'string' && meta.trim()) {
+      return appendLine('server', 'INFO', `${String(message || '')}: ${meta}`, extraMeta && typeof extraMeta === 'object' ? extraMeta : null);
+    }
     return appendLine('server', 'INFO', message, meta);
   }
 
-  function warn(message, meta = null) {
+  function warn(message, meta = null, extraMeta = null) {
+    if (typeof meta === 'string' && meta.trim()) {
+      return appendLine('server', 'WARN', `${String(message || '')}: ${meta}`, extraMeta && typeof extraMeta === 'object' ? extraMeta : null);
+    }
     return appendLine('server', 'WARN', message, meta);
   }
 

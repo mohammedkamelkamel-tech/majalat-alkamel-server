@@ -824,11 +824,20 @@ function syncSection(db, sectionRow, options = {}) {
       errorCode: String(errorCode || 'SCAN_ERROR'),
       message: String(message || '')
     });
-    if (logger && typeof logger.warn === 'function') {
-      logger.warn('SCAN_ERROR', `${sectionRow.name}: ${message}`, {
+    const normalizedCode = String(errorCode || 'SCAN_ERROR');
+    if (normalizedCode === 'DRIVE_OFFLINE') {
+      if (logger && typeof logger.info === 'function') {
+        logger.info(`DRIVE_OFFLINE [${sectionRow.name}]: ${message}`, {
+          sectionId: sectionRow.id,
+          targetPath,
+          errorCode: normalizedCode
+        });
+      }
+    } else if (logger && typeof logger.warn === 'function') {
+      logger.warn(`SCAN_ERROR [${normalizedCode}] ${sectionRow.name}: ${message}`, {
         sectionId: sectionRow.id,
         targetPath,
-        errorCode
+        errorCode: normalizedCode
       });
     }
     recordScanError(db, {
@@ -2524,7 +2533,7 @@ function syncFolderOnDemand(db, sectionRow, folderItem, options = {}) {
       result.ok = true;
     } catch (err) {
       if (options.logger && typeof options.logger.warn === 'function') {
-        options.logger.warn('ON_DEMAND_FOLDER_SYNC_WARN', err.message, { folderId: folderItem.id, resolvedDir });
+        options.logger.warn(`ON_DEMAND_FOLDER_SYNC_WARN: ${err.message}`, { folderId: folderItem.id, resolvedDir });
       }
     } finally {
       releasePathScanLock(folderLock.key);
