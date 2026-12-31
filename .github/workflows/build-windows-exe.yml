@@ -78,7 +78,7 @@ jobs:
             "public\status.html",
             "public\themes\theme-prism-v3\index.html",
             "public\themes\theme-prism-v3\app.js",
-            "public\themes\theme-prism-v3\styles.css",
+            "public\themes\theme-prism-v3\style.css",
             "assets\straha.ico",
             "assets\straha-logo.png",
             "public\assets\straha-logo.png",

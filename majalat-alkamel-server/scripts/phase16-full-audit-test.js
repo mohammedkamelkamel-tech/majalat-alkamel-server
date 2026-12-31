@@ -5476,8 +5476,19 @@ async function run() {
         wfText.includes('createZipServerBackup') &&
         wfText.includes('restoreStageSteps') &&
         wfText.includes('Alkamel-Straha-Backup-') &&
-        wfText.includes('theme-prism-v3'),
-        'build-windows-exe.yml must verify window.hasPerm, ZIP-only 5-stage UI, and Theme 3 assets'
+        wfText.includes('theme-prism-v3\\style.css'),
+        'build-windows-exe.yml must verify window.hasPerm, ZIP-only 5-stage UI, and Theme 3 assets (style.css)'
+      );
+      // Verify EVERY asset in $requiredFiles actually exists in majalat-alkamel-server
+      const reqFilesMatch = wfText.match(/\$requiredFiles\s*=\s*@\(([\s\S]*?)\)/);
+      assert.ok(reqFilesMatch, 'build-windows-exe.yml must define $requiredFiles');
+      const reqFileEntries = [...reqFilesMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+      assert.ok(reqFileEntries.length >= 30, `Expected >= 30 requiredFiles entries, got ${reqFileEntries.length}`);
+      const missingWfAssets = reqFileEntries.filter((rel) => !fs.existsSync(path.join(repoRoot22, rel.replace(/\\/g, '/'))));
+      assert.strictEqual(
+        missingWfAssets.length,
+        0,
+        `Every file in build-windows-exe.yml $requiredFiles must exist on disk, missing: ${missingWfAssets.join(', ')}`
       );
       // Mirror exact CI PowerShell regex checks against live /admin HTML
       const liveAdmin22n = await httpRequest({ port: p22, method: 'GET', reqPath: '/admin' });
