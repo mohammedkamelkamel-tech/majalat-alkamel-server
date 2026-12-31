@@ -133,8 +133,12 @@
       // System & Library Panel
       el.systemDetails.replaceChildren();
       const c = data.storage?.libraryCounts || {};
+      const perf = data.performance || {};
+      const activeTasks = perf.activeTasks || {};
       appendKvRow(el.systemDetails, 'اسم الجهاز / النظام', `${data.system?.hostname || '—'} (${data.system?.platform || ''}/${data.system?.arch || ''})`);
-      appendKvRow(el.systemDetails, 'ذاكرة السيرفر (RSS)', `${data.system?.memoryRssMb || 0} MB`);
+      appendKvRow(el.systemDetails, 'متوسط زمن استجابة API', `${perf.avgResponseTimeMs ?? 0} ms (P95: ${perf.p95ResponseTimeMs ?? 0} ms)`);
+      appendKvRow(el.systemDetails, 'المهام الخلفية النشطة', `${activeTasks.total ?? 0} مهمة نشطة (فحص: ${activeTasks.diskScan ?? 0} • صور: ${activeTasks.posterFetch ?? 0} • استعادة: ${activeTasks.restore ?? 0})`);
+      appendKvRow(el.systemDetails, 'ذاكرة السيرفر (RSS / Heap)', `${data.system?.memoryRssMb || 0} MB / ${data.system?.memoryHeapUsedMb || 0} MB`);
       appendKvRow(el.systemDetails, 'الذاكرة المتاحة بالنظام', `${data.system?.freeSystemMemoryGb || 0} / ${data.system?.totalSystemMemoryGb || 0} GB`);
       appendKvRow(el.systemDetails, 'الأقسام والمجلدات', `${c.sections || 0} قسم • ${c.folders || 0} مجلد`);
       appendKvRow(el.systemDetails, 'الملفات المفهرسة', `${c.videos || 0} فيديو • ${c.audios || 0} صوت • ${c.articles || 0} مقالة • ${c.downloads || 0} مستند/ملف`);
@@ -168,9 +172,15 @@
   function scheduleRefresh() {
     clearInterval(timerId);
     if (autoRefresh) {
-      timerId = setInterval(refreshStatus, 5000);
+      timerId = setInterval(() => {
+        if (!document.hidden) refreshStatus();
+      }, 8000);
     }
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && autoRefresh) refreshStatus();
+  });
 
   document.addEventListener('DOMContentLoaded', () => {
     let savedTheme = 'dark';
@@ -186,7 +196,7 @@
     el.autoRefreshBtn.addEventListener('click', () => {
       autoRefresh = !autoRefresh;
       el.autoRefreshBtn.setAttribute('aria-pressed', String(autoRefresh));
-      el.autoRefreshBtn.textContent = autoRefresh ? 'تحديث تلقائي: مفعّل (5ث)' : 'تحديث تلقائي: متوقف';
+      el.autoRefreshBtn.textContent = autoRefresh ? 'تحديث تلقائي: مفعّل (8ث)' : 'تحديث تلقائي: متوقف';
       scheduleRefresh();
     });
 

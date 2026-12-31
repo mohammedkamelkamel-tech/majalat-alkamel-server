@@ -15,6 +15,7 @@ const {
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
 const REQUIRED_CORE_TABLES = ['app_settings', 'admin_users', 'sections', 'library_items'];
+const CURRENT_SCHEMA_VERSION = 20261231;
 
 /**
  * Canonical normalized path key for fast SQLite indexing & symbol-tolerant deduplication:
@@ -790,7 +791,7 @@ function ensureSchemaTables(db) {
   const prevSuppress = Boolean(db._suppressPersist);
   db._suppressPersist = true;
   try {
-    ensureSchemaTablesInternal(db);
+    return ensureSchemaTablesInternal(db);
   } finally {
     db._suppressPersist = prevSuppress;
   }
@@ -798,9 +799,27 @@ function ensureSchemaTables(db) {
 
 function ensureSchemaTablesInternal(db) {
   db.exec('PRAGMA foreign_keys = ON;');
-  try { db.exec('PRAGMA journal_mode = WAL;'); } catch (_e) { /* in-memory sql.js fallback */ }
   try { db.exec('PRAGMA busy_timeout = 5000;'); } catch (_e) { /* ignore */ }
+  try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_e) { /* ignore */ }
+  try { db.exec('PRAGMA journal_mode = MEMORY;'); } catch (_e) { /* in-memory sql.js fallback */ }
   try { db.exec('PRAGMA synchronous = NORMAL;'); } catch (_e) { /* ignore */ }
+  try { db.exec('PRAGMA temp_store = MEMORY;'); } catch (_e) { /* ignore */ }
+  try { db.exec('PRAGMA cache_size = -16384;'); } catch (_e) { /* ignore */ }
+
+  // Fast-path: if schema user_version already matches CURRENT_SCHEMA_VERSION and all core tables exist,
+  // skip redundant DDL/column/index migrations so server startup opens port 3000 immediately.
+  try {
+    const verRow = db.prepare('PRAGMA user_version;').get();
+    const curVer = Number(verRow ? Object.values(verRow)[0] : 0) || 0;
+    if (curVer === CURRENT_SCHEMA_VERSION) {
+      const existingTables = new Set(
+        db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => String(r.name || ''))
+      );
+      if (REQUIRED_CORE_TABLES.every((t) => existingTables.has(t))) {
+        return false;
+      }
+    }
+  } catch (_fastErr) { /* fall through to full schema migration */ }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS app_settings (
@@ -1423,6 +1442,8 @@ function ensureSchemaTablesInternal(db) {
     CREATE INDEX IF NOT EXISTS idx_items_sec_parent_path_norm_type ON library_items(section_id, parent_item_id, path_norm, item_type);
     CREATE INDEX IF NOT EXISTS idx_items_path_norm ON library_items(path_norm);
   `);
+  try { db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`); } catch (_e) { /* ignore */ }
+  return true;
 }
 
 async function createDatabase(dbPath, sqlWasmPath) {
@@ -1438,8 +1459,9 @@ async function createDatabase(dbPath, sqlWasmPath) {
     try { fs.unlinkSync(orphanTmpPath); } catch (_e) { /* ignore */ }
   }
 
+  const existedOnDisk = fs.existsSync(dbPath);
   let sqlDb;
-  if (fs.existsSync(dbPath)) {
+  if (existedOnDisk) {
     const buf = fs.readFileSync(dbPath);
     sqlDb = new SQL.Database(new Uint8Array(buf));
   } else {
@@ -1447,8 +1469,14 @@ async function createDatabase(dbPath, sqlWasmPath) {
   }
 
   const db = new SqlJsAdapter(SQL, sqlDb, dbPath);
-  ensureSchemaTables(db);
-  db.persist(true);
+  // Remove stale WAL/SHM sidecars safely on startup so Windows file locks never linger
+  db._removeWalSidecarsSync();
+  const schemaChanged = ensureSchemaTables(db);
+  if (!existedOnDisk || schemaChanged) {
+    db.persist(true);
+  } else {
+    db._dirty = false;
+  }
   return db;
 }
 
@@ -1458,11 +1486,16 @@ function getSetting(db, key, fallback = '') {
 }
 
 function setSetting(db, key, value) {
+  const strVal = String(value);
+  const existing = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+  if (existing && String(existing.value) === strVal) {
+    return;
+  }
   db.prepare(`
     INSERT INTO app_settings (key, value, updated_at)
     VALUES (?, ?, datetime('now'))
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
-  `).run(key, String(value));
+  `).run(key, strVal);
 }
 
 function logActivity(db, actor, action, details = '', level = 'info') {
@@ -1984,30 +2017,33 @@ function ensureDefaultSettings(db) {
       'فريق إدارة وتشغيل استراحة الكامل:\n• الإدارة العامة وتطوير المنصة: فريق استراحة الكامل\n• أرشفة وتنظيم الأقسام والمحتوى: قسم التحرير والمكتبة\n• الدعم الفني للشبكة المحلية: قسم السيرفر والشبكات'
   };
 
-  for (const [k, v] of Object.entries(defaults)) {
-    const exists = db.prepare('SELECT key, value FROM app_settings WHERE key = ?').get(k);
-    if (!exists) {
-      setSetting(db, k, v);
-    } else if (k === 'allowed_download_extensions') {
-      const curVal = String(exists.value || '').trim();
-      const tokens = curVal.split(/[\s,;،]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
-      const tokenSet = new Set(tokens);
-      const looksLikeLegacyDefault =
-        tokenSet.has('.mp4') &&
-        tokenSet.has('.mkv') &&
-        tokenSet.has('.avi') &&
-        tokenSet.has('.mpeg') &&
-        tokenSet.has('.3gp') &&
-        tokenSet.has('.srt') &&
-        tokenSet.has('.vtt');
-      if (looksLikeLegacyDefault && (!tokenSet.has('.rm') || !tokenSet.has('.rmvb'))) {
-        const merged = [...tokens];
-        if (!tokenSet.has('.rm')) merged.push('.rm');
-        if (!tokenSet.has('.rmvb')) merged.push('.rmvb');
-        setSetting(db, k, merged.join(','));
+  const applyDefaultsTx = db.transaction(() => {
+    for (const [k, v] of Object.entries(defaults)) {
+      const exists = db.prepare('SELECT key, value FROM app_settings WHERE key = ?').get(k);
+      if (!exists) {
+        setSetting(db, k, v);
+      } else if (k === 'allowed_download_extensions') {
+        const curVal = String(exists.value || '').trim();
+        const tokens = curVal.split(/[\s,;،]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+        const tokenSet = new Set(tokens);
+        const looksLikeLegacyDefault =
+          tokenSet.has('.mp4') &&
+          tokenSet.has('.mkv') &&
+          tokenSet.has('.avi') &&
+          tokenSet.has('.mpeg') &&
+          tokenSet.has('.3gp') &&
+          tokenSet.has('.srt') &&
+          tokenSet.has('.vtt');
+        if (looksLikeLegacyDefault && (!tokenSet.has('.rm') || !tokenSet.has('.rmvb'))) {
+          const merged = [...tokens];
+          if (!tokenSet.has('.rm')) merged.push('.rm');
+          if (!tokenSet.has('.rmvb')) merged.push('.rmvb');
+          setSetting(db, k, merged.join(','));
+        }
       }
     }
-  }
+  });
+  applyDefaultsTx();
 }
 
 function createAdminSession(db, userId, remember = true, meta = {}) {

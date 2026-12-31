@@ -5500,7 +5500,114 @@ async function run() {
       assert.strictEqual(/createServerBackup\(/.test(liveAdmin22n.body), false, 'Live /admin must NOT contain legacy createServerBackup(');
     }
 
-    console.log(`✓ 22. Auto-Fetch Posters (Full 5-Level Deep Hierarchy Scope & Branch Isolation), Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, ZIP-Only Backup/Restore (${(largeZipBuf22.length / (1024 * 1024)).toFixed(1)} MB restored in ${largeRestoreElapsedMs}ms), 5-Stage Timeout/Rollback, Clean Logger/CI Smoke Alignment, Indexing Mutex & Decoupled Post-Restore Sync Verified`);
+    // =========================================================================
+    // 22o. Performance Telemetry, Static Cache-Control, Batch Rendering & Concurrency Caps
+    // =========================================================================
+    const liveStatus22o = await httpRequest({ port: p22, method: 'GET', reqPath: '/api/status' });
+    assert.strictEqual(liveStatus22o.status, 200, 'Live /api/status must return 200');
+    const statusJson22o = JSON.parse(liveStatus22o.body);
+    assert.ok(statusJson22o.performance && typeof statusJson22o.performance === 'object', '/api/status must include performance telemetry');
+    assert.strictEqual(typeof statusJson22o.performance.avgResponseTimeMs, 'number', '/api/status performance.avgResponseTimeMs must be numeric');
+    assert.strictEqual(typeof statusJson22o.performance.p95ResponseTimeMs, 'number', '/api/status performance.p95ResponseTimeMs must be numeric');
+    assert.ok(statusJson22o.performance.memoryRssMb > 0, '/api/status performance.memoryRssMb must be > 0');
+    assert.ok(statusJson22o.performance.activeTasks && typeof statusJson22o.performance.activeTasks.total === 'number', '/api/status must expose activeTasks.total');
+    assert.strictEqual(statusJson22o.performance.activeTasks.concurrencyCaps?.diskScan, 1, 'Disk scan concurrency cap must be 1');
+    assert.strictEqual(statusJson22o.performance.activeTasks.concurrencyCaps?.posterFetch, 1, 'Poster fetch concurrency cap must be 1');
+
+    const liveHealth22o = await httpRequest({ port: p22, method: 'GET', reqPath: '/api/health' });
+    assert.strictEqual(liveHealth22o.status, 200, 'Live /api/health must return 200');
+    const healthJson22o = JSON.parse(liveHealth22o.body);
+    assert.ok(healthJson22o.performance && typeof healthJson22o.performance.avgResponseTimeMs === 'number', '/api/health must include performance.avgResponseTimeMs');
+    assert.strictEqual(typeof healthJson22o.performance.activeTasks, 'number', '/api/health must include numeric performance.activeTasks');
+    assert.ok(healthJson22o.performance.memoryRssMb > 0, '/api/health must include performance.memoryRssMb > 0');
+
+    const liveDash22o = await httpRequest({ port: p22, method: 'GET', reqPath: '/api/admin/dashboard', headers: headers22Get });
+    assert.strictEqual(liveDash22o.status, 200, 'Live /api/admin/dashboard must return 200');
+    const dashJson22o = JSON.parse(liveDash22o.body);
+    assert.ok(dashJson22o.performance && typeof dashJson22o.performance.avgResponseTimeMs === 'number', '/api/admin/dashboard must expose performance summary');
+
+    const staticCss22o = await httpRequest({
+      port: p22,
+      method: 'GET',
+      reqPath: '/themes/theme-prism-v3/style.css?v=20261231',
+      headers: { 'Accept-Encoding': 'gzip' }
+    });
+    assert.strictEqual(staticCss22o.status, 200, 'Theme 3 style.css must serve 200');
+    assert.strictEqual(staticCss22o.headers['content-encoding'], 'gzip', 'Theme 3 style.css must compress via gzip');
+    assert.ok(
+      String(staticCss22o.headers['cache-control'] || '').includes('max-age=604800'),
+      `Versioned Theme 3 CSS must include 7d Cache-Control max-age header, got: ${staticCss22o.headers['cache-control']}`
+    );
+
+    const theme3Js22o = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'app.js'), 'utf8');
+    assert.ok(
+      theme3Js22o.includes('ensureDelegatedImageListeners') &&
+      theme3Js22o.includes('renderCardsInBatches') &&
+      theme3Js22o.includes('maybeRefreshOnResume'),
+      'Theme 3 app.js must include delegated image listeners, progressive batch rendering, and visibility resume cooldown'
+    );
+
+    const adminReportsJs22o = fs.readFileSync(path.join(repoRoot22, 'public', 'assets', 'js', 'admin-reports.js'), 'utf8');
+    assert.ok(
+      adminReportsJs22o.includes('clearStatsCache') &&
+      adminReportsJs22o.includes('activeDashboardAbort') &&
+      adminReportsJs22o.includes('أداء السيرفر والمهام النشطة'),
+      'admin-reports.js must include short-TTL stats caching, AbortController cancellation, and live performance KPI card'
+    );
+    assert.ok(
+      freshAdminHtml22.includes('abortPendingPosterScopeRequests') &&
+      freshAdminHtml22.includes('posterScopeBranchAbort'),
+      'admin.html must include AbortController request cancellation for drill-down scope picker'
+    );
+
+    // =========================================================================
+    // 22p. Fast Port-First Startup, Real TCP/HTTP Readiness Gate & Auto-Retry Launcher
+    // =========================================================================
+    assert.strictEqual(healthJson22o.ready, true, '/api/health must report ready: true once port is bound');
+    assert.ok(
+      typeof healthJson22o.startupDurationMs === 'number' && healthJson22o.startupDurationMs > 0 && healthJson22o.startupDurationMs < 15000,
+      `/api/health startupDurationMs must reflect fast non-blocking port bind, got ${healthJson22o.startupDurationMs}`
+    );
+    assert.ok(
+      String(liveHealth22o.headers['cache-control'] || '').includes('no-store'),
+      `/api/health must send Cache-Control: no-store, got ${liveHealth22o.headers['cache-control']}`
+    );
+    assert.ok(
+      ['queued', 'running', 'completed', 'skipped'].includes(String(healthJson22o.startupSyncStatus || '')),
+      `/api/health must expose valid startupSyncStatus, got ${healthJson22o.startupSyncStatus}`
+    );
+
+    const managerCs22p = fs.readFileSync(path.join(repoRoot22, 'windows-gui', 'AlkamelManager.cs'), 'utf8');
+    assert.ok(
+      managerCs22p.includes('ProbeServerEndpointReady') &&
+      managerCs22p.includes('new TcpClient()') &&
+      managerCs22p.includes('/api/health?_mgr=') &&
+      managerCs22p.includes('SetUiStarting') &&
+      managerCs22p.includes('_btnOpenAdmin.Enabled = false;') &&
+      managerCs22p.includes('_btnOpenMagazine.Enabled = false;') &&
+      managerCs22p.includes('_readinessTimer') &&
+      managerCs22p.includes('CleanupStaleEngineProcesses') &&
+      managerCs22p.includes('OpenLocalWaitingOrMaintenancePage("starting"'),
+      'AlkamelManager.cs must gate ready badge & buttons on real TCP+HTTP /api/health probe, show elapsed startup seconds, clean up stale engine processes, and open auto-retry waiting page'
+    );
+    assert.strictEqual(
+      /(?:^|[\s(=,+?:])\$"[^"]*"/.test(managerCs22p),
+      false,
+      'AlkamelManager.cs must remain strictly C# 5.0 / .NET 4.0 csc.exe compatible (no $"..." string interpolation)'
+    );
+
+    const pubMaint22p = fs.readFileSync(path.join(repoRoot22, 'public', 'maintenance.html'), 'utf8');
+    const rootMaint22p = fs.readFileSync(path.join(repoRoot22, 'maintenance.html'), 'utf8');
+    assert.strictEqual(pubMaint22p, rootMaint22p, 'public/maintenance.html and root maintenance.html must stay in sync');
+    assert.ok(
+      pubMaint22p.includes("mode === 'starting'") &&
+      pubMaint22p.includes('targetPath') &&
+      pubMaint22p.includes('retryIntervalMs') &&
+      pubMaint22p.includes('1200'),
+      'maintenance.html must support starting auto-retry mode (1.2s interval) and deep targetPath redirection (e.g. /admin)'
+    );
+
+    console.log(`✓ 22. Auto-Fetch Posters (Full 5-Level Deep Hierarchy Scope & Branch Isolation), Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, ZIP-Only Backup/Restore (${(largeZipBuf22.length / (1024 * 1024)).toFixed(1)} MB restored in ${largeRestoreElapsedMs}ms), 5-Stage Timeout/Rollback, Clean Logger/CI Smoke Alignment, Fast Port-First Boot (${healthJson22o.startupDurationMs}ms) + Manager Health Gate + 1.2s Auto-Retry, Performance Telemetry (${statusJson22o.performance.avgResponseTimeMs}ms avg, ${statusJson22o.performance.memoryRssMb}MB RSS), Indexing Mutex & Decoupled Post-Restore Sync Verified`);
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

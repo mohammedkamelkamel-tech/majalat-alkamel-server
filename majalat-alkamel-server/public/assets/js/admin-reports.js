@@ -72,6 +72,29 @@
     opsSource: 'all'
   };
 
+  const CACHE_TTL_MS = 15000;
+  const statsCache = new Map();
+  let activeDashboardAbort = null;
+  let activeAnalyticsAbort = null;
+
+  function getCachedStats(key) {
+    const hit = statsCache.get(key);
+    if (hit && hit.expiresAt > Date.now()) return hit.data;
+    return null;
+  }
+
+  function setCachedStats(key, data) {
+    if (statsCache.size >= 24) {
+      const oldest = statsCache.keys().next().value;
+      if (oldest !== undefined) statsCache.delete(oldest);
+    }
+    statsCache.set(key, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+  }
+
+  function clearStatsCache() {
+    statsCache.clear();
+  }
+
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -286,12 +309,43 @@
   // --------------------------------------------------------------------------
   // 1. Main Executive Control Dashboard (All 15 Requirements, 100% Real Data)
   // --------------------------------------------------------------------------
-  async function renderExecutiveDashboard(container, ctx) {
+  async function renderExecutiveDashboard(container, ctx, { forceRefresh = false } = {}) {
     const { api, toast, navigate, triggerGlobalSync, renderSidebar, setDashboardData } = ctx;
-    const [overview, legacyDash] = await Promise.all([
-      api(`/api/admin/reports/overview?period=${encodeURIComponent(state.period)}`),
-      api('/api/admin/dashboard').catch(() => null)
-    ]);
+    if (activeDashboardAbort) {
+      try { activeDashboardAbort.abort(); } catch (_e) {}
+      activeDashboardAbort = null;
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeDashboardAbort = controller;
+
+    const overviewKey = `overview:${state.period}`;
+    const cachedOverview = !forceRefresh ? getCachedStats(overviewKey) : null;
+    const cachedLegacy = !forceRefresh ? getCachedStats('dashboard') : null;
+
+    let overview;
+    let legacyDash;
+    try {
+      [overview, legacyDash] = await Promise.all([
+        cachedOverview
+          ? Promise.resolve(cachedOverview)
+          : api(`/api/admin/reports/overview?period=${encodeURIComponent(state.period)}`, { signal: controller?.signal }).then((d) => {
+              setCachedStats(overviewKey, d);
+              return d;
+            }),
+        cachedLegacy
+          ? Promise.resolve(cachedLegacy)
+          : api('/api/admin/dashboard', { signal: controller?.signal }).then((d) => {
+              setCachedStats('dashboard', d);
+              return d;
+            }).catch(() => null)
+      ]);
+    } catch (err) {
+      if ((controller && controller.signal.aborted) || (err && err.name === 'AbortError')) return;
+      throw err;
+    } finally {
+      if (activeDashboardAbort === controller) activeDashboardAbort = null;
+    }
+    if (controller && controller.signal.aborted) return;
 
     if (legacyDash && typeof setDashboardData === 'function') {
       setDashboardData(legacyDash);
@@ -304,6 +358,7 @@
     const storage = overview.storage || {};
     const moviesLib = overview.moviesLibrary || {};
     const report = overview.report || {};
+    const perf = legacyDash?.performance || null;
 
     container.textContent = '';
 
@@ -318,7 +373,10 @@
     const headBtns = el('div', 'p13-head-actions');
     const rescanBtn = el('button', 'btn btn-sky', '↻ إعادة فحص مكتبة الأفلام');
     rescanBtn.type = 'button';
-    rescanBtn.addEventListener('click', () => triggerGlobalSync());
+    rescanBtn.addEventListener('click', () => {
+      clearStatsCache();
+      triggerGlobalSync();
+    });
 
     const backupNowBtn = el('button', 'btn btn-green', '💾 نسخة احتياطية فورية (ZIP)');
     backupNowBtn.type = 'button';
@@ -326,8 +384,9 @@
       try {
         backupNowBtn.disabled = true;
         await api('/api/admin/database/backups/zip', { method: 'POST', body: JSON.stringify({ label: 'dashboard' }) });
+        clearStatsCache();
         toast('تم إنشاء نسخة احتياطية جديدة (ZIP) بنجاح');
-        renderExecutiveDashboard(container, ctx);
+        renderExecutiveDashboard(container, ctx, { forceRefresh: true });
       } catch (err) {
         toast(err.message || 'تعذر إنشاء النسخة الاحتياطية (ZIP)', true);
         backupNowBtn.disabled = false;
@@ -346,13 +405,27 @@
     container.appendChild(
       buildPeriodToolbar(
         state.period,
-        () => renderExecutiveDashboard(container, ctx),
-        () => renderExecutiveDashboard(container, ctx)
+        () => renderExecutiveDashboard(container, ctx, { forceRefresh: false }),
+        () => {
+          clearStatsCache();
+          renderExecutiveDashboard(container, ctx, { forceRefresh: true });
+        }
       )
     );
 
-    // 8 Real Executive KPI Cards covering Req 1, 2, 3, 4, 7, 8, 9, 10, 13
+    // 8+ Real Executive KPI Cards covering Req 1, 2, 3, 4, 7, 8, 9, 10, 13 + Live Performance Telemetry
     const kpiGrid = el('div', 'kpi-grid p13-kpi-grid');
+    if (perf) {
+      const activeTotal = Number(perf.activeTasks?.total || 0);
+      kpiGrid.append(
+        buildKpiCard(
+          'أداء السيرفر والمهام النشطة',
+          `${perf.avgResponseTimeMs ?? 0} ms`,
+          `P95: ${perf.p95ResponseTimeMs ?? 0}ms • مهام نشطة: ${activeTotal} • RAM: ${perf.memoryRssMb ?? 0} MB`,
+          '#8b5cf6'
+        )
+      );
+    }
     kpiGrid.append(
       buildKpiCard(
         'عدد المستخدمين',
@@ -796,8 +869,16 @@
   // --------------------------------------------------------------------------
   // 2. Dedicated Deep-Dive Analytics, Logs & Exports View (analytics)
   // --------------------------------------------------------------------------
-  async function renderAnalyticsReportsView(container, ctx) {
+  async function renderAnalyticsReportsView(container, ctx, { forceRefresh = false } = {}) {
     const { api } = ctx;
+    if (activeAnalyticsAbort) {
+      try { activeAnalyticsAbort.abort(); } catch (_e) {}
+      activeAnalyticsAbort = null;
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeAnalyticsAbort = controller;
+    const reqOpts = controller ? { signal: controller.signal } : {};
+
     container.textContent = '';
 
     const pageHead = el('div', 'page-head');
@@ -831,15 +912,25 @@
     const bodyWrap = el('div');
     container.appendChild(bodyWrap);
 
+    try {
     if (state.analyticsTab === 'period') {
-      const data = await api(`/api/admin/reports/overview?period=${encodeURIComponent(state.period)}`);
+      const cacheKey = `overview:${state.period}`;
+      let data = !forceRefresh ? getCachedStats(cacheKey) : null;
+      if (!data) {
+        data = await api(`/api/admin/reports/overview?period=${encodeURIComponent(state.period)}`, reqOpts);
+        setCachedStats(cacheKey, data);
+      }
+      if (controller && controller.signal.aborted) return;
       const rep = data.report || {};
 
       bodyWrap.appendChild(
         buildPeriodToolbar(
           state.period,
-          () => renderAnalyticsReportsView(container, ctx),
-          () => renderAnalyticsReportsView(container, ctx)
+          () => renderAnalyticsReportsView(container, ctx, { forceRefresh: false }),
+          () => {
+            clearStatsCache();
+            renderAnalyticsReportsView(container, ctx, { forceRefresh: true });
+          }
         )
       );
 
@@ -999,11 +1090,18 @@
 
     grid.append(devPanel, usrPanel);
     bodyWrap.appendChild(grid);
+    } catch (err) {
+      if ((controller && controller.signal.aborted) || (err && err.name === 'AbortError')) return;
+      throw err;
+    } finally {
+      if (activeAnalyticsAbort === controller) activeAnalyticsAbort = null;
+    }
   }
 
   window.AlkamelAdminReports = {
     renderExecutiveDashboard,
     renderAnalyticsReportsView,
+    clearStatsCache,
     TYPE_LABELS
   };
 })();

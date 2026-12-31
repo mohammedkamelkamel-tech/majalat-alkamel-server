@@ -384,48 +384,98 @@
     }
   }
 
+  let prDelegatedImgListenersBound = false;
+
+  function markPrImageLoaded(img) {
+    if (img && img.naturalWidth > 0) {
+      img.classList.add('is-loaded');
+    }
+  }
+
+  function handlePrImageError(img) {
+    if (!img) return;
+    const rawQueue = String(img.dataset.fallbacks || '').trim();
+    if (rawQueue) {
+      const parts = rawQueue.split('|').map((s) => s.trim()).filter(Boolean);
+      const nextUrl = parts.shift();
+      img.dataset.fallbacks = parts.join('|');
+      if (nextUrl && img.getAttribute('src') !== nextUrl) {
+        img.src = nextUrl;
+        return;
+      }
+    }
+    if (String(img.dataset.fallbackMode || '') === 'emblem') {
+      img.classList.remove('is-loaded');
+      img.style.display = 'none';
+      return;
+    }
+    const curSrc = img.getAttribute('src') || '';
+    if (curSrc && curSrc !== FALLBACK_POSTER_SVG) {
+      img.src = FALLBACK_POSTER_SVG;
+    }
+    img.classList.add('is-loaded');
+  }
+
+  function ensureDelegatedImageListeners() {
+    if (prDelegatedImgListenersBound) return;
+    prDelegatedImgListenersBound = true;
+    document.addEventListener('load', (ev) => {
+      const img = ev.target;
+      if (img && img.tagName === 'IMG' && img.dataset.prBound === '1') {
+        markPrImageLoaded(img);
+      }
+    }, true);
+    document.addEventListener('error', (ev) => {
+      const img = ev.target;
+      if (img && img.tagName === 'IMG' && img.dataset.prBound === '1') {
+        handlePrImageError(img);
+      }
+    }, true);
+  }
+
   function bindFallbackImages(rootEl) {
     if (!rootEl) return;
+    ensureDelegatedImageListeners();
     rootEl.querySelectorAll('img').forEach((img) => {
-      if (img.dataset.prBound) return;
+      if (img.dataset.prBound === '1') return;
       img.dataset.prBound = '1';
-      const fallbackQueue = String(img.dataset.fallbacks || '')
-        .split('|')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const fallbackMode = String(img.dataset.fallbackMode || '');
-      const markLoaded = () => {
-        if (img.naturalWidth > 0) {
-          img.classList.add('is-loaded');
-        }
-      };
-      const handleBroken = () => {
-        const nextUrl = fallbackQueue.shift();
-        if (nextUrl && img.getAttribute('src') !== nextUrl) {
-          img.src = nextUrl;
-          return;
-        }
-        if (fallbackMode === 'emblem') {
-          img.classList.remove('is-loaded');
-          img.style.display = 'none';
-          return;
-        }
-        const curSrc = img.getAttribute('src') || '';
-        if (curSrc && curSrc !== FALLBACK_POSTER_SVG) {
-          img.src = FALLBACK_POSTER_SVG;
-        }
-        img.classList.add('is-loaded');
-      };
-      img.addEventListener('load', markLoaded);
-      img.addEventListener('error', handleBroken);
       if (img.complete) {
         if (img.naturalWidth > 0) {
-          markLoaded();
+          markPrImageLoaded(img);
         } else {
-          handleBroken();
+          handlePrImageError(img);
         }
       }
     });
+  }
+
+  function renderCardsInBatches(grid, items, cardOpts = {}, { append = false, batchSize = 18 } = {}) {
+    if (!grid) return;
+    const token = (Number(grid._prBatchToken || 0) + 1);
+    grid._prBatchToken = token;
+    if (!append) grid.textContent = '';
+    if (!Array.isArray(items) || !items.length) return;
+
+    const mountSlice = (startIdx) => {
+      if (grid._prBatchToken !== token) return;
+      const slice = items.slice(startIdx, startIdx + batchSize);
+      if (!slice.length) return;
+      const tmp = document.createElement('div');
+      tmp.innerHTML = slice.map((it) => buildMediaCardHtml(it, cardOpts)).join('');
+      const frag = document.createDocumentFragment();
+      while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+      grid.appendChild(frag);
+      bindFallbackImages(grid);
+      const nextIdx = startIdx + slice.length;
+      if (nextIdx < items.length) {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => mountSlice(nextIdx));
+        } else {
+          setTimeout(() => mountSlice(nextIdx), 16);
+        }
+      }
+    };
+    mountSlice(0);
   }
 
   let toastTimer = null;
@@ -1267,7 +1317,7 @@
       };
       const ms = Math.max(3, Math.min(20, Number(pb.intervalSec || 5))) * 1000;
       pb.timer = setInterval(() => {
-        if (!pb.paused && !document.hidden && !$('prHomeView')?.classList.contains('pr-hidden')) {
+        if (!pb.paused && !document.hidden && !$('prHomeView')?.classList.contains('pr-hidden') && (window.scrollY || 0) <= 650) {
           showSlide(pb.activeIdx + 1);
         }
       }, ms);
@@ -1275,8 +1325,21 @@
       dots.classList.add('pr-hidden');
     }
 
-    stage.onpointerdown = () => { pb.paused = true; };
-    stage.onpointerup = () => { setTimeout(() => { pb.paused = false; }, 3500); };
+    if (pb.resumeTimer) {
+      clearTimeout(pb.resumeTimer);
+      pb.resumeTimer = null;
+    }
+    stage.onpointerdown = () => {
+      pb.paused = true;
+      if (pb.resumeTimer) {
+        clearTimeout(pb.resumeTimer);
+        pb.resumeTimer = null;
+      }
+    };
+    stage.onpointerup = () => {
+      if (pb.resumeTimer) clearTimeout(pb.resumeTimer);
+      pb.resumeTimer = setTimeout(() => { pb.paused = false; pb.resumeTimer = null; }, 3500);
+    };
     showSlide(0);
   }
 
@@ -1743,13 +1806,9 @@
         `;
       }
     } else if (append) {
-      const tmp = document.createElement('div');
-      tmp.innerHTML = items.map((it) => buildMediaCardHtml(it, cardOpts)).join('');
-      const frag = document.createDocumentFragment();
-      while (tmp.firstChild) frag.appendChild(tmp.firstChild);
-      grid.appendChild(frag);
+      renderCardsInBatches(grid, items, cardOpts, { append: true, batchSize: 18 });
     } else if (!isIdentical) {
-      grid.innerHTML = nextItems.map((it) => buildMediaCardHtml(it, cardOpts)).join('');
+      renderCardsInBatches(grid, nextItems, cardOpts, { append: false, batchSize: 18 });
     }
     bindFallbackImages(grid);
     $('prBrowseMoreWrap')?.classList.toggle('pr-hidden', !state.browseCtx.hasMore);
@@ -2002,8 +2061,7 @@
         grid.innerHTML = `<div class="pr-empty-note">لا توجد نتائج مطابقة لـ «${esc(q)}». جرّب كتابة جزء من الاسم أو نطقه بالعربية أو الإنجليزية.</div>`;
         return;
       }
-      grid.innerHTML = items.map((it) => buildMediaCardHtml(it)).join('');
-      bindFallbackImages(grid);
+      renderCardsInBatches(grid, items, {}, { append: false, batchSize: 18 });
     } catch (err) {
       if (err && err.name === 'AbortError') return;
       if (hintEl) {
@@ -3781,9 +3839,18 @@
       }
     };
 
+    let lastFocusRefreshAt = 0;
+    const maybeRefreshOnResume = () => {
+      if (document.hidden || isAnyMediaPlayerOpen()) return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < 15000) return;
+      lastFocusRefreshAt = now;
+      refreshHomeFeedsIfCacheBumped();
+    };
+
     document.addEventListener('visibilitychange', () => {
       if (isAnyMediaPlayerOpen()) return;
-      if (!document.hidden) refreshHomeFeedsIfCacheBumped();
+      if (!document.hidden) maybeRefreshOnResume();
     });
 
     window.addEventListener('pageshow', () => {
@@ -3791,14 +3858,13 @@
     });
 
     window.addEventListener('focus', () => {
-      if (isAnyMediaPlayerOpen()) return;
-      refreshHomeFeedsIfCacheBumped();
+      maybeRefreshOnResume();
     });
 
     state.cachePollTimer = setInterval(() => {
       if (document.hidden || isAnyMediaPlayerOpen()) return;
       refreshHomeFeedsIfCacheBumped();
-    }, 45000);
+    }, 60000);
 
     state.annPollTimer = setInterval(async () => {
       if (document.hidden || isAnyMediaPlayerOpen()) return;
@@ -3808,7 +3874,7 @@
           enqueueAnnouncements(activeRes.announcements);
         }
       } catch (_e) {}
-    }, 60000);
+    }, 90000);
   }
 
   window.AlkamelPrismTheme = {

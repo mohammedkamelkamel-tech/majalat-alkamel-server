@@ -5669,6 +5669,20 @@
     applyPosterScopeSelection(browseVal, { closePanel: true, triggerSummary: true });
   }
 
+  let posterScopeBranchAbort = null;
+  let posterScopeTreeAbort = null;
+
+  function abortPendingPosterScopeRequests() {
+    if (posterScopeBranchAbort) {
+      try { posterScopeBranchAbort.abort(); } catch (_e) {}
+      posterScopeBranchAbort = null;
+    }
+    if (posterScopeTreeAbort) {
+      try { posterScopeTreeAbort.abort(); } catch (_e) {}
+      posterScopeTreeAbort = null;
+    }
+  }
+
   async function drillIntoPosterScopeNode(nodeValue) {
     const val = String(nodeValue || '').trim();
     if (!val || val === 'all') {
@@ -5683,6 +5697,11 @@
     const node = nodeByValue.get(val);
     if (!node) return;
 
+    if (posterScopeBranchAbort) {
+      try { posterScopeBranchAbort.abort(); } catch (_e) {}
+      posterScopeBranchAbort = null;
+    }
+
     state.posterScopeBrowseParent = val;
     renderPosterScopeDrilldownList();
     const listEl = document.getElementById('pfScopeList');
@@ -5696,6 +5715,8 @@
     );
     if (!needsLazyLoad) return;
 
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    posterScopeBranchAbort = controller;
     state._posterScopeLoadingParent = val;
     renderPosterScopeDrilldownList();
     try {
@@ -5707,7 +5728,12 @@
       } else if (node.sectionId) {
         qs.set('sectionId', String(node.sectionId));
       }
-      const res = await api(`/api/admin/posters/scope-tree?${qs.toString()}`, { timeoutMs: 12000 });
+      const res = await api(`/api/admin/posters/scope-tree?${qs.toString()}`, {
+        timeoutMs: 12000,
+        signal: controller ? controller.signal : undefined
+      });
+      if (controller && controller.signal.aborted) return;
+      if (posterScopeBranchAbort === controller) posterScopeBranchAbort = null;
       const fetchedNodes = normalizePosterScopeNodes(res.nodes || []);
       state._posterScopeFetchedBranchMap[val] = true;
       const existing = getCachedPosterScopeTree();
@@ -5728,6 +5754,8 @@
       persistPosterScopeTreeCache(merged);
       syncHiddenPosterScopeSelectOptions(merged, ensurePosterScopePickerState().selectedNodeId);
     } catch (err) {
+      if (posterScopeBranchAbort === controller) posterScopeBranchAbort = null;
+      if ((controller && controller.signal.aborted) || (err && err.name === 'AbortError')) return;
       toast(err.message || 'تعذّر فحص المجلدات الفرعية لهذا المستوى.', 'err');
     } finally {
       if (state._posterScopeLoadingParent === val) {
@@ -6015,9 +6043,20 @@
       false
     );
 
+    if (posterScopeTreeAbort) {
+      try { posterScopeTreeAbort.abort(); } catch (_e) {}
+      posterScopeTreeAbort = null;
+    }
+    const treeController = typeof AbortController === 'function' ? new AbortController() : null;
+    posterScopeTreeAbort = treeController;
+
     try {
-      const res = await api('/api/admin/posters/scope-tree?maxDepth=5', { timeoutMs: 12000 });
-      if (reqId !== posterFetchSectionsReqSeq) return state.posterScopeTreeCache || cached;
+      const res = await api('/api/admin/posters/scope-tree?maxDepth=5', {
+        timeoutMs: 12000,
+        signal: treeController ? treeController.signal : undefined
+      });
+      if (posterScopeTreeAbort === treeController) posterScopeTreeAbort = null;
+      if (reqId !== posterFetchSectionsReqSeq || (treeController && treeController.signal.aborted)) return state.posterScopeTreeCache || cached;
       const freshNodes = persistPosterScopeTreeCache(res.nodes || []);
       // Keep sectionOptionsCache synced too
       const sectionOnly = freshNodes.filter((n) => n.nodeType === 'section');
@@ -6033,7 +6072,8 @@
       );
       return freshNodes;
     } catch (err) {
-      if (reqId !== posterFetchSectionsReqSeq) return cached;
+      if (posterScopeTreeAbort === treeController) posterScopeTreeAbort = null;
+      if (reqId !== posterFetchSectionsReqSeq || (treeController && treeController.signal.aborted) || (err && err.name === 'AbortError')) return cached;
       // Graceful fallback to lightweight /api/admin/sections/options or local cache without emptying dropdown
       try {
         const liteRes = await api('/api/admin/sections/options', { timeoutMs: 10000 });
@@ -9065,6 +9105,7 @@
     state.dashboardData = null;
     state.permOptionsCache = null;
     state.notificationsOverview = null;
+    try { window.AlkamelAdminReports?.clearStatsCache?.(); } catch (_e) {}
     if (restoreRes) {
       if (restoreRes.notificationStats) {
         syncNotificationAdminCountersUi(restoreRes.notificationStats);
@@ -9592,8 +9633,10 @@
   function openModal(id) { document.getElementById(id).classList.add('show'); }
   function closeModal(id) {
     document.getElementById(id).classList.remove('show');
-    if (id === 'posterFetchModal' && typeof setPosterScopeDropdownOpen === 'function') {
-      setPosterScopeDropdownOpen(false);
+    if (id === 'posterFetchModal') {
+      if (typeof setPosterScopeDropdownOpen === 'function') setPosterScopeDropdownOpen(false);
+      if (typeof abortPendingPosterScopeRequests === 'function') abortPendingPosterScopeRequests();
+      if (typeof abortPendingPosterFetchSummary === 'function') abortPendingPosterFetchSummary();
     }
   }
 

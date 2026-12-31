@@ -93,6 +93,7 @@ async function run() {
     skipPidFile: true,
     skipConfigFileSave: true,
     preserveDbNetworkSettings: true,
+    startupSyncDelayMs: 50,
     dbPath: tmpDbPath,
     backupsDir: tmpBackupsDir
   });
@@ -110,10 +111,11 @@ async function run() {
     );
     const health = JSON.parse(healthRes.body);
     assert.strictEqual(health.ok, true);
+    assert.strictEqual(health.ready, true);
     assert.strictEqual(health.app, 'استراحة الكامل');
     assert.strictEqual(health.serverHost, '10.10.10.10');
     assert.strictEqual(health.databaseReady, true);
-    console.log(`[OK] /api/health -> ${health.app} (${health.serverHost}, UTF-8 JSON, DB ready)`);
+    console.log(`[OK] /api/health -> ${health.app} (${health.serverHost}, UTF-8 JSON, DB ready, boot=${health.startupDurationMs}ms)`);
 
     // 2. Live Status Page (/status) & Detailed Status API (/api/status)
     const statusPageRes = await httpRequest(port, '/status');
@@ -144,6 +146,13 @@ async function run() {
     assert.strictEqual((await httpRequest(port, '/admin')).status, 200);
     assert.strictEqual((await httpRequest(port, '/admin/sections')).status, 200);
     console.log('[OK] UI HTML, CSS, JS, /status, /admin, /admin/sections verified');
+
+    // Wait briefly for the deferred post-listen background startup scan to complete
+    for (let w = 0; w < 60; w++) {
+      const hWait = JSON.parse((await httpRequest(port, '/api/health')).body);
+      if (hWait.startupSyncStatus === 'completed') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
 
     // 4. Find indexed test media items via live Search API (Arabic UTF-8 query)
     const searchRes = await httpRequest(port, `/api/library/browse?q=${encodeURIComponent('اختبار التقديم')}`);

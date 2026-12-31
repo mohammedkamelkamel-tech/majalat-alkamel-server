@@ -329,6 +329,13 @@ const serverRuntime = {
   backgroundRelinkSections: new Set(),
   browseRelinkCooldown: new Map(),
   scanTimer: null,
+  scanBackoffTimer: null,
+  startupSyncTimer: null,
+  startupSyncRunning: false,
+  startupSyncStatus: 'idle',
+  startupDurationMs: 0,
+  isClosing: false,
+  periodicScanRunning: false,
   lastSyncSummary: null,
   configuredHost: CONFIGURED_HOST,
   bindHost: HOST,
@@ -341,6 +348,14 @@ const serverRuntime = {
   restoreInProgress: false,
   activeRestoreJobId: '',
   activeRestoreToken: '',
+  perf: {
+    samples: new Float64Array(128),
+    index: 0,
+    count: 0,
+    totalRequests: 0,
+    slowRequests: 0,
+    lastResponseTimeMs: 0
+  },
   postRestoreSyncState: {
     active: false,
     status: 'idle',
@@ -360,6 +375,92 @@ const serverRuntime = {
     error: ''
   }
 };
+
+function recordApiResponseTime(durationMs) {
+  const ms = Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : 0;
+  const p = serverRuntime.perf;
+  p.samples[p.index] = ms;
+  p.index = (p.index + 1) % p.samples.length;
+  if (p.count < p.samples.length) p.count += 1;
+  p.totalRequests += 1;
+  p.lastResponseTimeMs = Number(ms.toFixed(1));
+  if (ms >= 400) p.slowRequests += 1;
+}
+
+function getActiveBackgroundTasksSummary() {
+  const diskScan = (serverRuntime.syncInProgress || serverRuntime.periodicScanRunning || serverRuntime.startupSyncRunning) ? 1 : 0;
+  const postRestoreSync = serverRuntime.postRestoreSyncState && serverRuntime.postRestoreSyncState.active ? 1 : 0;
+  const posterFetch = (typeof activePosterFetchJobId === 'string' && activePosterFetchJobId) ? 1 : 0;
+  const restore = serverRuntime.restoreInProgress ? 1 : 0;
+  const sectionRelink = serverRuntime.backgroundRelinkSections ? serverRuntime.backgroundRelinkSections.size : 0;
+  const total = diskScan + postRestoreSync + posterFetch + restore + sectionRelink;
+  return {
+    total,
+    diskScan,
+    postRestoreSync,
+    posterFetch,
+    restore,
+    sectionRelink,
+    activeStreams: serverRuntime.activeStreams,
+    activePortalRequests: serverRuntime.activePortalRequests,
+    concurrencyCaps: {
+      diskScan: 1,
+      posterFetch: 1,
+      sectionSync: 1
+    }
+  };
+}
+
+function getPerformanceMetricsSummary() {
+  const p = serverRuntime.perf;
+  const n = p.count;
+  let avgMs = 0;
+  let p95Ms = 0;
+  if (n > 0) {
+    let sum = 0;
+    const arr = new Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const v = p.samples[i];
+      sum += v;
+      arr[i] = v;
+    }
+    avgMs = Number((sum / n).toFixed(1));
+    arr.sort((a, b) => a - b);
+    p95Ms = Number(arr[Math.min(n - 1, Math.floor(n * 0.95))].toFixed(1));
+  }
+  const mem = process.memoryUsage();
+  const activeTasks = getActiveBackgroundTasksSummary();
+  return {
+    avgResponseTimeMs: avgMs,
+    p95ResponseTimeMs: p95Ms,
+    lastResponseTimeMs: p.lastResponseTimeMs,
+    requestsSampled: p.totalRequests,
+    slowRequests: p.slowRequests,
+    activeTasks,
+    memoryRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
+    memoryHeapUsedMb: Number((mem.heapUsed / (1024 * 1024)).toFixed(1)),
+    cacheEntries: {
+      queryCache: typeof queryCacheStore !== 'undefined' ? queryCacheStore.size : 0,
+      fsExistsCache: typeof fsExistsCache !== 'undefined' ? fsExistsCache.size : 0,
+      posterFingerprintCache: typeof posterFingerprintCache !== 'undefined' ? posterFingerprintCache.size : 0
+    }
+  };
+}
+
+function logPerformanceSnapshot(reason = 'status') {
+  try {
+    const perf = getPerformanceMetricsSummary();
+    logger.info('ملخص أداء السيرفر', {
+      reason,
+      avgResponseTimeMs: perf.avgResponseTimeMs,
+      p95ResponseTimeMs: perf.p95ResponseTimeMs,
+      activeTasks: perf.activeTasks.total,
+      activeStreams: perf.activeTasks.activeStreams,
+      memoryRssMb: perf.memoryRssMb,
+      memoryHeapUsedMb: perf.memoryHeapUsedMb
+    });
+  } catch (_e) { /* ignore */ }
+}
 
 function getBackupDiscoveryDirs() {
   const extras = [];
@@ -3640,6 +3741,14 @@ app.use((req, res, next) => {
 });
 app.use((req, res, next) => {
   const reqPath = String(req.path || '');
+  const isApiReq = reqPath.startsWith('/api/');
+  const startHr = isApiReq && typeof process.hrtime?.bigint === 'function' ? process.hrtime.bigint() : null;
+  if (startHr !== null) {
+    res.once('finish', () => {
+      const elapsedMs = Number(process.hrtime.bigint() - startHr) / 1e6;
+      recordApiResponseTime(elapsedMs);
+    });
+  }
   // Track active subscriber browsing/streaming so background jobs automatically yield CPU & I/O
   const isPortalUserTraffic =
     reqPath.startsWith('/api/library/') ||
@@ -3658,8 +3767,8 @@ app.use((req, res, next) => {
       serverRuntime.activePortalRequests = Math.max(0, serverRuntime.activePortalRequests - 1);
       serverRuntime.lastPortalActivityAt = Date.now();
     };
-    res.on('finish', release);
-    res.on('close', release);
+    res.once('finish', release);
+    res.once('close', release);
   }
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
     const isPerUserOrTelemetry =
@@ -3672,7 +3781,7 @@ app.use((req, res, next) => {
       /^\/api\/library\/section\/\d+\/view$/i.test(reqPath) ||
       /^\/api\/live\/\d+\/view$/i.test(reqPath) ||
       /^\/api\/announcements\/\d+\/track$/i.test(reqPath);
-    res.on('finish', () => {
+    res.once('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
         if (isPerUserOrTelemetry) {
           if (/^\/api\/(library\/(item|section)|live)\/\d+\/view$/i.test(reqPath)) {
@@ -3867,8 +3976,13 @@ app.use(express.static(PUBLIC_DIR, {
   dotfiles: 'deny',
   etag: true,
   setHeaders: (res, filePath) => {
-    if (filePath.endsWith('.html')) {
+    const lower = String(filePath || '').toLowerCase();
+    if (lower.endsWith('.html') || lower.endsWith('.htm')) {
       res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    } else if (/\.(png|jpe?g|webp|gif|svg|ico|woff2?|ttf)$/i.test(lower)) {
+      res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+    } else if (/\.(css|js)$/i.test(lower)) {
+      res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
     }
   }
 }));
@@ -3877,10 +3991,13 @@ app.use(express.static(PUBLIC_DIR, {
 // 8. Health, Live Status Page, Config & Public Library APIs
 // ============================================================================
 app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const serverHost = getConfiguredHost();
   const configuredUrl = formatServerUrl(serverHost, serverRuntime.port);
+  const perf = getPerformanceMetricsSummary();
   res.json({
     ok: true,
+    ready: Boolean(db) && !serverRuntime.isClosing,
     status: 'running',
     app: APP_CONFIG.app.name,
     version: db ? getSetting(db, 'system_version', APP_CONFIG.app.version) : APP_CONFIG.app.version,
@@ -3894,9 +4011,17 @@ app.get('/api/health', (_req, res) => {
     statusUrl: `${configuredUrl}/status`,
     adminUrl: `${configuredUrl}/admin`,
     databaseReady: Boolean(db),
+    startupDurationMs: serverRuntime.startupDurationMs,
+    startupSyncStatus: serverRuntime.startupSyncStatus,
     activeConnections: serverRuntime.activeConnections,
     activeStreams: serverRuntime.activeStreams,
-    uptimeSeconds: Math.floor((Date.now() - serverRuntime.startedAtMs) / 1000)
+    uptimeSeconds: Math.floor((Date.now() - serverRuntime.startedAtMs) / 1000),
+    performance: {
+      avgResponseTimeMs: perf.avgResponseTimeMs,
+      p95ResponseTimeMs: perf.p95ResponseTimeMs,
+      activeTasks: perf.activeTasks.total,
+      memoryRssMb: perf.memoryRssMb
+    }
   });
 });
 
@@ -3905,20 +4030,28 @@ app.get('/api/status', (_req, res) => {
   const configuredUrl = formatServerUrl(serverHost, serverRuntime.port);
   const mem = process.memoryUsage();
   const dbSizeBytes = fs.existsSync(activeDbPath) ? fs.statSync(activeDbPath).size : 0;
+  const perf = getPerformanceMetricsSummary();
 
-  let counts = { sections: 0, movies: 0, folders: 0, videos: 0, audios: 0, articles: 0, downloads: 0, liveChannels: 0 };
-  if (db) {
-    try {
-      counts.sections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE is_hidden = 0').get()?.cnt || 0);
-      counts.movies = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'movie' AND is_hidden = 0").get()?.cnt || 0);
-      counts.folders = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'folder' AND is_hidden = 0").get()?.cnt || 0);
-      counts.videos = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'video' AND is_hidden = 0").get()?.cnt || 0);
-      counts.audios = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'audio' AND is_hidden = 0").get()?.cnt || 0);
-      counts.articles = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'article' AND is_hidden = 0").get()?.cnt || 0);
-      counts.downloads = Number(db.prepare("SELECT COUNT(*) AS cnt FROM library_items WHERE item_type = 'download' AND is_hidden = 0").get()?.cnt || 0);
-      counts.liveChannels = Number(db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get()?.cnt || 0);
-    } catch (_e) { /* ignore */ }
-  }
+  const counts = db
+    ? getCachedQuery('status_counts', () => {
+        const out = { sections: 0, movies: 0, folders: 0, videos: 0, audios: 0, articles: 0, downloads: 0, liveChannels: 0 };
+        try {
+          out.sections = Number(db.prepare('SELECT COUNT(*) AS cnt FROM sections WHERE is_hidden = 0').get()?.cnt || 0);
+          out.liveChannels = Number(db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get()?.cnt || 0);
+          const grouped = db.prepare('SELECT item_type, COUNT(*) AS cnt FROM library_items WHERE is_hidden = 0 GROUP BY item_type').all();
+          for (const row of grouped) {
+            const c = Number(row.cnt || 0);
+            if (row.item_type === 'movie') out.movies = c;
+            else if (row.item_type === 'folder') out.folders = c;
+            else if (row.item_type === 'video') out.videos = c;
+            else if (row.item_type === 'audio') out.audios = c;
+            else if (row.item_type === 'article') out.articles = c;
+            else if (row.item_type === 'download') out.downloads = c;
+          }
+        } catch (_e) { /* ignore */ }
+        return out;
+      }, 10000)
+    : { sections: 0, movies: 0, folders: 0, videos: 0, audios: 0, articles: 0, downloads: 0, liveChannels: 0 };
 
   res.json({
     ok: true,
@@ -3949,6 +4082,7 @@ app.get('/api/status', (_req, res) => {
       activeStreams: serverRuntime.activeStreams,
       recentUniqueDevices: getRecentActiveClientsCount()
     },
+    performance: perf,
     capabilities: {
       utf8ArabicJson: true,
       httpRangeRequests: true,
@@ -3973,6 +4107,8 @@ app.get('/api/status', (_req, res) => {
       databaseSizeBytes: dbSizeBytes,
       databaseSizeFormatted: formatFileSize(dbSizeBytes) || '0 B',
       libraryCounts: counts,
+      startupDurationMs: serverRuntime.startupDurationMs,
+      startupSyncStatus: serverRuntime.startupSyncStatus,
       lastSyncSummary: serverRuntime.lastSyncSummary
     },
     logs: logger.getLogStats()
@@ -5143,6 +5279,10 @@ app.get('/api/library/browse', (req, res) => {
         const relinkKey = `section:${secId}`;
         const lastAttempt = Number(serverRuntime.browseRelinkCooldown.get(relinkKey) || 0);
         if (pathsChanged || Date.now() - lastAttempt > 10000) {
+          if (serverRuntime.browseRelinkCooldown.size >= 400) {
+            const oldestKey = serverRuntime.browseRelinkCooldown.keys().next().value;
+            if (oldestKey !== undefined) serverRuntime.browseRelinkCooldown.delete(oldestKey);
+          }
           serverRuntime.browseRelinkCooldown.set(relinkKey, Date.now());
           let totalRootEntries = 0;
           hasExistingDiskRoot = false;
@@ -7009,38 +7149,63 @@ app.get('/api/admin/dashboard', requireAdminAuth, (_req, res) => {
   const serverHost = getConfiguredHost();
   const primaryLanUrl = getPrimaryServerUrl();
 
-  const secStats = db.prepare(`
-    SELECT
-      COUNT(*) AS totalSections,
-      SUM(CASE WHEN parent_id IS NULL THEN 1 ELSE 0 END) AS mainSections,
-      COALESCE(SUM(views), 0) AS sectionViews
-    FROM sections
-  `).get();
+  const cachedAgg = getCachedQuery('admin_dashboard_stats', () => {
+    const secStats = db.prepare(`
+      SELECT
+        COUNT(*) AS totalSections,
+        SUM(CASE WHEN parent_id IS NULL THEN 1 ELSE 0 END) AS mainSections,
+        COALESCE(SUM(views), 0) AS sectionViews
+      FROM sections
+    `).get();
 
-  const itemStats = db.prepare(`
-    SELECT
-      COUNT(*) AS totalItems,
-      SUM(CASE WHEN item_type = 'movie' THEN 1 ELSE 0 END) AS totalMovies,
-      SUM(CASE WHEN item_type = 'folder' THEN 1 ELSE 0 END) AS totalFolders,
-      SUM(CASE WHEN item_type = 'video' THEN 1 ELSE 0 END) AS totalVideos,
-      SUM(CASE WHEN item_type = 'download' THEN 1 ELSE 0 END) AS totalDownloads,
-      SUM(CASE WHEN source_type = 'manual' THEN 1 ELSE 0 END) AS manualItems,
-      SUM(CASE WHEN is_featured = 1 THEN 1 ELSE 0 END) AS featuredItems,
-      SUM(CASE WHEN is_exclusive = 1 THEN 1 ELSE 0 END) AS exclusiveItems,
-      COALESCE(SUM(views), 0) AS itemViews
-    FROM library_items
-  `).get();
+    const itemStats = db.prepare(`
+      SELECT
+        COUNT(*) AS totalItems,
+        SUM(CASE WHEN item_type = 'movie' THEN 1 ELSE 0 END) AS totalMovies,
+        SUM(CASE WHEN item_type = 'folder' THEN 1 ELSE 0 END) AS totalFolders,
+        SUM(CASE WHEN item_type = 'video' THEN 1 ELSE 0 END) AS totalVideos,
+        SUM(CASE WHEN item_type = 'download' THEN 1 ELSE 0 END) AS totalDownloads,
+        SUM(CASE WHEN source_type = 'manual' THEN 1 ELSE 0 END) AS manualItems,
+        SUM(CASE WHEN is_featured = 1 THEN 1 ELSE 0 END) AS featuredItems,
+        SUM(CASE WHEN is_exclusive = 1 THEN 1 ELSE 0 END) AS exclusiveItems,
+        COALESCE(SUM(views), 0) AS itemViews
+      FROM library_items
+    `).get();
 
-  const liveCnt = db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get();
-  const pendingReq = db.prepare("SELECT COUNT(*) AS cnt FROM subscriber_requests WHERE status = 'pending'").get();
-  const openReports = db.prepare("SELECT COUNT(*) AS cnt FROM subscriber_reports WHERE status = 'open'").get();
-  const unreadMsgs = db.prepare('SELECT COUNT(*) AS cnt FROM subscriber_messages WHERE is_read = 0').get();
-  const scanErrCnt = db.prepare('SELECT COUNT(*) AS cnt FROM scan_errors').get();
-  const recentNews = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 3').all();
-  const recentLogs = db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 8').all();
+    const liveCnt = db.prepare('SELECT COUNT(*) AS cnt FROM live_channels WHERE is_active = 1').get();
+    const pendingReq = db.prepare("SELECT COUNT(*) AS cnt FROM subscriber_requests WHERE status = 'pending'").get();
+    const openReports = db.prepare("SELECT COUNT(*) AS cnt FROM subscriber_reports WHERE status = 'open'").get();
+    const unreadMsgs = db.prepare('SELECT COUNT(*) AS cnt FROM subscriber_messages WHERE is_read = 0').get();
+    const scanErrCnt = db.prepare('SELECT COUNT(*) AS cnt FROM scan_errors').get();
+    const recentNews = db.prepare('SELECT * FROM news_items WHERE is_active = 1 ORDER BY id DESC LIMIT 3').all();
+    const recentLogs = db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 8').all();
+    return {
+      stats: {
+        totalSections: Number(secStats?.totalSections || 0),
+        mainSections: Number(secStats?.mainSections || 0),
+        totalItems: Number(itemStats?.totalItems || 0),
+        totalMovies: Number(itemStats?.totalMovies || 0),
+        totalFolders: Number(itemStats?.totalFolders || 0),
+        totalVideos: Number(itemStats?.totalVideos || 0),
+        totalDownloads: Number(itemStats?.totalDownloads || 0),
+        manualItems: Number(itemStats?.manualItems || 0),
+        featuredItems: Number(itemStats?.featuredItems || 0),
+        exclusiveItems: Number(itemStats?.exclusiveItems || 0),
+        totalViews: Number(secStats?.sectionViews || 0) + Number(itemStats?.itemViews || 0),
+        liveChannels: Number(liveCnt?.cnt || 0),
+        pendingRequests: Number(pendingReq?.cnt || 0),
+        openReports: Number(openReports?.cnt || 0),
+        unreadMessages: Number(unreadMsgs?.cnt || 0),
+        scanErrors: Number(scanErrCnt?.cnt || 0)
+      },
+      recentNews,
+      recentLogs
+    };
+  }, 8000);
 
   const dbSizeBytes = fs.existsSync(activeDbPath) ? fs.statSync(activeDbPath).size : 0;
   const mem = process.memoryUsage();
+  const perf = getPerformanceMetricsSummary();
 
   res.json({
     primaryLanUrl,
@@ -7068,26 +7233,10 @@ app.get('/api/admin/dashboard', requireAdminAuth, (_req, res) => {
     version: getSetting(db, 'system_version', '2.0.0'),
     instanceKey: getSetting(db, 'instance_key', ''),
     lastSyncSummary: serverRuntime.lastSyncSummary,
-    stats: {
-      totalSections: Number(secStats?.totalSections || 0),
-      mainSections: Number(secStats?.mainSections || 0),
-      totalItems: Number(itemStats?.totalItems || 0),
-      totalMovies: Number(itemStats?.totalMovies || 0),
-      totalFolders: Number(itemStats?.totalFolders || 0),
-      totalVideos: Number(itemStats?.totalVideos || 0),
-      totalDownloads: Number(itemStats?.totalDownloads || 0),
-      manualItems: Number(itemStats?.manualItems || 0),
-      featuredItems: Number(itemStats?.featuredItems || 0),
-      exclusiveItems: Number(itemStats?.exclusiveItems || 0),
-      totalViews: Number(secStats?.sectionViews || 0) + Number(itemStats?.itemViews || 0),
-      liveChannels: Number(liveCnt?.cnt || 0),
-      pendingRequests: Number(pendingReq?.cnt || 0),
-      openReports: Number(openReports?.cnt || 0),
-      unreadMessages: Number(unreadMsgs?.cnt || 0),
-      scanErrors: Number(scanErrCnt?.cnt || 0)
-    },
-    recentNews,
-    recentLogs,
+    performance: perf,
+    stats: cachedAgg.stats,
+    recentNews: cachedAgg.recentNews,
+    recentLogs: cachedAgg.recentLogs,
     postRestoreSyncStatus: serverRuntime.postRestoreSyncState
   });
 });
@@ -8888,10 +9037,12 @@ function setRestoreJobProgress(jobId, payload) {
     ownerToken: payload.ownerToken !== undefined ? String(payload.ownerToken || '') : String(prev.ownerToken || ''),
     updatedAtMs: now
   });
-  // Prune stale job entries (> 10 minutes)
-  if (restoreProgressJobs.size > 30) {
+  // Prune stale job entries (> 10 minutes) and cap map to 10 entries to bound memory
+  if (restoreProgressJobs.size > 10) {
     for (const [k, v] of restoreProgressJobs.entries()) {
-      if (now - Number(v.updatedAtMs || 0) > 10 * 60 * 1000) restoreProgressJobs.delete(k);
+      if (k !== serverRuntime.activeRestoreJobId && (now - Number(v.updatedAtMs || 0) > 10 * 60 * 1000 || restoreProgressJobs.size > 10)) {
+        restoreProgressJobs.delete(k);
+      }
     }
   }
 }
@@ -10270,9 +10421,14 @@ const posterFetchJobs = new Map();
 let activePosterFetchJobId = '';
 
 function prunePosterFetchJobs() {
-  if (posterFetchJobs.size <= 25) return;
+  for (const [k, job] of posterFetchJobs.entries()) {
+    if (k !== activePosterFetchJobId && job && job.done && Array.isArray(job.logs) && job.logs.length > 40) {
+      job.logs = job.logs.slice(0, 40);
+    }
+  }
+  if (posterFetchJobs.size <= 10) return;
   const keys = Array.from(posterFetchJobs.keys());
-  for (const k of keys.slice(0, keys.length - 25)) {
+  for (const k of keys.slice(0, keys.length - 10)) {
     if (k !== activePosterFetchJobId) posterFetchJobs.delete(k);
   }
 }
@@ -10343,7 +10499,10 @@ function inspectPosterFileFast(filePath) {
     } finally {
       fs.closeSync(fd);
     }
-    if (posterFingerprintCache.size > 6000) posterFingerprintCache.clear();
+    if (posterFingerprintCache.size >= 2500) {
+      const oldestKey = posterFingerprintCache.keys().next().value;
+      if (oldestKey !== undefined) posterFingerprintCache.delete(oldestKey);
+    }
     posterFingerprintCache.set(cacheKey, res);
     return res;
   } catch (_e) {
@@ -13686,17 +13845,45 @@ function configurePeriodicScan(intervalMinutes) {
     clearInterval(serverRuntime.scanTimer);
     serverRuntime.scanTimer = null;
   }
-  const mins = Math.max(0, Number.parseInt(intervalMinutes || '0', 10) || 0);
+  if (serverRuntime.scanBackoffTimer) {
+    clearTimeout(serverRuntime.scanBackoffTimer);
+    serverRuntime.scanBackoffTimer = null;
+  }
+  const rawMins = Math.max(0, Number.parseInt(intervalMinutes || '0', 10) || 0);
+  const mins = rawMins > 0 ? Math.max(5, rawMins) : 0;
   if (mins > 0) {
-    serverRuntime.scanTimer = setInterval(() => {
-      try {
-        serverRuntime.lastSyncSummary = syncAllAutoSections(db, { logger });
-        logger.info('اكتمال الفحص الدوري التلقائي', serverRuntime.lastSyncSummary);
-      } catch (err) {
-        logger.error('خطأ أثناء الفحص الدوري التلقائي', err);
-        console.error('[AUTO-SCAN ERROR]', err.message);
+    const runCalmPeriodicScan = (attempt = 0) => {
+      if (!db || serverRuntime.restoreInProgress || serverRuntime.syncInProgress || serverRuntime.periodicScanRunning || serverRuntime.postRestoreSyncState?.active || activePosterFetchJobId) {
+        return;
       }
-    }, mins * 60 * 1000);
+      // Yield CPU & disk I/O with polite backoff whenever subscribers are streaming or actively browsing
+      if ((serverRuntime.activeStreams > 0 || serverRuntime.activePortalRequests > 0) && attempt < 3) {
+        const delayMs = 30000 * (attempt + 1);
+        serverRuntime.scanBackoffTimer = setTimeout(() => {
+          serverRuntime.scanBackoffTimer = null;
+          runCalmPeriodicScan(attempt + 1);
+        }, delayMs);
+        if (typeof serverRuntime.scanBackoffTimer.unref === 'function') serverRuntime.scanBackoffTimer.unref();
+        return;
+      }
+      serverRuntime.periodicScanRunning = true;
+      Promise.resolve()
+        .then(() => syncAllAutoSectionsAsync(db, { logger }))
+        .then((summary) => {
+          serverRuntime.lastSyncSummary = summary;
+          invalidateQueryCache();
+          logger.info('اكتمال الفحص الدوري التلقائي', summary);
+          logPerformanceSnapshot('periodic_scan_done');
+        })
+        .catch((err) => {
+          logger.error('خطأ أثناء الفحص الدوري التلقائي', err);
+          console.error('[AUTO-SCAN ERROR]', err && err.message ? err.message : err);
+        })
+        .finally(() => {
+          serverRuntime.periodicScanRunning = false;
+        });
+    };
+    serverRuntime.scanTimer = setInterval(() => runCalmPeriodicScan(0), mins * 60 * 1000);
     if (typeof serverRuntime.scanTimer.unref === 'function') serverRuntime.scanTimer.unref();
   }
 }
@@ -13704,24 +13891,119 @@ function configurePeriodicScan(intervalMinutes) {
 function syncLibraryPathsFromSections() {
   if (!db) return;
   const rows = db.prepare('SELECT id, name, section_type, scan_paths_json, auto_scan_enabled FROM sections').all();
-  const ins = db.prepare(`
-    INSERT OR IGNORE INTO library_paths (label, disk_path, section_id, media_type, is_enabled, auto_scan)
-    VALUES (?, ?, ?, ?, 1, ?)
-  `);
+  const existingSet = new Set(
+    db.prepare('SELECT disk_path, section_id FROM library_paths').all()
+      .map((r) => `${String(r.disk_path || '')}|${Number(r.section_id || 0)}`)
+  );
+  const toInsert = [];
   for (const row of rows) {
     for (const rawPath of parseScanPaths(row.scan_paths_json)) {
       const norm = normalizeDiskPath(rawPath);
       if (!norm || isBlockedSystemPath(norm)) continue;
-      ins.run(row.name, norm, row.id, row.section_type || 'mixed', row.auto_scan_enabled ? 1 : 0);
+      const key = `${norm}|${Number(row.id || 0)}`;
+      if (existingSet.has(key)) continue;
+      existingSet.add(key);
+      toInsert.push([row.name, norm, row.id, row.section_type || 'mixed', row.auto_scan_enabled ? 1 : 0]);
     }
+  }
+  if (toInsert.length === 0) return;
+  const ins = db.prepare(`
+    INSERT OR IGNORE INTO library_paths (label, disk_path, section_id, media_type, is_enabled, auto_scan)
+    VALUES (?, ?, ?, ?, 1, ?)
+  `);
+  const tx = db.transaction(() => {
+    for (const params of toInsert) {
+      ins.run(...params);
+    }
+  });
+  tx();
+}
+
+function scheduleDeferredStartupSync(delayMs = 1500) {
+  if (serverRuntime.startupSyncTimer) {
+    clearTimeout(serverRuntime.startupSyncTimer);
+    serverRuntime.startupSyncTimer = null;
+  }
+  serverRuntime.startupSyncStatus = 'queued';
+  const safeDelay = Math.max(250, Math.min(10000, Number(delayMs) || 1500));
+  serverRuntime.startupSyncTimer = setTimeout(() => {
+    serverRuntime.startupSyncTimer = null;
+    if (!db || serverRuntime.isClosing || serverRuntime.restoreInProgress) {
+      serverRuntime.startupSyncStatus = 'skipped';
+      return;
+    }
+    if (serverRuntime.syncInProgress || serverRuntime.periodicScanRunning || serverRuntime.startupSyncRunning) {
+      serverRuntime.startupSyncStatus = 'skipped';
+      return;
+    }
+    serverRuntime.startupSyncRunning = true;
+    serverRuntime.startupSyncStatus = 'running';
+    Promise.resolve()
+      .then(async () => {
+        if (!db || serverRuntime.isClosing || serverRuntime.restoreInProgress) {
+          serverRuntime.startupSyncStatus = 'skipped';
+          return;
+        }
+        try {
+          const summary = await syncAllAutoSectionsAsync(db, { logger });
+          if (!db || serverRuntime.isClosing) return;
+          serverRuntime.lastSyncSummary = summary;
+        } catch (scanErr) {
+          logger.error('تعذر إكمال الفحص الأولي للأقسام بعد الإقلاع', scanErr);
+          serverRuntime.lastSyncSummary = {
+            sectionsSynced: 0,
+            foldersIndexed: 0,
+            filesIndexed: 0,
+            errors: [String(scanErr && scanErr.message ? scanErr.message : scanErr)]
+          };
+        }
+        if (!db || serverRuntime.isClosing || serverRuntime.restoreInProgress) return;
+        try {
+          rebuildAllSearchIndexes(db, true);
+        } catch (idxErr) {
+          logger.error('تعذر تحديث فهرس البحث بعد الإقلاع', idxErr);
+        }
+        invalidateSearchCache();
+        invalidateQueryCache();
+        serverRuntime.startupSyncStatus = 'completed';
+        logPerformanceSnapshot('startup_sync_done');
+      })
+      .catch((err) => {
+        serverRuntime.startupSyncStatus = 'error';
+        logger.warn('تعذر إكمال مهمة الفحص المؤجل بعد الإقلاع', { error: err?.message || String(err) });
+      })
+      .finally(() => {
+        serverRuntime.startupSyncRunning = false;
+      });
+  }, safeDelay);
+  if (typeof serverRuntime.startupSyncTimer.unref === 'function') {
+    serverRuntime.startupSyncTimer.unref();
   }
 }
 
 async function startServer(options = {}) {
+  const bootStartMs = Date.now();
+  serverRuntime.isClosing = false;
+  if (serverRuntime.startupSyncTimer) {
+    clearTimeout(serverRuntime.startupSyncTimer);
+    serverRuntime.startupSyncTimer = null;
+  }
+  serverRuntime.startupSyncRunning = false;
+  serverRuntime.startupSyncStatus = 'idle';
+  serverRuntime.startupDurationMs = 0;
+
   // Reset module-level runtime caches & job maps cleanly on each start (important for tests & restarts)
   try { invalidateQueryCache(); } catch (_e) { /* ignore */ }
   try { invalidateSearchCache(); } catch (_e) { /* ignore */ }
   try { clearImageMetaCache(); } catch (_e) { /* ignore */ }
+  posterFingerprintCache.clear();
+  serverRuntime.browseRelinkCooldown.clear();
+  serverRuntime.perf.samples.fill(0);
+  serverRuntime.perf.index = 0;
+  serverRuntime.perf.count = 0;
+  serverRuntime.perf.totalRequests = 0;
+  serverRuntime.perf.slowRequests = 0;
+  serverRuntime.perf.lastResponseTimeMs = 0;
   posterFetchJobs.clear();
   activePosterFetchJobId = '';
   restoreProgressJobs.clear();
@@ -13766,20 +14048,29 @@ async function startServer(options = {}) {
   ensurePrimaryMoviesSection();
   syncLibraryPathsFromSections();
 
-  try {
-    serverRuntime.lastSyncSummary = syncAllAutoSections(db, { logger });
-  } catch (scanErr) {
-    logger.error('تعذر إكمال الفحص الأولي للأقسام عند الإقلاع', scanErr);
-    console.error('[STARTUP SCAN WARN]', scanErr && scanErr.message ? scanErr.message : scanErr);
-    serverRuntime.lastSyncSummary = { sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, errors: [String(scanErr && scanErr.message ? scanErr.message : scanErr)] };
+  // Do NOT block HTTP listen with full disk scan or full search index rebuild;
+  // port 3000 must bind and answer /api/health & /admin within seconds, while disk sync runs asynchronously afterwards.
+  const deferStartupScan = options.syncOnStartup !== true;
+  if (!deferStartupScan) {
+    try {
+      serverRuntime.lastSyncSummary = syncAllAutoSections(db, { logger });
+    } catch (scanErr) {
+      logger.error('تعذر إكمال الفحص الأولي للأقسام عند الإقلاع', scanErr);
+      console.error('[STARTUP SCAN WARN]', scanErr && scanErr.message ? scanErr.message : scanErr);
+      serverRuntime.lastSyncSummary = { sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, errors: [String(scanErr && scanErr.message ? scanErr.message : scanErr)] };
+    }
+    try {
+      rebuildAllSearchIndexes(db, true);
+    } catch (idxErr) {
+      logger.error('تعذر تحديث فهرس البحث عند الإقلاع', idxErr);
+      console.error('[STARTUP INDEX WARN]', idxErr && idxErr.message ? idxErr.message : idxErr);
+    }
+    invalidateSearchCache();
+    serverRuntime.startupSyncStatus = 'completed';
+  } else {
+    serverRuntime.lastSyncSummary = { sectionsSynced: 0, foldersIndexed: 0, filesIndexed: 0, deferred: true, errors: [] };
+    serverRuntime.startupSyncStatus = options.skipStartupScan ? 'skipped' : 'queued';
   }
-  try {
-    rebuildAllSearchIndexes(db, true);
-  } catch (idxErr) {
-    logger.error('تعذر تحديث فهرس البحث عند الإقلاع', idxErr);
-    console.error('[STARTUP INDEX WARN]', idxErr && idxErr.message ? idxErr.message : idxErr);
-  }
-  invalidateSearchCache();
 
   const savedMins = Number.parseInt(getSetting(db, 'auto_scan_interval_minutes', '0'), 10) || 0;
   configurePeriodicScan(savedMins);
@@ -13878,6 +14169,7 @@ async function startServer(options = {}) {
 
   const actualPort = server.address()?.port || effectivePort;
   serverRuntime.port = actualPort;
+  serverRuntime.startupDurationMs = Math.max(1, Date.now() - bootStartMs);
 
   if (!options.skipPidFile) {
     writePidFile(actualPort);
@@ -13887,9 +14179,16 @@ async function startServer(options = {}) {
     configuredHost: getConfiguredHost(),
     bindHost: effectiveBind,
     port: actualPort,
+    startupDurationMs: serverRuntime.startupDurationMs,
+    deferredStartupScan: deferStartupScan,
     fellBackFrom: bindRes.fellBack ? bindRes.requested : null,
     maxConnections: server.maxConnections
   });
+  logPerformanceSnapshot('startup');
+
+  if (deferStartupScan && !options.skipStartupScan) {
+    scheduleDeferredStartupSync(options.startupSyncDelayMs !== undefined ? options.startupSyncDelayMs : 1500);
+  }
 
   if (!options.silent) {
     const configuredHost = getConfiguredHost();
@@ -13923,16 +14222,35 @@ async function startServer(options = {}) {
     console.log(`  قاعدة البيانات     : ${activeDbPath}`);
     console.log(`  النسخ الاحتياطي   : ${activeBackupsDir}`);
     console.log(`  مجلد السجلات      : ${LOGS_DIR}`);
-    console.log(`  نتيجة الفحص       : ${serverRuntime.lastSyncSummary.sectionsSynced} قسم | ${serverRuntime.lastSyncSummary.foldersIndexed} مجلد | ${serverRuntime.lastSyncSummary.filesIndexed} ملف`);
+    console.log(`  زمن جاهزية المنفذ  : ${serverRuntime.startupDurationMs}ms (الفحص الخلفي: ${deferStartupScan ? 'مؤجل بالخلفية' : 'مكتمل'})`);
     console.log('====================================================================');
     console.log('');
   }
 
   const closeServer = () => new Promise((resolve) => {
+    serverRuntime.isClosing = true;
+    if (serverRuntime.startupSyncTimer) {
+      clearTimeout(serverRuntime.startupSyncTimer);
+      serverRuntime.startupSyncTimer = null;
+    }
     if (serverRuntime.scanTimer) {
       clearInterval(serverRuntime.scanTimer);
       serverRuntime.scanTimer = null;
     }
+    if (serverRuntime.scanBackoffTimer) {
+      clearTimeout(serverRuntime.scanBackoffTimer);
+      serverRuntime.scanBackoffTimer = null;
+    }
+    if (activePosterFetchJobId) {
+      const activeJob = posterFetchJobs.get(activePosterFetchJobId);
+      if (activeJob && !activeJob.done) {
+        activeJob.cancelled = true;
+        try { activeJob.abortController?.abort(); } catch (_e) { /* ignore */ }
+      }
+      activePosterFetchJobId = '';
+    }
+    posterFingerprintCache.clear();
+    serverRuntime.browseRelinkCooldown.clear();
     chatEngine.closeAll();
     server.close(() => {
       if (!options.skipPidFile) removePidFile();

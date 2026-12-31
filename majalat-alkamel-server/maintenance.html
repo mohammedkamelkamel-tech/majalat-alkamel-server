@@ -283,8 +283,8 @@
       </span>
     </div>
 
-    <h1>الاستراحة في وضع الصيانة وسيتم فتحها قريباً</h1>
-    <p class="desc">
+    <h1 id="pageHeading">الاستراحة في وضع الصيانة وسيتم فتحها قريباً</h1>
+    <p id="pageDesc" class="desc">
       سيرفر استراحة الكامل متوقف حالياً لإجراء التحديثات أو الصيانة.
       بمجرد إعادة تشغيل السيرفر سيتم توجيهك تلقائياً إلى واجهة الاستراحة.
     </p>
@@ -310,9 +310,9 @@
       </button>
     </div>
 
-    <div id="checkStatus" class="check-status">يتم التحقق تلقائياً من جاهزية السيرفر كل بضع ثوانٍ...</div>
+    <div id="checkStatus" class="check-status">يتم التحقق تلقائياً من جاهزية السيرفر كل ثانية...</div>
 
-    <div class="footer-note">استراحة الكامل — صفحة صيانة محلية (تعمل بدون إنترنت)</div>
+    <div class="footer-note">استراحة الكامل — صفحة انتظار وصيانة محلية (تعمل بدون إنترنت)</div>
   </main>
 
   <script>
@@ -323,6 +323,9 @@
       window.ALKAMEL_MAINTENANCE_CONFIG = {
         targetUrl: 'http://127.0.0.1:3000',
         fallbackUrl: 'http://127.0.0.1:3000',
+        targetPath: '',
+        mode: 'maintenance',
+        retryIntervalMs: 1800,
         port: 3000
       };
       /*__ALKAMEL_CONFIG_END__*/
@@ -339,6 +342,14 @@
         return str.replace(/\/+$/, '');
       }
 
+      function sanitizePath(raw) {
+        var str = String(raw || '').trim();
+        if (!str || str === '/') return '';
+        if (str.charAt(0) !== '/') str = '/' + str;
+        if (!/^\/[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=%-]*$/.test(str)) return '';
+        return str;
+      }
+
       var params = new URLSearchParams(window.location.search || '');
       var cfg = window.ALKAMEL_MAINTENANCE_CONFIG || {};
       var port = sanitizePort(params.get('port') || cfg.port, 3000);
@@ -346,14 +357,30 @@
       var defaultLocal = 'http://127.0.0.1' + portSuffix;
       var targetUrl = sanitizeHttpUrl(params.get('target')) || sanitizeHttpUrl(cfg.targetUrl) || defaultLocal;
       var fallbackUrl = sanitizeHttpUrl(cfg.fallbackUrl) || defaultLocal;
+      var targetPath = sanitizePath(params.get('path') || cfg.targetPath || '');
+      var mode = String(params.get('mode') || cfg.mode || 'maintenance').toLowerCase() === 'starting' ? 'starting' : 'maintenance';
+      var retryIntervalMs = Math.max(1000, Math.min(2500, Number(cfg.retryIntervalMs) || (mode === 'starting' ? 1200 : 1800)));
 
       var targetUrlLabel = document.getElementById('targetUrlLabel');
       var targetPortLabel = document.getElementById('targetPortLabel');
       var statusPill = document.getElementById('statusPill');
       var statusPillText = document.getElementById('statusPillText');
+      var pageHeading = document.getElementById('pageHeading');
+      var pageDesc = document.getElementById('pageDesc');
       var checkStatus = document.getElementById('checkStatus');
       var recheckBtn = document.getElementById('recheckBtn');
       var logoImg = document.getElementById('maintenanceLogoImg');
+
+      if (mode === 'starting') {
+        document.title = 'استراحة الكامل — جاري تشغيل السيرفر...';
+        if (statusPillText) statusPillText.textContent = 'جاري تشغيل المحرك...';
+        if (pageHeading) pageHeading.textContent = 'جاري تشغيل سيرفر استراحة الكامل والتحقق من المنفذ...';
+        if (pageDesc) {
+          pageDesc.textContent = targetPath
+            ? 'يتم الآن فتح المنفذ وتجهيز السيرفر. سيتم تحويلك تلقائياً إلى ' + targetPath + ' فور الجاهزية دون الحاجة لإعادة المحاولة يدوياً.'
+            : 'يتم الآن فتح المنفذ وتجهيز السيرفر. سيتم تحويلك تلقائياً إلى واجهة الاستراحة فور الجاهزية.';
+        }
+      }
 
       if (logoImg) {
         var logoFallbacks = [];
@@ -378,11 +405,12 @@
         }
       }
 
-      targetUrlLabel.textContent = targetUrl;
+      targetUrlLabel.textContent = targetUrl + targetPath;
       targetPortLabel.textContent = String(port);
 
       var checking = false;
       var redirected = false;
+      var startedAt = Date.now();
 
       function probeEndpoint(baseUrl) {
         return new Promise(function (resolve) {
@@ -395,7 +423,7 @@
               try { controller.abort(); } catch (_e) {}
             }
             resolve(false);
-          }, 2400);
+          }, 1150);
 
           var probeUrl = baseUrl + '/api/health?_chk=' + Date.now();
           fetch(probeUrl, {
@@ -423,8 +451,9 @@
         if (checking || redirected) return;
         checking = true;
         recheckBtn.disabled = true;
+        var elapsedSec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
         checkStatus.className = 'check-status';
-        checkStatus.textContent = 'جارٍ فحص المنفذ ' + port + '...';
+        checkStatus.textContent = 'جارٍ التحقق من جاهزية المنفذ ' + port + '... (' + elapsedSec + ' ث)';
 
         var reachableUrl = '';
         if (await probeEndpoint(targetUrl)) {
@@ -441,17 +470,22 @@
           statusPill.classList.add('is-online');
           statusPillText.textContent = 'السيرفر يعمل الآن';
           checkStatus.className = 'check-status ok';
-          checkStatus.textContent = 'تم تشغيل استراحة الكامل! جارٍ التوجيه التلقائي...';
+          checkStatus.textContent = 'تم تشغيل استراحة الكامل بنجاح! جارٍ الفتح التلقائي...';
           setTimeout(function () {
-            window.location.href = reachableUrl;
-          }, 450);
+            window.location.href = reachableUrl + (targetPath || '/');
+          }, 250);
           return;
         }
 
+        var elapsedAfter = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
         checkStatus.className = 'check-status warn';
-        checkStatus.textContent = isManual
-          ? 'السيرفر ما زال متوقفاً على المنفذ ' + port + ' — شغّل السيرفر من مدير استراحة الكامل ثم أعد المحاولة.'
-          : 'السيرفر متوقف حالياً على المنفذ ' + port + ' — ستتم إعادة التحقق تلقائياً.';
+        if (mode === 'starting') {
+          checkStatus.textContent = 'جاري تشغيل المحرك على المنفذ ' + port + ' (' + elapsedAfter + ' ث) — إعادة المحاولة تلقائياً كل ثانية...';
+        } else {
+          checkStatus.textContent = isManual
+            ? 'السيرفر ما زال متوقفاً على المنفذ ' + port + ' — شغّل السيرفر من مدير استراحة الكامل ثم أعد المحاولة.'
+            : 'السيرفر متوقف حالياً على المنفذ ' + port + ' (' + elapsedAfter + ' ث) — ستتم إعادة التحقق تلقائياً.';
+        }
       }
 
       recheckBtn.addEventListener('click', function () {
@@ -461,7 +495,7 @@
       checkServerNow(false);
       setInterval(function () {
         checkServerNow(false);
-      }, 4500);
+      }, retryIntervalMs);
     })();
   </script>
 </body>

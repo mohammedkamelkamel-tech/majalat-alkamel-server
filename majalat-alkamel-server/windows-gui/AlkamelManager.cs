@@ -1180,9 +1180,18 @@ namespace AlkamelStrahaSingleExe
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
-        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            _hover = false;
+            _pressed = false;
+            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { if (Enabled) { _hover = true; Invalidate(); } base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { _pressed = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (Enabled) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
 
         private static Color Shift(Color c, int delta)
@@ -1197,9 +1206,10 @@ namespace AlkamelStrahaSingleExe
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            int delta = _pressed ? -14 : (_hover ? 14 : 0);
-            Color bodyCol = Shift(BaseColor, delta);
-            Color stripCol = Shift(IconStripColor, delta);
+            int delta = !Enabled ? 0 : (_pressed ? -14 : (_hover ? 14 : 0));
+            Color bodyCol = Enabled ? Shift(BaseColor, delta) : Color.FromArgb(55, 65, 81);
+            Color stripCol = Enabled ? Shift(IconStripColor, delta) : Color.FromArgb(42, 50, 64);
+            Color textCol = Enabled ? ForeColor : Color.FromArgb(180, 192, 208);
 
             Rectangle fullRect = new Rectangle(0, 0, Width - 1, Height - 1);
             int stripW = 42;
@@ -1230,7 +1240,7 @@ namespace AlkamelStrahaSingleExe
                         Text,
                         compactTitle,
                         titleRect,
-                        ForeColor,
+                        textCol,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis
                     );
                     TextRenderer.DrawText(
@@ -1251,7 +1261,7 @@ namespace AlkamelStrahaSingleExe
                     Text,
                     Font,
                     textRect,
-                    ForeColor,
+                    textCol,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis
                 );
             }
@@ -1264,7 +1274,7 @@ namespace AlkamelStrahaSingleExe
                     IconGlyph,
                     iconFont,
                     iconRect,
-                    Color.White,
+                    textCol,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
                 );
             }
@@ -1280,9 +1290,15 @@ namespace AlkamelStrahaSingleExe
         private string _activeHost = "";
         private string _activeBind = "";
         private bool _isRunning;
+        private bool _isStarting;
+        private bool _isReady;
         private bool _intentionalStop;
         private bool _isPreparingEngine;
         private bool _suppressNicEvents;
+        private int _startEpoch;
+        private int _probeInFlight;
+        private int _consecutiveHealthFailures;
+        private DateTime _startAttemptUtc = DateTime.UtcNow;
 
         private readonly Label _statusBadge;
         private readonly Label _engineInfoLabel;
@@ -1297,6 +1313,7 @@ namespace AlkamelStrahaSingleExe
         private readonly SplitActionButton _btnOpenAdmin;
         private readonly Label _urlFooterLabel;
         private readonly System.Windows.Forms.Timer _healthTimer;
+        private readonly System.Windows.Forms.Timer _readinessTimer;
         private readonly ToolTip _toolTip;
         private Bitmap _brandLogoBitmap;
         private Icon _managerIcon;
@@ -1652,16 +1669,20 @@ namespace AlkamelStrahaSingleExe
             };
             Controls.Add(_urlFooterLabel);
 
-            _healthTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+            _healthTimer = new System.Windows.Forms.Timer { Interval = 3000 };
             _healthTimer.Tick += (s, e) => CheckServerProcessHealth();
+
+            _readinessTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            _readinessTimer.Tick += (s, e) => OnReadinessTimerTick();
 
             Shown += (s, e) =>
             {
-                UpdateFooterUrl();
+                SetUiStarting(0);
                 StartServerProcess();
             };
             FormClosing += (s, e) =>
             {
+                _readinessTimer.Stop();
                 _healthTimer.Stop();
                 StopServerProcess();
                 if (_brandLogoBitmap != null)
@@ -2042,22 +2063,244 @@ namespace AlkamelStrahaSingleExe
             EnsureFirewallSilentlyAndRefreshUi();
         }
 
+        private void CleanupStaleEngineProcesses(string expectedEnginePath)
+        {
+            bool killedAny = false;
+            int currentPid = Process.GetCurrentProcess().Id;
+            int ownChildPid = (_serverProcess != null && !_serverProcess.HasExited) ? _serverProcess.Id : -1;
+
+            // 1. Check previous PID file (data/alkamel-server.pid) for a stale engine process left after a crash
+            try
+            {
+                string pidFile = Path.Combine(Path.Combine(_baseDir, "data"), "alkamel-server.pid");
+                if (File.Exists(pidFile))
+                {
+                    string rawPid = File.ReadAllText(pidFile, Encoding.UTF8);
+                    Match m = Regex.Match(rawPid, "\"pid\"\\s*:\\s*(\\d+)");
+                    int stalePid;
+                    if (m.Success && int.TryParse(m.Groups[1].Value, out stalePid) && stalePid > 0 && stalePid != currentPid && stalePid != ownChildPid)
+                    {
+                        try
+                        {
+                            Process staleProc = Process.GetProcessById(stalePid);
+                            string pName = (staleProc.ProcessName ?? "").ToLowerInvariant();
+                            if (!staleProc.HasExited && (pName == "alkamel-engine" || pName == "node"))
+                            {
+                                staleProc.Kill();
+                                staleProc.WaitForExit(1500);
+                                killedAny = true;
+                            }
+                            staleProc.Dispose();
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Clean up any orphaned alkamel-engine.exe from our own runtime cache directory
+            try
+            {
+                string stableExe = !string.IsNullOrEmpty(expectedEnginePath)
+                    ? expectedEnginePath
+                    : EmbeddedServerRuntime.GetStableEngineExecutablePath();
+                Process[] engineProcs = Process.GetProcessesByName("alkamel-engine");
+                for (int i = 0; i < engineProcs.Length; i++)
+                {
+                    Process proc = engineProcs[i];
+                    try
+                    {
+                        if (proc.Id == currentPid || proc.Id == ownChildPid || proc.HasExited) continue;
+                        string procPath = "";
+                        try { procPath = proc.MainModule != null ? proc.MainModule.FileName : ""; } catch { }
+                        if (string.IsNullOrEmpty(procPath) ||
+                            string.Equals(procPath, stableExe, StringComparison.OrdinalIgnoreCase))
+                        {
+                            proc.Kill();
+                            proc.WaitForExit(1500);
+                            killedAny = true;
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { proc.Dispose(); } catch { }
+                    }
+                }
+            }
+            catch { }
+
+            if (killedAny)
+            {
+                try { Thread.Sleep(350); } catch { }
+            }
+        }
+
+        private static bool ProbeServerEndpointReady(string host, string bind, int port)
+        {
+            List<string> candidates = new List<string>();
+            if (!string.IsNullOrEmpty(host) && !string.Equals(host, "0.0.0.0", StringComparison.OrdinalIgnoreCase))
+            {
+                candidates.Add(host.Trim());
+            }
+            bool allowLoopbackFallback =
+                string.IsNullOrEmpty(bind) ||
+                string.Equals(bind, "0.0.0.0", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(bind, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase);
+            if (allowLoopbackFallback && !candidates.Contains("127.0.0.1"))
+            {
+                candidates.Add("127.0.0.1");
+            }
+            if (candidates.Count == 0)
+            {
+                candidates.Add("127.0.0.1");
+            }
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                string probeHost = candidates[i];
+                // Step 1: Fast TCP connect check so refused ports fail immediately without waiting
+                bool tcpOk = false;
+                try
+                {
+                    using (TcpClient tcp = new TcpClient())
+                    {
+                        IAsyncResult ar = tcp.BeginConnect(probeHost, port, null, null);
+                        if (ar.AsyncWaitHandle.WaitOne(850, false))
+                        {
+                            tcp.EndConnect(ar);
+                            tcpOk = tcp.Connected;
+                        }
+                    }
+                }
+                catch
+                {
+                    tcpOk = false;
+                }
+                if (!tcpOk) continue;
+
+                // Step 2: Real HTTP GET /api/health check confirming Express & SQLite are answering 200 OK
+                try
+                {
+                    string url = "http://" + probeHost + ":" + port + "/api/health?_mgr=" + DateTime.UtcNow.Ticks;
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Method = "GET";
+                    req.Timeout = 1600;
+                    req.ReadWriteTimeout = 1600;
+                    req.Proxy = null;
+                    req.KeepAlive = false;
+                    req.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        if (resp.StatusCode == HttpStatusCode.OK)
+                        {
+                            using (Stream rs = resp.GetResponseStream())
+                            {
+                                if (rs != null)
+                                {
+                                    using (StreamReader sr = new StreamReader(rs, Encoding.UTF8))
+                                    {
+                                        string body = sr.ReadToEnd() ?? "";
+                                        if (body.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                            body.IndexOf("\"status\":\"running\"", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        {
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Continue to next candidate host if available
+                }
+            }
+            return false;
+        }
+
+        private void TriggerReadinessProbeAsync()
+        {
+            if (!_isRunning || _isReady || _serverProcess == null || _serverProcess.HasExited) return;
+            if (Interlocked.CompareExchange(ref _probeInFlight, 1, 0) != 0) return;
+
+            int epoch = _startEpoch;
+            string host = _activeHost;
+            string bind = _activeBind;
+            int port = _activePort;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ready = false;
+                try
+                {
+                    ready = ProbeServerEndpointReady(host, bind, port);
+                }
+                catch
+                {
+                    ready = false;
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _probeInFlight, 0);
+                }
+
+                if (!ready || IsDisposed) return;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed || epoch != _startEpoch || !_isRunning || _serverProcess == null || _serverProcess.HasExited)
+                        {
+                            return;
+                        }
+                        _readinessTimer.Stop();
+                        _isStarting = false;
+                        _isReady = true;
+                        _consecutiveHealthFailures = 0;
+                        SetUiRunning();
+                        _healthTimer.Start();
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void OnReadinessTimerTick()
+        {
+            if (!_isRunning || _serverProcess == null || _serverProcess.HasExited)
+            {
+                _readinessTimer.Stop();
+                _isRunning = false;
+                _isStarting = false;
+                _isReady = false;
+                SetUiStopped("توقف المحرك أثناء التشغيل — راجع السجلات");
+                return;
+            }
+            if (_isReady)
+            {
+                _readinessTimer.Stop();
+                return;
+            }
+            int elapsedSec = Math.Max(0, (int)(DateTime.UtcNow - _startAttemptUtc).TotalSeconds);
+            SetUiStarting(elapsedSec);
+            TriggerReadinessProbeAsync();
+        }
+
         private void StartServerProcess()
         {
             if (_isRunning || _isPreparingEngine) return;
 
-            string busyReason;
-            if (!IsPortFreeOnSystem(_activePort, out busyReason))
-            {
-                _portWarnLabel.Text = busyReason;
-                _portWarnLabel.Visible = true;
-                SetUiStopped("تعارض في المنفذ " + _activePort);
-                return;
-            }
-
             _isPreparingEngine = true;
-            _statusBadge.Text = "جاري تجهيز المحرك المدمج...";
-            _statusBadge.BackColor = Color.FromArgb(217, 119, 6);
+            _isStarting = true;
+            _isReady = false;
+            _startAttemptUtc = DateTime.UtcNow;
+            _startEpoch++;
+            _consecutiveHealthFailures = 0;
+            SetUiStarting(0);
             Application.DoEvents();
 
             try
@@ -2068,6 +2311,7 @@ namespace AlkamelStrahaSingleExe
                     _engineInfo = EmbeddedServerRuntime.EnsureEngineReady(out prepErr);
                     if (_engineInfo == null)
                     {
+                        _isStarting = false;
                         SetUiStopped("تعذر تجهيز المحرك المدمج");
                         MessageBox.Show(
                             prepErr ?? "تعذر تجهيز محرك استراحة الكامل المدمج.",
@@ -2079,10 +2323,36 @@ namespace AlkamelStrahaSingleExe
                     }
                 }
 
+                // Release any orphaned alkamel-engine.exe from an earlier unexpected termination before checking port availability
+                CleanupStaleEngineProcesses(_engineInfo.ExecutablePath);
+
+                string busyReason;
+                if (!IsPortFreeOnSystem(_activePort, out busyReason))
+                {
+                    _isStarting = false;
+                    _portWarnLabel.Text = busyReason;
+                    _portWarnLabel.Visible = true;
+                    SetUiStopped("تعارض في المنفذ " + _activePort);
+                    return;
+                }
+
                 _engineInfoLabel.Text = _engineInfo.ModeLabel + " — البيانات في: " + _baseDir;
 
-                // Ensure firewall rules exist before binding socket when running elevated, and refresh firewall button state
-                EnsureFirewallSilentlyAndRefreshUi();
+                // Ensure firewall rules exist asynchronously when elevated so netsh never delays port bind
+                string fwEnginePath = _engineInfo.ExecutablePath;
+                int fwPort = _activePort;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        bool fwOk = WindowsFirewallHelper.EnsureRulesSilentlyIfElevated(Application.ExecutablePath, fwEnginePath, fwPort);
+                        if (!IsDisposed)
+                        {
+                            BeginInvoke((Action)(() => UpdateFirewallButtonAppearance(fwOk)));
+                        }
+                    }
+                    catch { }
+                });
 
                 _intentionalStop = false;
                 ProcessStartInfo psi = new ProcessStartInfo
@@ -2099,6 +2369,7 @@ namespace AlkamelStrahaSingleExe
                 psi.EnvironmentVariables["SERVER_HOST"] = _activeHost;
                 psi.EnvironmentVariables["BIND_HOST"] = _activeBind;
 
+                int spawnEpoch = _startEpoch;
                 _serverProcess = new Process { StartInfo = psi, EnableRaisingEvents = true };
                 _serverProcess.Exited += (s, e) =>
                 {
@@ -2108,7 +2379,11 @@ namespace AlkamelStrahaSingleExe
                         {
                             BeginInvoke((Action)(() =>
                             {
+                                if (spawnEpoch != _startEpoch) return;
                                 _isRunning = false;
+                                _isStarting = false;
+                                _isReady = false;
+                                _readinessTimer.Stop();
                                 _healthTimer.Stop();
                                 SetUiStopped("السيرفر متوقف حالياً");
                             }));
@@ -2118,11 +2393,19 @@ namespace AlkamelStrahaSingleExe
                 };
                 _serverProcess.Start();
                 _isRunning = true;
-                SetUiRunning();
-                _healthTimer.Start();
+                _isStarting = true;
+                _isReady = false;
+                _startAttemptUtc = DateTime.UtcNow;
+                SetUiStarting(0);
+                _readinessTimer.Start();
+                TriggerReadinessProbeAsync();
             }
             catch (Exception ex)
             {
+                _isRunning = false;
+                _isStarting = false;
+                _isReady = false;
+                _readinessTimer.Stop();
                 SetUiStopped("تعذر تشغيل السيرفر");
                 MessageBox.Show(
                     "فشل تشغيل سيرفر استراحة الكامل المدمج:\n" + ex.Message,
@@ -2140,6 +2423,8 @@ namespace AlkamelStrahaSingleExe
         private void StopServerProcess()
         {
             _intentionalStop = true;
+            _startEpoch++;
+            _readinessTimer.Stop();
             _healthTimer.Stop();
             if (_serverProcess != null)
             {
@@ -2156,6 +2441,9 @@ namespace AlkamelStrahaSingleExe
                 _serverProcess = null;
             }
             _isRunning = false;
+            _isStarting = false;
+            _isReady = false;
+            _consecutiveHealthFailures = 0;
             SetUiStopped("السيرفر متوقف حالياً");
         }
 
@@ -2164,15 +2452,106 @@ namespace AlkamelStrahaSingleExe
             if (_serverProcess == null || _serverProcess.HasExited)
             {
                 _isRunning = false;
+                _isStarting = false;
+                _isReady = false;
+                _readinessTimer.Stop();
                 _healthTimer.Stop();
                 SetUiStopped("السيرفر متوقف حالياً");
+                return;
             }
+
+            if (!_isReady) return;
+            if (Interlocked.CompareExchange(ref _probeInFlight, 1, 0) != 0) return;
+
+            int epoch = _startEpoch;
+            string host = _activeHost;
+            string bind = _activeBind;
+            int port = _activePort;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool alive = false;
+                try
+                {
+                    alive = ProbeServerEndpointReady(host, bind, port);
+                }
+                catch
+                {
+                    alive = false;
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _probeInFlight, 0);
+                }
+
+                if (IsDisposed) return;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed || epoch != _startEpoch || !_isRunning || _serverProcess == null || _serverProcess.HasExited) return;
+                        if (alive)
+                        {
+                            if (_consecutiveHealthFailures >= 3 || !_isReady)
+                            {
+                                _isReady = true;
+                                SetUiRunning();
+                            }
+                            _consecutiveHealthFailures = 0;
+                        }
+                        else
+                        {
+                            _consecutiveHealthFailures++;
+                            if (_consecutiveHealthFailures >= 3)
+                            {
+                                _statusBadge.Text = "المنفذ " + _activePort + " لا يستجيب حالياً — جاري إعادة التحقق...";
+                                _statusBadge.BackColor = Color.FromArgb(217, 119, 6);
+                            }
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void SetUiStarting(int elapsedSeconds)
+        {
+            _statusBadge.Text = "جاري تشغيل المحرك والتحقق من المنفذ " + _activePort + "... (" + elapsedSeconds + " ث)";
+            _statusBadge.BackColor = Color.FromArgb(217, 119, 6);
+
+            _btnOpenAdmin.Enabled = false;
+            _btnOpenAdmin.SubBadgeText = "جاري الإقلاع...";
+            _btnOpenAdmin.Invalidate();
+            _toolTip.SetToolTip(_btnOpenAdmin, "يتم تفعيل الزر تلقائياً فور جاهزية المنفذ " + _activePort + " واستجابة الخادم");
+
+            _btnOpenMagazine.Enabled = false;
+            _btnOpenMagazine.Text = "واجهة الاستراحة";
+            _btnOpenMagazine.SubBadgeText = "جاري الإقلاع...";
+            _btnOpenMagazine.IconGlyph = "\u23F3";
+            _btnOpenMagazine.BaseColor = Color.FromArgb(71, 85, 105);
+            _btnOpenMagazine.IconStripColor = Color.FromArgb(51, 65, 85);
+            _btnOpenMagazine.Invalidate();
+            _toolTip.SetToolTip(_btnOpenMagazine, "يتم تفعيل الزر تلقائياً فور جاهزية المنفذ " + _activePort + " واستجابة الخادم");
+
+            _btnToggleServer.Text = "إيقاف السيرفر";
+            _btnToggleServer.IconGlyph = "\u23FB";
+            _btnToggleServer.BaseColor = Color.FromArgb(217, 83, 79);
+            _btnToggleServer.IconStripColor = Color.FromArgb(192, 66, 62);
+            _btnToggleServer.Invalidate();
+            UpdateFooterUrl();
         }
 
         private void SetUiRunning()
         {
             _statusBadge.Text = "استراحة الكامل مفعلة وتعمل جيداً";
             _statusBadge.BackColor = Color.FromArgb(72, 199, 116);
+
+            _btnOpenAdmin.Enabled = true;
+            _btnOpenAdmin.SubBadgeText = "";
+            _btnOpenAdmin.Invalidate();
+            _toolTip.SetToolTip(_btnOpenAdmin, "فتح لوحة التحكم مباشرة على " + BuildAccessUrl("/admin"));
+
+            _btnOpenMagazine.Enabled = true;
             _btnOpenMagazine.Text = "واجهة الاستراحة";
             _btnOpenMagazine.SubBadgeText = "";
             _btnOpenMagazine.IconGlyph = "\u25A3";
@@ -2193,6 +2572,13 @@ namespace AlkamelStrahaSingleExe
         {
             _statusBadge.Text = statusText;
             _statusBadge.BackColor = Color.FromArgb(201, 42, 42);
+
+            _btnOpenAdmin.Enabled = true;
+            _btnOpenAdmin.SubBadgeText = "";
+            _btnOpenAdmin.Invalidate();
+            _toolTip.SetToolTip(_btnOpenAdmin, "تشغيل السيرفر المدمج وفتح لوحة التحكم تلقائياً فور الجاهزية");
+
+            _btnOpenMagazine.Enabled = true;
             _btnOpenMagazine.Text = "واجهة الاستراحة";
             _btnOpenMagazine.SubBadgeText = "وضع الصيانة";
             _btnOpenMagazine.IconGlyph = "\u26A0";
@@ -2234,10 +2620,16 @@ namespace AlkamelStrahaSingleExe
 
         private void UpdateFooterUrl()
         {
-            if (_isRunning)
+            if (_isReady && _isRunning)
             {
                 _urlFooterLabel.ForeColor = Color.FromArgb(125, 211, 252);
                 _urlFooterLabel.Text = BuildAccessUrl("") + "   |   " + BuildAccessUrl("/admin");
+            }
+            else if (_isStarting || _isPreparingEngine)
+            {
+                int elapsedSec = Math.Max(0, (int)(DateTime.UtcNow - _startAttemptUtc).TotalSeconds);
+                _urlFooterLabel.ForeColor = Color.FromArgb(253, 224, 71);
+                _urlFooterLabel.Text = "جاري انتظار جاهزية المنفذ " + _activePort + " (" + elapsedSec + " ث) — ستُفتح الروابط فور استجابة السيرفر";
             }
             else
             {
@@ -2248,12 +2640,17 @@ namespace AlkamelStrahaSingleExe
 
         private void OpenMagazineOrMaintenance()
         {
-            if (_isRunning)
+            if (_isReady && _isRunning)
             {
                 OpenUrlInBrowser("");
                 return;
             }
-            OpenLocalMaintenancePage();
+            if (_isStarting || _isPreparingEngine)
+            {
+                OpenLocalWaitingOrMaintenancePage("starting", "");
+                return;
+            }
+            OpenLocalWaitingOrMaintenancePage("maintenance", "");
         }
 
         private static string EscapeJsSingleQuoted(string value)
@@ -2286,33 +2683,36 @@ namespace AlkamelStrahaSingleExe
             return null;
         }
 
-        private static string BuildEmbeddedMaintenanceHtml(string targetUrl, string fallbackUrl, int port, string logoSrc)
+        private static string BuildEmbeddedMaintenanceHtml(string targetUrl, string fallbackUrl, int port, string logoSrc, string mode, string targetPath)
         {
             string safeTarget = EscapeJsSingleQuoted(targetUrl);
             string safeFallback = EscapeJsSingleQuoted(fallbackUrl);
             string safeLogo = EscapeJsSingleQuoted(string.IsNullOrEmpty(logoSrc) ? "/assets/straha-logo.png" : logoSrc);
+            string safeMode = string.Equals(mode, "starting", StringComparison.OrdinalIgnoreCase) ? "starting" : "maintenance";
+            string safePath = EscapeJsSingleQuoted(string.IsNullOrEmpty(targetPath) ? "" : targetPath);
+            int retryMs = safeMode == "starting" ? 1200 : 1800;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("<!DOCTYPE html>");
             sb.AppendLine("<html lang=\"ar\" dir=\"rtl\">");
             sb.AppendLine("<head>");
             sb.AppendLine("  <meta charset=\"UTF-8\">");
             sb.AppendLine("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">");
-            sb.AppendLine("  <title>استراحة الكامل — وضع الصيانة</title>");
+            sb.AppendLine("  <title>استراحة الكامل — " + (safeMode == "starting" ? "جاري تشغيل السيرفر" : "وضع الصيانة") + "</title>");
             sb.AppendLine("  <style>");
             sb.AppendLine("    *{box-sizing:border-box;margin:0;padding:0}");
-            sb.AppendLine("    body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:radial-gradient(circle at top,#1c2540 0%,#0b0f19 60%,#070a12 100%);color:#f8fafc}");
-            sb.AppendLine("    .card{width:100%;max-width:560px;background:rgba(19,26,42,.95);border:1px solid rgba(148,163,184,.22);border-radius:20px;padding:34px 28px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.55)}");
-            sb.AppendLine("    .logo-wrap{width:96px;height:96px;margin:0 auto 16px;border-radius:20px;overflow:hidden;border:1px solid rgba(148,163,184,.26);box-shadow:0 12px 30px rgba(0,0,0,.45)}");
+            sb.AppendLine("    body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:radial-gradient(circle at top,#3b1d6e 0%,#140b29 60%,#090514 100%);color:#f8fafc}");
+            sb.AppendLine("    .card{width:100%;max-width:560px;background:rgba(24,14,48,.95);border:1px solid rgba(167,139,250,.28);border-radius:20px;padding:34px 28px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.55)}");
+            sb.AppendLine("    .logo-wrap{width:96px;height:96px;margin:0 auto 16px;border-radius:20px;overflow:hidden;border:1px solid rgba(167,139,250,.35);box-shadow:0 12px 30px rgba(0,0,0,.45)}");
             sb.AppendLine("    .logo-wrap img{width:100%;height:100%;object-fit:cover;display:block}");
             sb.AppendLine("    .badge{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.45);color:#fcd34d;font-size:13px;font-weight:700;margin-bottom:14px}");
             sb.AppendLine("    .dot{width:9px;height:9px;border-radius:50%;background:#f59e0b}");
-            sb.AppendLine("    .brand{font-size:14px;font-weight:700;color:#818cf8;margin-bottom:8px}");
-            sb.AppendLine("    h1{font-size:24px;line-height:1.5;font-weight:800;margin-bottom:12px}");
-            sb.AppendLine("    p{color:#94a3b8;font-size:14.5px;line-height:1.8;margin-bottom:20px}");
-            sb.AppendLine("    .info{background:rgba(11,15,25,.85);border:1px solid rgba(148,163,184,.18);border-radius:12px;padding:12px 14px;margin-bottom:22px;font-family:Consolas,monospace;font-size:13px;color:#7dd3fc;direction:ltr;word-break:break-all}");
-            sb.AppendLine("    button{border:none;border-radius:12px;padding:13px 28px;min-height:48px;background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 10px 24px rgba(79,70,229,.35)}");
+            sb.AppendLine("    .brand{font-size:14px;font-weight:700;color:#c084fc;margin-bottom:8px}");
+            sb.AppendLine("    h1{font-size:23px;line-height:1.5;font-weight:800;margin-bottom:12px}");
+            sb.AppendLine("    p{color:#cbd5e1;font-size:14.5px;line-height:1.8;margin-bottom:20px}");
+            sb.AppendLine("    .info{background:rgba(15,9,32,.88);border:1px solid rgba(167,139,250,.25);border-radius:12px;padding:12px 14px;margin-bottom:22px;font-family:Consolas,monospace;font-size:13px;color:#ddd6fe;direction:ltr;word-break:break-all}");
+            sb.AppendLine("    button{border:none;border-radius:12px;padding:13px 28px;min-height:48px;background:linear-gradient(135deg,#7c3aed,#5b21b6);color:#fff;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 10px 24px rgba(124,58,237,.38)}");
             sb.AppendLine("    button:disabled{opacity:.65;cursor:wait}");
-            sb.AppendLine("    .status{margin-top:16px;min-height:22px;font-size:13.5px;color:#cbd5e1}");
+            sb.AppendLine("    .status{margin-top:16px;min-height:22px;font-size:13.5px;color:#e2e8f0}");
             sb.AppendLine("    .status.ok{color:#4ade80;font-weight:700}");
             sb.AppendLine("    .status.wait{color:#fcd34d}");
             sb.AppendLine("  </style>");
@@ -2320,17 +2720,17 @@ namespace AlkamelStrahaSingleExe
             sb.AppendLine("<body>");
             sb.AppendLine("  <main class=\"card\">");
             sb.AppendLine("    <div class=\"logo-wrap\"><img id=\"brandLogoImg\" src=\"\" alt=\"شعار استراحة الكامل\"></div>");
-            sb.AppendLine("    <div class=\"badge\"><span class=\"dot\"></span><span>وضع الصيانة</span></div>");
+            sb.AppendLine("    <div class=\"badge\"><span class=\"dot\"></span><span id=\"badgeLabel\">" + (safeMode == "starting" ? "جاري تشغيل المحرك..." : "وضع الصيانة") + "</span></div>");
             sb.AppendLine("    <div class=\"brand\">استراحة الكامل</div>");
-            sb.AppendLine("    <h1>الاستراحة في وضع الصيانة وسيتم فتحها قريباً</h1>");
-            sb.AppendLine("    <p>الخادم متوقف حالياً لأعمال الصيانة أو التحديث. سيتم إعادة توجيهك تلقائياً فور تشغيل السيرفر على المنفذ المختار.</p>");
+            sb.AppendLine("    <h1 id=\"headingText\">" + (safeMode == "starting" ? "جاري تشغيل سيرفر استراحة الكامل الآن..." : "الاستراحة في وضع الصيانة وسيتم فتحها قريباً") + "</h1>");
+            sb.AppendLine("    <p id=\"descText\">" + (safeMode == "starting" ? "يتم التحقق تلقائياً من جاهزية المنفذ كل ثانية وسيتم فتح الصفحة فور استجابة المحرك." : "الخادم متوقف حالياً لأعمال الصيانة أو التحديث. سيتم إعادة توجيهك تلقائياً فور تشغيل السيرفر على المنفذ المختار.") + "</p>");
             sb.AppendLine("    <div class=\"info\" id=\"targetInfo\"></div>");
             sb.AppendLine("    <button type=\"button\" id=\"retryBtn\">إعادة التحقق</button>");
-            sb.AppendLine("    <div class=\"status wait\" id=\"statusText\">جاري مراقبة الخادم تلقائياً...</div>");
+            sb.AppendLine("    <div class=\"status wait\" id=\"statusText\">جاري التحقق التلقائي من المنفذ...</div>");
             sb.AppendLine("  </main>");
             sb.AppendLine("  <script>");
             sb.AppendLine("    /*__ALKAMEL_CONFIG_START__*/");
-            sb.AppendLine("    window.ALKAMEL_MAINTENANCE_CONFIG = { targetUrl: '" + safeTarget + "', fallbackUrl: '" + safeFallback + "', port: " + port + ", logoSrc: '" + safeLogo + "' };");
+            sb.AppendLine("    window.ALKAMEL_MAINTENANCE_CONFIG = { targetUrl: '" + safeTarget + "', fallbackUrl: '" + safeFallback + "', targetPath: '" + safePath + "', mode: '" + safeMode + "', retryIntervalMs: " + retryMs + ", port: " + port + ", logoSrc: '" + safeLogo + "' };");
             sb.AppendLine("    /*__ALKAMEL_CONFIG_END__*/");
             sb.AppendLine("    (function(){");
             sb.AppendLine("      var cfg = window.ALKAMEL_MAINTENANCE_CONFIG || {};");
@@ -2338,17 +2738,21 @@ namespace AlkamelStrahaSingleExe
             sb.AppendLine("      if(logoEl && cfg.logoSrc){ logoEl.src = cfg.logoSrc; }");
             sb.AppendLine("      var target = String(cfg.targetUrl || 'http://127.0.0.1:3000').replace(/\\/+$/, '');");
             sb.AppendLine("      var fallback = String(cfg.fallbackUrl || 'http://127.0.0.1:3000').replace(/\\/+$/, '');");
+            sb.AppendLine("      var targetPath = String(cfg.targetPath || '');");
+            sb.AppendLine("      if(targetPath && targetPath.charAt(0) !== '/') targetPath = '/' + targetPath;");
             sb.AppendLine("      var port = cfg.port || 3000;");
+            sb.AppendLine("      var retryMs = Math.max(1000, Math.min(2500, Number(cfg.retryIntervalMs) || 1200));");
+            sb.AppendLine("      var startedAt = Date.now();");
             sb.AppendLine("      var info = document.getElementById('targetInfo');");
             sb.AppendLine("      var btn = document.getElementById('retryBtn');");
             sb.AppendLine("      var status = document.getElementById('statusText');");
             sb.AppendLine("      var checking = false;");
             sb.AppendLine("      var redirected = false;");
-            sb.AppendLine("      info.textContent = target + '  (Port: ' + port + ')';");
+            sb.AppendLine("      info.textContent = target + targetPath + '  (Port: ' + port + ')';");
             sb.AppendLine("      function probe(base){");
             sb.AppendLine("        return new Promise(function(resolve){");
             sb.AppendLine("          var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;");
-            sb.AppendLine("          var t = setTimeout(function(){ if(ctrl){try{ctrl.abort();}catch(e){}} resolve(false); }, 2500);");
+            sb.AppendLine("          var t = setTimeout(function(){ if(ctrl){try{ctrl.abort();}catch(e){}} resolve(false); }, 1100);");
             sb.AppendLine("          fetch(base + '/api/health?_t=' + Date.now(), { mode:'no-cors', cache:'no-store', signal: ctrl ? ctrl.signal : undefined })");
             sb.AppendLine("            .then(function(){ clearTimeout(t); resolve(true); })");
             sb.AppendLine("            .catch(function(){ clearTimeout(t); resolve(false); });");
@@ -2357,8 +2761,9 @@ namespace AlkamelStrahaSingleExe
             sb.AppendLine("      function checkNow(manual){");
             sb.AppendLine("        if(checking || redirected) return;");
             sb.AppendLine("        checking = true; btn.disabled = true;");
+            sb.AppendLine("        var sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));");
             sb.AppendLine("        status.className = 'status wait';");
-            sb.AppendLine("        status.textContent = manual ? 'جاري التحقق من المنفذ ' + port + '...' : 'جاري الفحص التلقائي للمنفذ ' + port + '...';");
+            sb.AppendLine("        status.textContent = 'جاري التحقق من جاهزية المنفذ ' + port + '... (' + sec + ' ث)';");
             sb.AppendLine("        probe(target).then(function(ok){");
             sb.AppendLine("          if(ok) return target;");
             sb.AppendLine("          if(fallback && fallback !== target){ return probe(fallback).then(function(ok2){ return ok2 ? fallback : null; }); }");
@@ -2367,17 +2772,18 @@ namespace AlkamelStrahaSingleExe
             sb.AppendLine("          if(live){");
             sb.AppendLine("            redirected = true;");
             sb.AppendLine("            status.className = 'status ok';");
-            sb.AppendLine("            status.textContent = 'تم تشغيل السيرفر! جاري فتح استراحة الكامل...';");
-            sb.AppendLine("            setTimeout(function(){ window.location.href = live + '/'; }, 350);");
+            sb.AppendLine("            status.textContent = 'السيرفر جاهز الآن! جاري الفتح التلقائي...';");
+            sb.AppendLine("            setTimeout(function(){ window.location.href = live + (targetPath || '/'); }, 220);");
             sb.AppendLine("            return;");
             sb.AppendLine("          }");
+            sb.AppendLine("          var sec2 = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));");
             sb.AppendLine("          status.className = 'status wait';");
-            sb.AppendLine("          status.textContent = 'السيرفر ما زال متوقفاً على المنفذ ' + port + ' — ستُعاد المحاولة تلقائياً.';");
+            sb.AppendLine("          status.textContent = (cfg.mode === 'starting' ? 'جاري تشغيل المحرك على المنفذ ' : 'السيرفر متوقف على المنفذ ') + port + ' (' + sec2 + ' ث) — إعادة المحاولة تلقائياً...';");
             sb.AppendLine("        }).finally(function(){ checking = false; if(!redirected) btn.disabled = false; });");
             sb.AppendLine("      }");
             sb.AppendLine("      btn.addEventListener('click', function(){ checkNow(true); });");
-            sb.AppendLine("      setInterval(function(){ checkNow(false); }, 4500);");
-            sb.AppendLine("      setTimeout(function(){ checkNow(false); }, 800);");
+            sb.AppendLine("      setInterval(function(){ checkNow(false); }, retryMs);");
+            sb.AppendLine("      setTimeout(function(){ checkNow(false); }, 250);");
             sb.AppendLine("    })();");
             sb.AppendLine("  </script>");
             sb.AppendLine("</body>");
@@ -2385,16 +2791,19 @@ namespace AlkamelStrahaSingleExe
             return sb.ToString();
         }
 
-        private void OpenLocalMaintenancePage()
+        private void OpenLocalWaitingOrMaintenancePage(string mode, string targetPath)
         {
             int port = GetEffectivePort();
             string targetUrl = BuildAccessUrlForPort(_activeHost, port, "");
             string fallbackUrl = BuildAccessUrlForPort("127.0.0.1", port, "");
             string logoSrc = BuildEmbeddedLogoDataUri();
+            string safeMode = string.Equals(mode, "starting", StringComparison.OrdinalIgnoreCase) ? "starting" : "maintenance";
+            string safePath = string.IsNullOrEmpty(targetPath) ? "" : targetPath;
+            int retryMs = safeMode == "starting" ? 1200 : 1800;
 
             string configBlock =
                 "/*__ALKAMEL_CONFIG_START__*/\r\n" +
-                "    window.ALKAMEL_MAINTENANCE_CONFIG = { targetUrl: '" + EscapeJsSingleQuoted(targetUrl) + "', fallbackUrl: '" + EscapeJsSingleQuoted(fallbackUrl) + "', port: " + port + ", logoSrc: '" + EscapeJsSingleQuoted(logoSrc) + "' };\r\n" +
+                "    window.ALKAMEL_MAINTENANCE_CONFIG = { targetUrl: '" + EscapeJsSingleQuoted(targetUrl) + "', fallbackUrl: '" + EscapeJsSingleQuoted(fallbackUrl) + "', targetPath: '" + EscapeJsSingleQuoted(safePath) + "', mode: '" + safeMode + "', retryIntervalMs: " + retryMs + ", port: " + port + ", logoSrc: '" + EscapeJsSingleQuoted(logoSrc) + "' };\r\n" +
                 "    /*__ALKAMEL_CONFIG_END__*/";
 
             string htmlContent = null;
@@ -2422,14 +2831,15 @@ namespace AlkamelStrahaSingleExe
 
             if (string.IsNullOrEmpty(htmlContent))
             {
-                htmlContent = BuildEmbeddedMaintenanceHtml(targetUrl, fallbackUrl, port, logoSrc);
+                htmlContent = BuildEmbeddedMaintenanceHtml(targetUrl, fallbackUrl, port, logoSrc, safeMode, safePath);
             }
 
+            string fileName = safeMode == "starting" ? "starting.html" : "maintenance.html";
             string launchPath = null;
             string[] writeTargets =
             {
-                Path.Combine(EmbeddedServerRuntime.GetAppDataDirectory(), "maintenance.html"),
-                Path.Combine(Path.GetTempPath(), "alkamel-straha-maintenance.html")
+                Path.Combine(EmbeddedServerRuntime.GetAppDataDirectory(), fileName),
+                Path.Combine(Path.GetTempPath(), "alkamel-straha-" + fileName)
             };
 
             foreach (string outPath in writeTargets)
@@ -2446,8 +2856,10 @@ namespace AlkamelStrahaSingleExe
             if (string.IsNullOrEmpty(launchPath) || !File.Exists(launchPath))
             {
                 MessageBox.Show(
-                    "الاستراحة في وضع الصيانة وسيتم فتحها قريباً. اضغط «تشغيل السيرفر» لإعادة تشغيلها.",
-                    "استراحة الكامل — وضع الصيانة",
+                    safeMode == "starting"
+                        ? "جاري تشغيل سيرفر استراحة الكامل... يرجى الانتظار لحظات حتى تصبح الشارة خضراء."
+                        : "الاستراحة في وضع الصيانة وسيتم فتحها قريباً. اضغط «تشغيل السيرفر» لإعادة تشغيلها.",
+                    "استراحة الكامل",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information
                 );
@@ -2461,7 +2873,7 @@ namespace AlkamelStrahaSingleExe
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    "تعذر فتح صفحة الصيانة المحلية:\n" + ex.Message,
+                    "تعذر فتح صفحة الانتظار/الصيانة المحلية:\n" + ex.Message,
                     "تنبيه",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
@@ -2469,11 +2881,22 @@ namespace AlkamelStrahaSingleExe
             }
         }
 
+        private void OpenLocalMaintenancePage()
+        {
+            OpenLocalWaitingOrMaintenancePage("maintenance", "");
+        }
+
         private void OpenUrlInBrowser(string suffix)
         {
-            if (!_isRunning)
+            if (!_isRunning && !_isStarting)
             {
                 StartServerProcess();
+            }
+            // Never open the raw http://10.10.10.10:3000/admin URL before real TCP/HTTP readiness (avoids ERR_CONNECTION_REFUSED)
+            if (!_isReady)
+            {
+                OpenLocalWaitingOrMaintenancePage("starting", suffix);
+                return;
             }
             string url = BuildAccessUrl(suffix);
             try
