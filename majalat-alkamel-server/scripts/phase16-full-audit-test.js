@@ -5426,16 +5426,33 @@ async function run() {
     const siblingAfter = JSON.parse(siblingAfterRes.body);
     assert.strictEqual(siblingAfter.missingCount, 1, `Sibling 2025 هندي must still have 1 untouched missing poster, got ${siblingAfter.missingCount}`);
 
-    // E) Verify Admin UI includes deep recursive scope tree, sessionStorage cache, filter, lazy deeper branch button, and always-enabled start button
+    // E) Verify Admin UI includes deep recursive scope tree, progressive drill-down cascade picker, stable selected label/path binding, prominent 22px chevron-down, fast scroll-down indicator, sessionStorage cache, filter, lazy deeper branch button, and always-enabled start button
     assert.ok(
       freshAdminHtml22.includes('/api/admin/posters/scope-tree') &&
       freshAdminHtml22.includes('POSTER_SCOPE_TREE_SS_KEY') &&
       freshAdminHtml22.includes('id="pfLoadDeeperBtn"') &&
       freshAdminHtml22.includes('id="pfScopeFilterInput"') &&
+      freshAdminHtml22.includes('id="pfScopePicker"') &&
+      freshAdminHtml22.includes('id="pfScopeTriggerBtn"') &&
+      freshAdminHtml22.includes('id="pfScopeSelectedLabel"') &&
+      freshAdminHtml22.includes('id="pfScopeSelectedPath"') &&
+      freshAdminHtml22.includes('id="pfScopeChevron"') &&
+      freshAdminHtml22.includes('width="22" height="22"') &&
+      freshAdminHtml22.includes('id="pfScopeBreadcrumb"') &&
+      freshAdminHtml22.includes('id="pfScopeBackBtn"') &&
+      freshAdminHtml22.includes('id="pfScopePickCurrentBtn"') &&
+      freshAdminHtml22.includes('id="pfScopeScrollDownBtn"') &&
+      freshAdminHtml22.includes('selectedNodeId') &&
+      freshAdminHtml22.includes('selectedLabel') &&
+      freshAdminHtml22.includes('selectedPath') &&
+      freshAdminHtml22.includes('drillIntoPosterScopeNode') &&
+      freshAdminHtml22.includes('goUpPosterScopeLevel') &&
+      freshAdminHtml22.includes('selectCurrentPosterScopeLevel') &&
+      freshAdminHtml22.includes('scrollPosterScopeListDown') &&
       freshAdminHtml22.includes('folderItemId') &&
       freshAdminHtml22.includes('مستوى ${level}') &&
       freshAdminHtml22.includes('syncPosterFetchStartButtonState'),
-      'admin.html must support 5-level recursive scope tree, sessionStorage cache, quick filter, lazy deeper branch loading, and non-blocking start button'
+      'admin.html must support 5-level progressive drill-down cascade scope picker, stable selected label/path binding, prominent 22px chevron-down, fast scroll-down indicator, sessionStorage cache, quick filter, lazy deeper branch loading, and non-blocking start button'
     );
 
     // =========================================================================

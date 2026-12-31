@@ -2012,6 +2012,406 @@
         grid-template-columns: 1fr;
       }
     }
+
+    /* Progressive Drill-Down Scope Picker (#posterFetchModal) */
+    .pf-scope-picker {
+      position: relative;
+      width: 100%;
+    }
+    .pf-scope-trigger {
+      width: 100%;
+      min-height: 54px;
+      padding: 8px 12px 8px 10px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.92), rgba(15, 23, 42, 0.78));
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      text-align: right;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+    }
+    .pf-scope-trigger:hover {
+      border-color: rgba(167, 139, 250, 0.65);
+      background: rgba(30, 41, 59, 0.92);
+    }
+    .pf-scope-trigger:focus-visible {
+      outline: 2px solid #a78bfa;
+      outline-offset: 2px;
+    }
+    .pf-scope-picker.is-open .pf-scope-trigger {
+      border-color: #8b5cf6;
+      box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.22);
+    }
+    .pf-scope-selected-info {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow: hidden;
+    }
+    .pf-scope-selected-label {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #f8fafc;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pf-scope-selected-path {
+      font-size: 11.5px;
+      color: #c4b5fd;
+      line-height: 1.3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pf-scope-chevron-wrap {
+      flex: 0 0 auto;
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: rgba(139, 92, 246, 0.20);
+      border: 1px solid rgba(167, 139, 250, 0.45);
+      color: #ede9fe;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+    .pf-scope-trigger:hover .pf-scope-chevron-wrap,
+    .pf-scope-picker.is-open .pf-scope-chevron-wrap {
+      background: rgba(139, 92, 246, 0.36);
+      border-color: #a78bfa;
+      color: #ffffff;
+    }
+    .pf-scope-chevron {
+      width: 22px;
+      height: 22px;
+      display: block;
+      transition: transform 0.2s ease;
+    }
+    .pf-scope-picker.is-open .pf-scope-chevron {
+      transform: rotate(180deg);
+    }
+    .pf-scope-panel {
+      display: none;
+      margin-top: 8px;
+      border-radius: 14px;
+      border: 1px solid rgba(139, 92, 246, 0.45);
+      background: #0f172a;
+      box-shadow: 0 18px 40px rgba(2, 6, 23, 0.65);
+      overflow: hidden;
+    }
+    .pf-scope-picker.is-open .pf-scope-panel {
+      display: block;
+    }
+    .pf-scope-panel-top {
+      padding: 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      background: rgba(30, 41, 59, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .pf-scope-search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .pf-scope-search-wrap .input {
+      width: 100%;
+      margin: 0;
+      padding: 7px 10px 7px 34px;
+      font-size: 12px;
+      background: rgba(15, 23, 42, 0.85);
+    }
+    .pf-scope-clear-search {
+      position: absolute;
+      left: 6px;
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 6px;
+      background: rgba(148, 163, 184, 0.18);
+      color: #e2e8f0;
+      font-size: 12px;
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+    }
+    .pf-scope-clear-search:hover {
+      background: rgba(239, 68, 68, 0.32);
+    }
+    .pf-scope-all-btn {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 9px;
+      border: 1px solid rgba(139, 92, 246, 0.32);
+      background: rgba(139, 92, 246, 0.12);
+      color: #ede9fe;
+      font-size: 12.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      text-align: right;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .pf-scope-all-btn:hover {
+      background: rgba(139, 92, 246, 0.24);
+      border-color: rgba(167, 139, 250, 0.65);
+    }
+    .pf-scope-all-btn.is-selected {
+      background: linear-gradient(90deg, rgba(124, 58, 237, 0.35), rgba(14, 165, 233, 0.24));
+      border-color: #a78bfa;
+      color: #ffffff;
+    }
+    .pf-scope-nav-bar {
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      background: rgba(15, 23, 42, 0.85);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .pf-scope-breadcrumb {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      line-height: 1.4;
+    }
+    .pf-scope-crumb-btn {
+      border: none;
+      background: rgba(148, 163, 184, 0.14);
+      color: #e2e8f0;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      cursor: pointer;
+      max-width: 190px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pf-scope-crumb-btn:hover {
+      background: rgba(139, 92, 246, 0.32);
+      color: #ffffff;
+    }
+    .pf-scope-crumb-btn.is-current {
+      background: rgba(139, 92, 246, 0.28);
+      color: #ede9fe;
+      font-weight: 700;
+      cursor: default;
+    }
+    .pf-scope-crumb-sep {
+      color: #64748b;
+      font-weight: 700;
+      padding: 0 2px;
+    }
+    .pf-scope-nav-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pf-scope-nav-btn {
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(30, 41, 59, 0.85);
+      color: #e2e8f0;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .pf-scope-nav-btn:hover {
+      background: rgba(51, 65, 85, 0.95);
+      border-color: rgba(167, 139, 250, 0.55);
+    }
+    .pf-scope-nav-btn-pick {
+      background: linear-gradient(90deg, rgba(124, 58, 237, 0.82), rgba(14, 165, 233, 0.72));
+      border-color: rgba(196, 181, 253, 0.55);
+      color: #ffffff;
+    }
+    .pf-scope-nav-btn-pick:hover {
+      filter: brightness(1.08);
+    }
+    .pf-scope-list-wrap {
+      position: relative;
+      background: #0b1120;
+    }
+    .pf-scope-list {
+      max-height: 256px;
+      overflow-y: auto;
+      scroll-behavior: smooth;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .pf-scope-list.has-scroll-cue {
+      padding-bottom: 44px;
+    }
+    .pf-scope-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      background: rgba(30, 41, 59, 0.45);
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .pf-scope-item:hover {
+      background: rgba(51, 65, 85, 0.58);
+      border-color: rgba(167, 139, 250, 0.42);
+    }
+    .pf-scope-item.is-selected {
+      background: rgba(124, 58, 237, 0.24);
+      border-color: #a78bfa;
+    }
+    .pf-scope-item-main {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      cursor: pointer;
+      padding: 2px 0;
+    }
+    .pf-scope-item-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .pf-scope-item-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f1f5f9;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pf-scope-item-sub {
+      font-size: 11px;
+      color: #94a3b8;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pf-scope-level-pill {
+      flex-shrink: 0;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      background: rgba(139, 92, 246, 0.22);
+      color: #ddd6fe;
+    }
+    .pf-scope-item-actions {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .pf-scope-act-btn {
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      background: rgba(15, 23, 42, 0.85);
+      color: #e2e8f0;
+      white-space: nowrap;
+    }
+    .pf-scope-act-btn:hover {
+      border-color: #a78bfa;
+      background: rgba(124, 58, 237, 0.28);
+      color: #ffffff;
+    }
+    .pf-scope-act-btn.is-pick {
+      border-color: rgba(16, 185, 129, 0.42);
+      background: rgba(16, 185, 129, 0.14);
+      color: #6ee7b7;
+    }
+    .pf-scope-act-btn.is-pick:hover {
+      background: rgba(16, 185, 129, 0.30);
+      color: #ffffff;
+    }
+    .pf-scope-act-btn.is-drill {
+      border-color: rgba(139, 92, 246, 0.42);
+      background: rgba(139, 92, 246, 0.18);
+      color: #ddd6fe;
+    }
+    .pf-scope-act-btn.is-drill:hover {
+      background: rgba(139, 92, 246, 0.38);
+      color: #ffffff;
+    }
+    .pf-scope-empty {
+      padding: 18px 12px;
+      text-align: center;
+      font-size: 12px;
+      color: #94a3b8;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    .pf-scope-scroll-down-btn {
+      position: absolute;
+      left: 50%;
+      bottom: 8px;
+      transform: translateX(-50%);
+      z-index: 4;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(167, 139, 250, 0.72);
+      background: linear-gradient(90deg, rgba(91, 33, 182, 0.94), rgba(30, 64, 175, 0.94));
+      color: #ffffff;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(2, 6, 23, 0.72);
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+    .pf-scope-scroll-down-btn:hover {
+      filter: brightness(1.12);
+      transform: translateX(-50%) translateY(1px);
+    }
+    .pf-scope-scroll-fade {
+      pointer-events: none;
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 44px;
+      background: linear-gradient(to bottom, rgba(11, 17, 32, 0), rgba(11, 17, 32, 0.94));
+      display: none;
+      z-index: 3;
+    }
   </style>
   <link rel="stylesheet" href="/assets/css/admin-notifications.css?v=20261224-1" />
 </head>
@@ -2697,13 +3097,62 @@
 
     <div class="field">
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
-        <label for="pfSectionSelect" style="margin-bottom:0;">نطاق الجلب (القسم أو المجلد الفرعي المستهدف — حتى 5 مستويات)</label>
+        <label for="pfScopeTriggerBtn" style="margin-bottom:0;">نطاق الجلب (القسم أو المجلد الفرعي المستهدف — اختيار متدرج حتى 5 مستويات)</label>
         <button type="button" id="pfLoadDeeperBtn" class="btn btn-sm btn-ghost" style="display:none; padding:2px 8px; font-size:11px;" onclick="loadDeeperPosterScopeBranch()">📂 تحميل الفروع الأعمق</button>
       </div>
-      <input type="text" id="pfScopeFilterInput" class="input" style="margin-bottom:6px; padding:6px 10px; font-size:12px;" placeholder="🔍 تصفية سريعة في شجرة الأقسام والمجلدات (مثل: 2026 هندي@ أو أنمي)..." oninput="onPosterScopeFilterInput()" autocomplete="off" />
-      <select id="pfSectionSelect" class="select" onchange="onPosterFetchSectionChanged()">
-        <option value="all" data-node-type="all" data-section-id="all" data-folder-item-id="" data-section-slug="all" data-section-path="" data-level="0">جميع الأقسام (المكتبة بالكامل)</option>
+
+      <!-- Hidden synced native select for backwards compatibility -->
+      <select id="pfSectionSelect" class="select" style="display:none;" aria-hidden="true" tabindex="-1" onchange="onPosterFetchSectionChanged()">
+        <option value="all" data-node-type="all" data-section-id="all" data-folder-item-id="" data-section-slug="all" data-section-path="" data-hierarchy-path="جميع الأقسام" data-level="0" data-has-deeper="0">جميع الأقسام (المكتبة بالكامل)</option>
       </select>
+
+      <!-- Custom Progressive Drill-Down / Cascade Selector -->
+      <div id="pfScopePicker" class="pf-scope-picker">
+        <button type="button" id="pfScopeTriggerBtn" class="pf-scope-trigger" aria-expanded="false" aria-controls="pfScopePanel" onclick="togglePosterScopeDropdown()">
+          <span class="pf-scope-selected-info">
+            <span id="pfScopeSelectedLabel" class="pf-scope-selected-label" dir="auto" title="جميع الأقسام (المكتبة بالكامل)">جميع الأقسام (المكتبة بالكامل)</span>
+            <span id="pfScopeSelectedPath" class="pf-scope-selected-path" dir="auto" title="المكتبة بالكامل — انقر لاختيار قسم رئيسي أو التدرج للفروع">المكتبة بالكامل — انقر لاختيار قسم رئيسي أو التدرج للفروع</span>
+          </span>
+          <span class="pf-scope-chevron-wrap" aria-hidden="true">
+            <svg id="pfScopeChevron" class="pf-scope-chevron" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </span>
+        </button>
+
+        <div id="pfScopePanel" class="pf-scope-panel" role="region" aria-label="منتقي نطاق الجلب المتدرج">
+          <div class="pf-scope-panel-top">
+            <div class="pf-scope-search-wrap">
+              <input type="text" id="pfScopeFilterInput" class="input" placeholder="🔍 بحث سريع في جميع المستويات (مثل: 2026 هندي@ أو أنمي)..." oninput="onPosterScopeFilterInput()" autocomplete="off" />
+              <button type="button" id="pfScopeClearSearchBtn" class="pf-scope-clear-search" onclick="clearPosterScopeSearch()" aria-label="مسح البحث" title="مسح البحث">✕</button>
+            </div>
+            <button type="button" id="pfScopeAllBtn" class="pf-scope-all-btn is-selected" onclick="selectAllPosterScope()">
+              <span>🌐 جميع الأقسام (المكتبة بالكامل)</span>
+              <span style="font-size:11px; opacity:0.85;">نطاق شامل</span>
+            </button>
+          </div>
+
+          <div id="pfScopeNavBar" class="pf-scope-nav-bar">
+            <div id="pfScopeBreadcrumb" class="pf-scope-breadcrumb" dir="auto"></div>
+            <div id="pfScopeNavActions" class="pf-scope-nav-actions" style="display:none;">
+              <button type="button" id="pfScopeBackBtn" class="pf-scope-nav-btn" onclick="goUpPosterScopeLevel()">⬆ رجوع لمستوى أعلى</button>
+              <button type="button" id="pfScopePickCurrentBtn" class="pf-scope-nav-btn pf-scope-nav-btn-pick" onclick="selectCurrentPosterScopeLevel()">✅ اختيار هذا المستوى للجلب</button>
+            </div>
+          </div>
+
+          <div id="pfScopeListWrap" class="pf-scope-list-wrap">
+            <div id="pfScopeList" class="pf-scope-list" onscroll="updatePosterScopeScrollCue()"></div>
+            <div id="pfScopeScrollFade" class="pf-scope-scroll-fade" aria-hidden="true"></div>
+            <button type="button" id="pfScopeScrollDownBtn" class="pf-scope-scroll-down-btn" onclick="scrollPosterScopeListDown()" aria-label="تمرير القائمة للأسفل">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span id="pfScopeScrollDownText">تمرير للأسفل</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div id="pfSectionsStatus" style="display:none; margin-top:6px; font-size:11.5px; color:#94a3b8; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;"></div>
     </div>
 
@@ -4775,6 +5224,40 @@
     return normalizeAdminSectionOptions(merged);
   }
 
+  function createDefaultPosterScopeSelection() {
+    return {
+      selectedNodeId: 'all',
+      selectedLabel: 'جميع الأقسام (المكتبة بالكامل)',
+      selectedPath: 'المكتبة بالكامل — انقر لاختيار قسم رئيسي أو التدرج للفروع',
+      scope: 'all',
+      value: 'all',
+      sectionId: 'all',
+      folderItemId: null,
+      sectionSlug: 'all',
+      sectionPath: '',
+      folderPath: '',
+      hierarchyPath: 'جميع الأقسام',
+      level: 0,
+      hasDeeperChildren: false
+    };
+  }
+
+  function ensurePosterScopePickerState() {
+    if (!state.posterScopeSelection || typeof state.posterScopeSelection !== 'object') {
+      state.posterScopeSelection = createDefaultPosterScopeSelection();
+    }
+    if (typeof state.posterScopeBrowseParent !== 'string' || !state.posterScopeBrowseParent) {
+      state.posterScopeBrowseParent = 'all';
+    }
+    if (!state._posterScopeFetchedBranchMap || typeof state._posterScopeFetchedBranchMap !== 'object') {
+      state._posterScopeFetchedBranchMap = {};
+    }
+    if (typeof state._posterScopeLoadingParent !== 'string') {
+      state._posterScopeLoadingParent = '';
+    }
+    return state.posterScopeSelection;
+  }
+
   function normalizePosterScopeNodes(rawList) {
     if (!Array.isArray(rawList) || rawList.length === 0) return [];
     const seen = new Set();
@@ -4800,13 +5283,17 @@
         : (Number.isFinite(Number(raw.level)) ? Math.max(0, Number(raw.level) - 1) : 0);
       const level = Number.isFinite(Number(raw.level)) && Number(raw.level) > 0 ? Number(raw.level) : (depth + 1);
       const hierarchyPath = String(raw.hierarchyPath || title);
+      const rawParent = raw.parentValue !== undefined && raw.parentValue !== null
+        ? String(raw.parentValue).trim()
+        : (raw.parentId ? String(raw.parentId).trim() : (raw.parent_id ? String(raw.parent_id).trim() : 'all'));
+      const parentValue = (!rawParent || rawParent === '0' || rawParent === 'null' || rawParent === 'undefined') ? 'all' : rawParent;
       out.push({
         value,
         nodeType: isFolder ? 'folder' : 'section',
         id: isFolder ? folderItemId : sectionId,
         sectionId,
         folderItemId,
-        parentValue: String(raw.parentValue || (raw.parentId ? String(raw.parentId) : 'all')),
+        parentValue,
         title,
         name: title,
         slug: String(raw.slug || (isFolder ? `folder-${folderItemId}` : makeAdminSectionSlug({ id: sectionId, title }))),
@@ -4855,18 +5342,139 @@
     return normalizePosterScopeNodes(getCachedAdminSectionOptions());
   }
 
+  function buildPosterScopeSelectionFromNode(node) {
+    if (!node || String(node.value || '') === 'all') {
+      return createDefaultPosterScopeSelection();
+    }
+    const safeTitle = String(node.title || node.name || '').trim() || String(node.hierarchyPath || '').trim() || 'نطاق محدد';
+    const safePath = String(node.hierarchyPath || node.path || safeTitle).trim() || safeTitle;
+    const level = Math.max(1, Number(node.level || (Number(node.depth || 0) + 1)));
+    const levelSuffix = level >= 2 ? ` (مستوى ${level})` : '';
+    const hiddenSuffix = node.isHidden ? ' [مخفي]' : '';
+    const selectedLabel = `${safeTitle}${levelSuffix}${hiddenSuffix}`;
+    const selectedPath = level >= 2 ? safePath : `قسم رئيسي (مستوى 1) — ${safePath}`;
+    const isFolder = node.nodeType === 'folder' || /^folder:\d+$/i.test(String(node.value || ''));
+    const folderItemId = isFolder
+      ? (Number(node.folderItemId) > 0 ? Number(node.folderItemId) : Number.parseInt(String(node.value || '').replace(/^folder:/i, ''), 10) || null)
+      : null;
+    const sectionId = Number(node.sectionId || (isFolder ? 0 : node.id)) || (isFolder ? null : node.value);
+    return {
+      selectedNodeId: String(node.value),
+      selectedLabel,
+      selectedPath,
+      scope: isFolder ? 'folder' : 'section',
+      value: String(node.value),
+      sectionId,
+      folderItemId,
+      sectionSlug: String(node.slug || (folderItemId ? `folder-${folderItemId}` : '')),
+      sectionPath: String(node.path || safePath),
+      folderPath: isFolder ? String(node.path || safePath) : '',
+      hierarchyPath: safePath,
+      level,
+      hasDeeperChildren: Boolean(node.hasDeeperChildren)
+    };
+  }
+
+  function renderPosterScopeTriggerUi() {
+    const selState = ensurePosterScopePickerState();
+    const labelEl = document.getElementById('pfScopeSelectedLabel');
+    const pathEl = document.getElementById('pfScopeSelectedPath');
+    const allBtn = document.getElementById('pfScopeAllBtn');
+    const safeLabel = String(selState.selectedLabel || '').trim() || 'جميع الأقسام (المكتبة بالكامل)';
+    const safePath = String(selState.selectedPath || '').trim() || safeLabel;
+    if (labelEl) {
+      labelEl.textContent = safeLabel;
+      labelEl.title = safePath;
+    }
+    if (pathEl) {
+      pathEl.textContent = safePath;
+      pathEl.title = safePath;
+    }
+    if (allBtn) {
+      allBtn.classList.toggle('is-selected', selState.selectedNodeId === 'all');
+    }
+  }
+
+  function applyPosterScopeSelection(nodeOrValue, { closePanel = true, triggerSummary = true } = {}) {
+    let resolvedSelection = createDefaultPosterScopeSelection();
+    if (nodeOrValue && typeof nodeOrValue === 'object') {
+      resolvedSelection = buildPosterScopeSelectionFromNode(nodeOrValue);
+    } else if (nodeOrValue !== null && nodeOrValue !== undefined) {
+      const targetVal = String(nodeOrValue).trim();
+      if (targetVal && targetVal !== 'all') {
+        const list = getCachedPosterScopeTree();
+        const found = list.find((n) => String(n.value) === targetVal || String(n.id) === targetVal);
+        if (found) {
+          resolvedSelection = buildPosterScopeSelectionFromNode(found);
+        }
+      }
+    }
+
+    state.posterScopeSelection = resolvedSelection;
+
+    // Keep hidden native <select id="pfSectionSelect"> fully synced
+    const sel = document.getElementById('pfSectionSelect');
+    if (sel) {
+      const hasOption = Array.from(sel.options).some((o) => o.value === resolvedSelection.selectedNodeId);
+      if (!hasOption && resolvedSelection.selectedNodeId !== 'all') {
+        const opt = document.createElement('option');
+        opt.value = resolvedSelection.selectedNodeId;
+        opt.dataset.nodeType = resolvedSelection.scope === 'folder' ? 'folder' : 'section';
+        opt.dataset.sectionId = resolvedSelection.sectionId ? String(resolvedSelection.sectionId) : '';
+        opt.dataset.folderItemId = resolvedSelection.folderItemId ? String(resolvedSelection.folderItemId) : '';
+        opt.dataset.sectionSlug = resolvedSelection.sectionSlug || '';
+        opt.dataset.sectionPath = resolvedSelection.sectionPath || '';
+        opt.dataset.hierarchyPath = resolvedSelection.hierarchyPath || resolvedSelection.selectedLabel;
+        opt.dataset.level = String(resolvedSelection.level || 1);
+        opt.dataset.hasDeeper = resolvedSelection.hasDeeperChildren ? '1' : '0';
+        opt.textContent = resolvedSelection.selectedLabel;
+        sel.appendChild(opt);
+      }
+      sel.value = resolvedSelection.selectedNodeId;
+    }
+
+    renderPosterScopeTriggerUi();
+    syncPosterScopeDeeperButton();
+    syncPosterFetchStartButtonState();
+    if (closePanel) {
+      setPosterScopeDropdownOpen(false);
+    } else if (state.posterScopeOpen) {
+      renderPosterScopeDrilldownList();
+    }
+    if (triggerSummary) {
+      refreshPosterFetchSummary();
+    }
+  }
+
   function getSelectedPosterSectionTarget() {
     const sel = document.getElementById('pfSectionSelect');
-    if (!sel) return { scope: 'all', sectionId: 'all', folderItemId: null, sectionSlug: 'all', sectionPath: '', folderPath: '', hierarchyPath: 'جميع الأقسام', level: 0, hasDeeperChildren: false };
-    const rawVal = String(sel.value || '').trim();
-    const opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
-    if (!rawVal || rawVal === 'all') {
-      return { scope: 'all', sectionId: 'all', folderItemId: null, sectionSlug: 'all', sectionPath: '', folderPath: '', hierarchyPath: 'جميع الأقسام', level: 0, hasDeeperChildren: false };
+    const selState = ensurePosterScopePickerState();
+    const rawVal = sel ? String(sel.value || '').trim() : String(selState.selectedNodeId || 'all').trim();
+    if (selState && String(selState.selectedNodeId || 'all') === (rawVal || 'all')) {
+      return {
+        scope: selState.scope,
+        value: selState.value,
+        selectedNodeId: selState.selectedNodeId,
+        selectedLabel: selState.selectedLabel,
+        selectedPath: selState.selectedPath,
+        sectionId: selState.sectionId,
+        folderItemId: selState.folderItemId,
+        sectionSlug: selState.sectionSlug,
+        sectionPath: selState.sectionPath,
+        folderPath: selState.folderPath,
+        hierarchyPath: selState.hierarchyPath,
+        level: selState.level,
+        hasDeeperChildren: selState.hasDeeperChildren
+      };
     }
+    if (!sel || !rawVal || rawVal === 'all') {
+      return createDefaultPosterScopeSelection();
+    }
+    const opt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
     const nodeType = String(opt?.dataset?.nodeType || (/^folder:\d+$/i.test(rawVal) ? 'folder' : 'section')).toLowerCase();
     const level = Number.parseInt(String(opt?.dataset?.level || '1'), 10) || 1;
     const hasDeeperChildren = String(opt?.dataset?.hasDeeper || '') === '1';
-    const hierarchyPath = String(opt?.dataset?.hierarchyPath || opt?.textContent || '').trim();
+    const hierarchyPath = String(opt?.dataset?.hierarchyPath || opt?.textContent || '').trim() || 'نطاق محدد';
     if (nodeType === 'folder' || /^folder:\d+$/i.test(rawVal)) {
       const folderItemId = Number.parseInt(String(opt?.dataset?.folderItemId || rawVal.replace(/^folder:/i, '')), 10) || null;
       const sectionId = Number.parseInt(String(opt?.dataset?.sectionId || ''), 10) || null;
@@ -4874,6 +5482,9 @@
       return {
         scope: 'folder',
         value: rawVal,
+        selectedNodeId: rawVal,
+        selectedLabel: hierarchyPath,
+        selectedPath: hierarchyPath,
         sectionId,
         folderItemId,
         sectionSlug: String(opt?.dataset?.sectionSlug || (folderItemId ? `folder-${folderItemId}` : '')),
@@ -4888,6 +5499,9 @@
     return {
       scope: 'section',
       value: rawVal,
+      selectedNodeId: rawVal,
+      selectedLabel: hierarchyPath,
+      selectedPath: hierarchyPath,
       sectionId: Number.isInteger(parsedId) && parsedId > 0 ? parsedId : rawVal,
       folderItemId: null,
       sectionSlug: String(opt?.dataset?.sectionSlug || ''),
@@ -4928,33 +5542,395 @@
     return `${indent}${baseText}${levelTag}${deeperTag}${hiddenTag}`;
   }
 
-  function populatePosterFetchSectionSelect(nodes, preferredValue = null, filterQuery = null) {
-    const sel = document.getElementById('pfSectionSelect');
-    if (!sel) return;
-    const prevValue = preferredValue !== null && preferredValue !== undefined && String(preferredValue).trim() !== ''
-      ? String(preferredValue).trim()
-      : String(sel.value || 'all').trim();
+  function buildPosterScopeTreeIndex(nodes) {
+    const list = normalizePosterScopeNodes(nodes);
+    const nodeByValue = new Map();
+    for (const n of list) nodeByValue.set(n.value, n);
+    const childrenByParent = new Map();
+    childrenByParent.set('all', []);
+    for (const n of list) {
+      const parentKey = (n.parentValue && n.parentValue !== 'all' && nodeByValue.has(n.parentValue))
+        ? n.parentValue
+        : 'all';
+      if (!childrenByParent.has(parentKey)) childrenByParent.set(parentKey, []);
+      childrenByParent.get(parentKey).push(n);
+    }
+    return { list, nodeByValue, childrenByParent };
+  }
+
+  function setPosterScopeDropdownOpen(open) {
+    const picker = document.getElementById('pfScopePicker');
+    const trigger = document.getElementById('pfScopeTriggerBtn');
+    const nextOpen = Boolean(open);
+    state.posterScopeOpen = nextOpen;
+    if (picker) picker.classList.toggle('is-open', nextOpen);
+    if (trigger) trigger.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    if (nextOpen) {
+      renderPosterScopeDrilldownList();
+      schedulePosterScopeScrollCueUpdate();
+    }
+  }
+
+  function togglePosterScopeDropdown(forceOpen = null) {
+    const nextOpen = forceOpen === null ? !state.posterScopeOpen : Boolean(forceOpen);
+    setPosterScopeDropdownOpen(nextOpen);
+  }
+
+  function schedulePosterScopeScrollCueUpdate() {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => updatePosterScopeScrollCue());
+    } else {
+      setTimeout(() => updatePosterScopeScrollCue(), 20);
+    }
+  }
+
+  function updatePosterScopeScrollCue() {
+    const listEl = document.getElementById('pfScopeList');
+    const btn = document.getElementById('pfScopeScrollDownBtn');
+    const fade = document.getElementById('pfScopeScrollFade');
+    const txt = document.getElementById('pfScopeScrollDownText');
+    if (!listEl || !btn) return;
+    const remaining = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight;
+    const showCue = state.posterScopeOpen && remaining > 12;
+    btn.style.display = showCue ? 'inline-flex' : 'none';
+    if (fade) fade.style.display = showCue ? 'block' : 'none';
+    listEl.classList.toggle('has-scroll-cue', showCue);
+    if (showCue && txt) {
+      const approxRows = Math.max(1, Math.round(remaining / 48));
+      txt.textContent = approxRows > 1 ? `تمرير للأسفل (+${approxRows})` : 'تمرير للأسفل';
+    }
+  }
+
+  function scrollPosterScopeListDown() {
+    const listEl = document.getElementById('pfScopeList');
+    if (!listEl) return;
+    const remaining = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight;
+    const step = Math.max(190, Math.round(listEl.clientHeight * 0.85));
+    const targetTop = remaining <= step + 28 ? listEl.scrollHeight : (listEl.scrollTop + step);
+    if (typeof listEl.scrollTo === 'function') {
+      listEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      listEl.scrollTop = targetTop;
+    }
+    setTimeout(() => updatePosterScopeScrollCue(), 240);
+  }
+
+  function clearPosterScopeSearch() {
     const filterEl = document.getElementById('pfScopeFilterInput');
-    const rawFilter = filterQuery !== null && filterQuery !== undefined
-      ? String(filterQuery)
-      : (filterEl ? String(filterEl.value || '') : '');
+    if (filterEl) filterEl.value = '';
+    renderPosterScopeDrilldownList();
+    if (filterEl) filterEl.focus();
+  }
+
+  function selectAllPosterScope() {
+    state.posterScopeBrowseParent = 'all';
+    applyPosterScopeSelection('all', { closePanel: true, triggerSummary: true });
+  }
+
+  function selectPosterScopeNode(nodeValue) {
+    const val = String(nodeValue || '').trim();
+    if (!val || val === 'all') {
+      selectAllPosterScope();
+      return;
+    }
+    applyPosterScopeSelection(val, { closePanel: true, triggerSummary: true });
+  }
+
+  function navigatePosterScopeBreadcrumb(parentValue) {
+    const targetVal = String(parentValue || 'all').trim() || 'all';
+    state.posterScopeBrowseParent = targetVal;
+    const filterEl = document.getElementById('pfScopeFilterInput');
+    if (filterEl && filterEl.value) filterEl.value = '';
+    renderPosterScopeDrilldownList();
+    const listEl = document.getElementById('pfScopeList');
+    if (listEl) listEl.scrollTop = 0;
+    schedulePosterScopeScrollCueUpdate();
+  }
+
+  function goUpPosterScopeLevel() {
+    const { nodeByValue } = buildPosterScopeTreeIndex(getCachedPosterScopeTree());
+    const current = nodeByValue.get(state.posterScopeBrowseParent);
+    if (!current) {
+      navigatePosterScopeBreadcrumb('all');
+      return;
+    }
+    const upParent = (current.parentValue && current.parentValue !== 'all' && nodeByValue.has(current.parentValue))
+      ? current.parentValue
+      : 'all';
+    navigatePosterScopeBreadcrumb(upParent);
+  }
+
+  function selectCurrentPosterScopeLevel() {
+    const browseVal = String(state.posterScopeBrowseParent || 'all');
+    if (browseVal === 'all') {
+      selectAllPosterScope();
+      return;
+    }
+    applyPosterScopeSelection(browseVal, { closePanel: true, triggerSummary: true });
+  }
+
+  async function drillIntoPosterScopeNode(nodeValue) {
+    const val = String(nodeValue || '').trim();
+    if (!val || val === 'all') {
+      navigatePosterScopeBreadcrumb('all');
+      return;
+    }
+    ensurePosterScopePickerState();
+    const filterEl = document.getElementById('pfScopeFilterInput');
+    if (filterEl && filterEl.value) filterEl.value = '';
+
+    const { nodeByValue, childrenByParent } = buildPosterScopeTreeIndex(getCachedPosterScopeTree());
+    const node = nodeByValue.get(val);
+    if (!node) return;
+
+    state.posterScopeBrowseParent = val;
+    renderPosterScopeDrilldownList();
+    const listEl = document.getElementById('pfScopeList');
+    if (listEl) listEl.scrollTop = 0;
+    schedulePosterScopeScrollCueUpdate();
+
+    const directKids = childrenByParent.get(val) || [];
+    const needsLazyLoad = Boolean(
+      node.hasDeeperChildren ||
+      (directKids.length === 0 && node.level < 5 && !state._posterScopeFetchedBranchMap[val])
+    );
+    if (!needsLazyLoad) return;
+
+    state._posterScopeLoadingParent = val;
+    renderPosterScopeDrilldownList();
+    try {
+      const qs = new URLSearchParams();
+      qs.set('maxDepth', '5');
+      qs.set('includeLeafFolders', '1');
+      if (node.nodeType === 'folder' && node.folderItemId) {
+        qs.set('parentFolderId', String(node.folderItemId));
+      } else if (node.sectionId) {
+        qs.set('sectionId', String(node.sectionId));
+      }
+      const res = await api(`/api/admin/posters/scope-tree?${qs.toString()}`, { timeoutMs: 12000 });
+      const fetchedNodes = normalizePosterScopeNodes(res.nodes || []);
+      state._posterScopeFetchedBranchMap[val] = true;
+      const existing = getCachedPosterScopeTree();
+      const existingValues = new Set(existing.map((n) => n.value));
+      const toInsert = fetchedNodes.filter((n) => !existingValues.has(n.value));
+      const anchorIdx = existing.findIndex((n) => n.value === val);
+      let merged;
+      if (anchorIdx >= 0) {
+        merged = [
+          ...existing.slice(0, anchorIdx + 1),
+          ...toInsert,
+          ...existing.slice(anchorIdx + 1)
+        ];
+        merged[anchorIdx] = { ...merged[anchorIdx], hasDeeperChildren: false };
+      } else {
+        merged = [...existing, ...toInsert];
+      }
+      persistPosterScopeTreeCache(merged);
+      syncHiddenPosterScopeSelectOptions(merged, ensurePosterScopePickerState().selectedNodeId);
+    } catch (err) {
+      toast(err.message || 'تعذّر فحص المجلدات الفرعية لهذا المستوى.', 'err');
+    } finally {
+      if (state._posterScopeLoadingParent === val) {
+        state._posterScopeLoadingParent = '';
+      }
+      renderPosterScopeDrilldownList();
+      schedulePosterScopeScrollCueUpdate();
+    }
+  }
+
+  function renderPosterScopeDrilldownList() {
+    const listEl = document.getElementById('pfScopeList');
+    const crumbEl = document.getElementById('pfScopeBreadcrumb');
+    const navActionsEl = document.getElementById('pfScopeNavActions');
+    const pickCurrentBtn = document.getElementById('pfScopePickCurrentBtn');
+    const filterEl = document.getElementById('pfScopeFilterInput');
+    const clearBtn = document.getElementById('pfScopeClearSearchBtn');
+    if (!listEl) return;
+
+    const selState = ensurePosterScopePickerState();
+    const { list, nodeByValue, childrenByParent } = buildPosterScopeTreeIndex(getCachedPosterScopeTree());
+    const rawFilter = filterEl ? String(filterEl.value || '') : '';
     const normFilter = rawFilter.trim().toLowerCase().replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
 
+    if (clearBtn) clearBtn.style.display = rawFilter.length > 0 ? 'inline-flex' : 'none';
+    renderPosterScopeTriggerUi();
+
+    // Mode A: Quick search across all loaded levels
+    if (normFilter) {
+      const matches = list.filter((n) => {
+        const hay = `${n.hierarchyPath} ${n.title} ${n.path} مستوى ${n.level}`
+          .toLowerCase()
+          .replace(/[أإآٱ]/g, 'ا')
+          .replace(/ة/g, 'ه')
+          .replace(/ى/g, 'ي');
+        return hay.includes(normFilter);
+      });
+      if (crumbEl) {
+        crumbEl.innerHTML = `
+          <span>🔎 نتائج البحث في جميع المستويات (<strong>${matches.length}</strong>)</span>
+          <button type="button" class="pf-scope-crumb-btn" onclick="clearPosterScopeSearch()">↩ العودة للتصفح المتدرج</button>
+        `;
+      }
+      if (navActionsEl) navActionsEl.style.display = 'none';
+      if (matches.length === 0) {
+        listEl.innerHTML = `<div class="pf-scope-empty"><span>لا توجد أقسام أو مجلدات مطابقة لعبارة «${esc(rawFilter.trim())}».</span><button type="button" class="pf-scope-nav-btn" onclick="clearPosterScopeSearch()">مسح البحث والعودة للأقسام الرئيسية</button></div>`;
+        schedulePosterScopeScrollCueUpdate();
+        return;
+      }
+      listEl.innerHTML = matches.map((n) => {
+        const isSelected = selState.selectedNodeId === n.value;
+        const directKids = childrenByParent.get(n.value) || [];
+        const canDrill = directKids.length > 0 || n.hasDeeperChildren || n.childFolderCount > 0 || (n.level < 5 && !state._posterScopeFetchedBranchMap[n.value]);
+        const encodedVal = encodeURIComponent(n.value);
+        const icon = n.nodeType === 'folder' ? '📂' : '📁';
+        const levelBadge = `<span class="pf-scope-level-pill">مستوى ${n.level}</span>`;
+        const hiddenTag = n.isHidden ? ' [مخفي]' : '';
+        return `
+          <div class="pf-scope-item${isSelected ? ' is-selected' : ''}" data-node-id="${esc(n.value)}">
+            <div class="pf-scope-item-main" onclick="selectPosterScopeNode(decodeURIComponent('${encodedVal}'))">
+              <div class="pf-scope-item-title-row">
+                <span>${icon}</span>
+                <span class="pf-scope-item-title" dir="auto" title="${esc(n.title)}">${esc(n.title)}${hiddenTag}</span>
+                ${levelBadge}
+              </div>
+              <div class="pf-scope-item-sub" dir="auto" title="${esc(n.hierarchyPath)}">${esc(n.hierarchyPath)}</div>
+            </div>
+            <div class="pf-scope-item-actions">
+              <button type="button" class="pf-scope-act-btn is-pick" onclick="selectPosterScopeNode(decodeURIComponent('${encodedVal}'))">${isSelected ? '✓ محدد' : 'اختيار'}</button>
+              ${canDrill ? `<button type="button" class="pf-scope-act-btn is-drill" onclick="drillIntoPosterScopeNode(decodeURIComponent('${encodedVal}'))" title="فتح الفروع الداخلية">فروع ◂</button>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+      schedulePosterScopeScrollCueUpdate();
+      return;
+    }
+
+    // Mode B: Progressive Drill-Down (only direct children of current browse level)
+    let browseParent = String(state.posterScopeBrowseParent || 'all');
+    if (browseParent !== 'all' && !nodeByValue.has(browseParent)) {
+      browseParent = 'all';
+      state.posterScopeBrowseParent = 'all';
+    }
+
+    // Build breadcrumb chain from root ('all') to browseParent
+    const trail = [];
+    let cursorVal = browseParent;
+    const guard = new Set();
+    while (cursorVal && cursorVal !== 'all' && !guard.has(cursorVal) && guard.size < 8) {
+      guard.add(cursorVal);
+      const node = nodeByValue.get(cursorVal);
+      if (!node) break;
+      trail.unshift(node);
+      cursorVal = (node.parentValue && node.parentValue !== 'all' && nodeByValue.has(node.parentValue))
+        ? node.parentValue
+        : 'all';
+    }
+
+    if (crumbEl) {
+      const crumbsHtml = [
+        `<button type="button" class="pf-scope-crumb-btn${browseParent === 'all' ? ' is-current' : ''}" onclick="navigatePosterScopeBreadcrumb('all')" title="الأقسام الرئيسية (مستوى 1)">🏠 الأقسام الرئيسية</button>`
+      ];
+      trail.forEach((crumb, idx) => {
+        const isLast = idx === trail.length - 1;
+        const encCrumb = encodeURIComponent(crumb.value);
+        crumbsHtml.push('<span class="pf-scope-crumb-sep">›</span>');
+        crumbsHtml.push(
+          `<button type="button" class="pf-scope-crumb-btn${isLast ? ' is-current' : ''}" dir="auto" title="${esc(crumb.hierarchyPath || crumb.title)}" ${isLast ? 'disabled' : `onclick="navigatePosterScopeBreadcrumb(decodeURIComponent('${encCrumb}'))"`}>${esc(crumb.title)}</button>`
+        );
+      });
+      crumbEl.innerHTML = crumbsHtml.join('');
+    }
+
+    const currentNode = browseParent !== 'all' ? nodeByValue.get(browseParent) : null;
+    if (navActionsEl) {
+      navActionsEl.style.display = currentNode ? 'flex' : 'none';
+    }
+    if (pickCurrentBtn && currentNode) {
+      const shortName = currentNode.title.length > 26 ? `${currentNode.title.slice(0, 26)}…` : currentNode.title;
+      pickCurrentBtn.textContent = `✅ اختيار «${shortName}» للجلب`;
+      pickCurrentBtn.title = `اختيار هذا المستوى للجلب: ${currentNode.hierarchyPath || currentNode.title}`;
+    }
+
+    const items = childrenByParent.get(browseParent) || [];
+    const isLoadingBranch = state._posterScopeLoadingParent === browseParent && browseParent !== 'all';
+
+    if (isLoadingBranch && items.length === 0) {
+      listEl.innerHTML = `<div class="pf-scope-empty"><span>⏳ جاري تحميل الفروع الداخلية لـ «${esc(currentNode ? currentNode.title : '')}»...</span></div>`;
+      schedulePosterScopeScrollCueUpdate();
+      return;
+    }
+
+    if (items.length === 0) {
+      if (currentNode) {
+        listEl.innerHTML = `
+          <div class="pf-scope-empty">
+            <span>لا توجد مجلدات فرعية أعمق داخل «<strong dir="auto">${esc(currentNode.title)}</strong>» (مستوى ${currentNode.level}).</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:center;">
+              <button type="button" class="pf-scope-nav-btn pf-scope-nav-btn-pick" onclick="selectCurrentPosterScopeLevel()">✅ اختيار هذا المستوى للجلب</button>
+              <button type="button" class="pf-scope-nav-btn" onclick="goUpPosterScopeLevel()">⬆ رجوع لمستوى أعلى</button>
+            </div>
+          </div>
+        `;
+      } else {
+        listEl.innerHTML = `<div class="pf-scope-empty"><span>جاري تحميل الأقسام الرئيسية من الفهرس المحلي...</span></div>`;
+      }
+      schedulePosterScopeScrollCueUpdate();
+      return;
+    }
+
+    const loadingBanner = isLoadingBranch
+      ? `<div style="padding:6px 10px; font-size:11px; color:#c4b5fd; background:rgba(139,92,246,0.14); border-radius:8px; margin-bottom:2px;">⏳ جاري فحص فروع أعمق إضافية...</div>`
+      : '';
+
+    listEl.innerHTML = loadingBanner + items.map((n) => {
+      const isSelected = selState.selectedNodeId === n.value;
+      const directKids = childrenByParent.get(n.value) || [];
+      const knownCount = Math.max(directKids.length, Number(n.childFolderCount || 0));
+      const canDrill = directKids.length > 0 || n.hasDeeperChildren || n.childFolderCount > 0 || (n.level < 5 && !state._posterScopeFetchedBranchMap[n.value]);
+      const encodedVal = encodeURIComponent(n.value);
+      const icon = n.nodeType === 'folder' ? '📂' : '📁';
+      const hiddenTag = n.isHidden ? ' [مخفي]' : '';
+      const subText = directKids.length > 0
+        ? `يحتوي على ${directKids.length} فرع مباشر — انقر للاستعراض أو اختره مباشرة`
+        : (n.hasDeeperChildren || n.childFolderCount > 0
+          ? `يحتوي على فروع أعمق (مستوى ${Math.min(5, n.level + 1)}) — انقر للفتح`
+          : (n.level < 5 ? `مستوى ${n.level} — انقر لاستعراض الفروع أو اختره للجلب` : `مستوى ${n.level} — انقر لاختيار هذا المجلد للجلب`));
+      const rowAction = canDrill
+        ? `drillIntoPosterScopeNode(decodeURIComponent('${encodedVal}'))`
+        : `selectPosterScopeNode(decodeURIComponent('${encodedVal}'))`;
+      const drillLabel = knownCount > 0 ? `فروع (${knownCount}) ◂` : 'فتح ◂';
+      return `
+        <div class="pf-scope-item${isSelected ? ' is-selected' : ''}" data-node-id="${esc(n.value)}">
+          <div class="pf-scope-item-main" onclick="${rowAction}">
+            <div class="pf-scope-item-title-row">
+              <span>${icon}</span>
+              <span class="pf-scope-item-title" dir="auto" title="${esc(n.hierarchyPath || n.title)}">${esc(n.title)}${hiddenTag}</span>
+              <span class="pf-scope-level-pill">مستوى ${n.level}</span>
+            </div>
+            <div class="pf-scope-item-sub" dir="auto">${esc(subText)}</div>
+          </div>
+          <div class="pf-scope-item-actions">
+            <button type="button" class="pf-scope-act-btn is-pick" onclick="selectPosterScopeNode(decodeURIComponent('${encodedVal}'))">${isSelected ? '✓ محدد' : 'اختيار'}</button>
+            ${canDrill ? `<button type="button" class="pf-scope-act-btn is-drill" onclick="drillIntoPosterScopeNode(decodeURIComponent('${encodedVal}'))">${drillLabel}</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+    schedulePosterScopeScrollCueUpdate();
+  }
+
+  function syncHiddenPosterScopeSelectOptions(nodes, preferredValue = null) {
+    const sel = document.getElementById('pfSectionSelect');
+    if (!sel) return 'all';
     const fullList = normalizePosterScopeNodes(nodes);
-    const list = normFilter
-      ? fullList.filter((n) => {
-          const hay = `${n.hierarchyPath} ${n.title} ${n.path} مستوى ${n.level}`
-            .toLowerCase()
-            .replace(/[أإآٱ]/g, 'ا')
-            .replace(/ة/g, 'ه')
-            .replace(/ى/g, 'ي');
-          return hay.includes(normFilter) || n.value === prevValue;
-        })
-      : fullList;
+    const prevValue = preferredValue !== null && preferredValue !== undefined && String(preferredValue).trim() !== ''
+      ? String(preferredValue).trim()
+      : String(ensurePosterScopePickerState().selectedNodeId || sel.value || 'all').trim();
 
     const optionsHtml = [
       `<option value="all" data-node-type="all" data-section-id="all" data-folder-item-id="" data-section-slug="all" data-section-path="" data-hierarchy-path="جميع الأقسام" data-level="0" data-has-deeper="0">جميع الأقسام (المكتبة بالكامل)</option>`,
-      ...list.map((n) => {
+      ...fullList.map((n) => {
         const label = formatPosterScopeOptionLabel(n);
         return `<option value="${esc(n.value)}" data-node-type="${esc(n.nodeType)}" data-section-id="${esc(n.sectionId || '')}" data-folder-item-id="${esc(n.folderItemId || '')}" data-section-slug="${esc(n.slug)}" data-section-path="${esc(n.path)}" data-hierarchy-path="${esc(n.hierarchyPath)}" data-level="${n.level}" data-has-deeper="${n.hasDeeperChildren ? '1' : '0'}">${esc(label)}</option>`;
       })
@@ -4962,12 +5938,26 @@
     sel.innerHTML = optionsHtml.join('');
     if (prevValue && prevValue !== 'all' && Array.from(sel.options).some((o) => o.value === prevValue)) {
       sel.value = prevValue;
-    } else if (!normFilter) {
-      sel.value = 'all';
-    } else if (sel.options.length > 1) {
-      sel.selectedIndex = 1;
-    } else {
-      sel.value = 'all';
+      return prevValue;
+    }
+    sel.value = 'all';
+    return 'all';
+  }
+
+  function populatePosterFetchSectionSelect(nodes, preferredValue = null, _filterQuery = null) {
+    const fullList = normalizePosterScopeNodes(nodes);
+    const resolvedVal = syncHiddenPosterScopeSelectOptions(fullList, preferredValue);
+    if (resolvedVal !== 'all') {
+      const match = fullList.find((n) => String(n.value) === resolvedVal);
+      if (match) {
+        state.posterScopeSelection = buildPosterScopeSelectionFromNode(match);
+      }
+    } else if (!preferredValue || String(preferredValue).trim() === 'all') {
+      state.posterScopeSelection = createDefaultPosterScopeSelection();
+    }
+    renderPosterScopeTriggerUi();
+    if (state.posterScopeOpen) {
+      renderPosterScopeDrilldownList();
     }
     syncPosterScopeDeeperButton();
   }
@@ -4975,10 +5965,8 @@
   function onPosterScopeFilterInput() {
     if (posterScopeFilterDebounce) clearTimeout(posterScopeFilterDebounce);
     posterScopeFilterDebounce = setTimeout(() => {
-      const sel = document.getElementById('pfSectionSelect');
-      const keepVal = sel ? sel.value : 'all';
-      populatePosterFetchSectionSelect(getCachedPosterScopeTree(), keepVal);
-    }, 120);
+      renderPosterScopeDrilldownList();
+    }, 100);
   }
 
   function setPosterFetchSectionsStatus(html, isError = false) {
@@ -5034,7 +6022,9 @@
       // Keep sectionOptionsCache synced too
       const sectionOnly = freshNodes.filter((n) => n.nodeType === 'section');
       if (sectionOnly.length > 0) persistAdminSectionOptionsCache(sectionOnly);
-      populatePosterFetchSectionSelect(freshNodes, desired);
+      const activeVal = ensurePosterScopePickerState().selectedNodeId;
+      const keepVal = (activeVal && activeVal !== 'all') ? activeVal : desired;
+      populatePosterFetchSectionSelect(freshNodes, keepVal);
       const deepCount = freshNodes.filter((n) => n.level >= 3).length;
       setPosterFetchSectionsStatus(
         `<span>✅ الشجرة جاهزة: ${freshNodes.length} نطاقاً${deepCount > 0 ? ` (منها ${deepCount} فرع بالمستوى 3+)` : ''} من فهرس القاعدة السريع.</span>
@@ -5100,6 +6090,7 @@
       const res = await api(`/api/admin/posters/scope-tree?${qs.toString()}`, { timeoutMs: 12000 });
       const newNodes = normalizePosterScopeNodes(res.nodes || []);
       const existing = getCachedPosterScopeTree();
+      state._posterScopeFetchedBranchMap[target.value] = true;
       if (newNodes.length === 0) {
         toast('لا توجد مجلدات فرعية أعمق داخل هذا النطاق في الفهرس الحالي.');
       } else {
@@ -5120,6 +6111,8 @@
         }
         persistPosterScopeTreeCache(merged);
         populatePosterFetchSectionSelect(merged, target.value);
+        state.posterScopeBrowseParent = target.value;
+        setPosterScopeDropdownOpen(true);
         toast(`تم تحميل ${toInsert.length} فرعاً أعمق داخل «${target.hierarchyPath}».`);
       }
     } catch (err) {
@@ -5130,8 +6123,8 @@
   }
 
   async function retryPosterFetchSections() {
-    const sel = document.getElementById('pfSectionSelect');
-    const keepVal = sel ? sel.value : 'all';
+    const keepVal = ensurePosterScopePickerState().selectedNodeId || 'all';
+    state._posterScopeFetchedBranchMap = {};
     await loadPosterFetchSections({ forceRefresh: true, preselectSectionId: keepVal });
     await refreshPosterFetchSummary();
   }
@@ -5178,9 +6171,9 @@
   }
 
   function onPosterFetchSectionChanged() {
-    syncPosterScopeDeeperButton();
-    syncPosterFetchStartButtonState();
-    refreshPosterFetchSummary();
+    const sel = document.getElementById('pfSectionSelect');
+    const val = sel ? String(sel.value || 'all') : 'all';
+    applyPosterScopeSelection(val, { closePanel: false, triggerSummary: true });
   }
 
   function onPosterFetchModeChanged() {
@@ -5242,7 +6235,7 @@
       const estimateHint = res.fromIndexEstimate
         ? ' <span style="color:#94a3b8; font-weight:400;">(معاينة سريعة من فهرس القاعدة — يتم الفحص الكامل في الخلفية عند البدء)</span>'
         : '';
-      const scopeLabel = res.sectionName ? `<div style="margin-bottom:4px; font-size:11.5px; color:#7dd3fc;">النطاق المختار: <strong>${esc(res.sectionName)}</strong>${levelBadge}${estimateHint}</div>` : '';
+      const scopeLabel = res.sectionName ? `<div style="margin-bottom:4px; font-size:11.5px; color:#7dd3fc;">النطاق المختار: <strong dir="auto">${esc(res.sectionName)}</strong>${levelBadge}${estimateHint}</div>` : '';
       const samples = Array.isArray(res.sampleTitles) && res.sampleTitles.length
         ? `<div style="margin-top:6px; font-size:11.5px; color:#94a3b8;">أمثلة سيتم تنظيف اسمها والبحث عنها: ${res.sampleTitles.slice(0, 4).map((x) => `<strong>${esc(x.cleanedTitle || x.title)}</strong>`).join(' • ')}</div>`
         : '';
@@ -5295,8 +6288,25 @@
     }
   }
 
+  document.addEventListener('click', (ev) => {
+    if (!state.posterScopeOpen) return;
+    const picker = document.getElementById('pfScopePicker');
+    if (picker && !picker.contains(ev.target)) {
+      setPosterScopeDropdownOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && state.posterScopeOpen) {
+      setPosterScopeDropdownOpen(false);
+    }
+  });
+
   async function openPosterFetchModal(preselectSectionId = null) {
     openModal('posterFetchModal');
+    ensurePosterScopePickerState();
+    state.posterScopeBrowseParent = 'all';
+    setPosterScopeDropdownOpen(false);
     const modeEl = document.getElementById('pfFetchMode');
     if (modeEl && !activePosterFetchJobId) {
       modeEl.value = 'missing_only';
@@ -5316,13 +6326,10 @@
     refreshPosterFetchSummary();
     const updatedNodes = await sectionsPromise;
     // If preselectSectionId wasn't in initial cache but arrived from server, select it and refresh summary
-    const sel = document.getElementById('pfSectionSelect');
-    if (desired !== 'all' && sel && sel.value !== desired && Array.isArray(updatedNodes) && updatedNodes.some((n) => String(n.value) === desired || String(n.id) === desired)) {
+    if (desired !== 'all' && ensurePosterScopePickerState().selectedNodeId !== desired && Array.isArray(updatedNodes)) {
       const match = updatedNodes.find((n) => String(n.value) === desired || String(n.id) === desired);
       if (match) {
-        sel.value = match.value;
-        syncPosterScopeDeeperButton();
-        refreshPosterFetchSummary();
+        applyPosterScopeSelection(match, { closePanel: false, triggerSummary: true });
       }
     }
   }
@@ -8048,6 +9055,9 @@
     state._sectionOptionsCacheAt = 0;
     state.posterScopeTreeCache = [];
     state._posterScopeTreeCacheAt = 0;
+    state._posterScopeFetchedBranchMap = {};
+    state.posterScopeBrowseParent = 'all';
+    state.posterScopeSelection = createDefaultPosterScopeSelection();
     try { localStorage.removeItem(SECTION_OPTIONS_LS_KEY); } catch (_e) {}
     try { sessionStorage.removeItem(POSTER_SCOPE_TREE_SS_KEY); } catch (_e) {}
     state._settingsCache = null;
@@ -8580,7 +9590,12 @@
   // 13. Disk Folder Picker Modal & File/Utility Helpers
   // ==========================================================================
   function openModal(id) { document.getElementById(id).classList.add('show'); }
-  function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+  function closeModal(id) {
+    document.getElementById(id).classList.remove('show');
+    if (id === 'posterFetchModal' && typeof setPosterScopeDropdownOpen === 'function') {
+      setPosterScopeDropdownOpen(false);
+    }
+  }
 
   function openDiskPicker(target) {
     state.pickerTarget = target;
