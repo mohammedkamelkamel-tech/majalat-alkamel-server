@@ -5607,7 +5607,154 @@ async function run() {
       'maintenance.html must support starting auto-retry mode (1.2s interval) and deep targetPath redirection (e.g. /admin)'
     );
 
-    console.log(`✓ 22. Auto-Fetch Posters (Full 5-Level Deep Hierarchy Scope & Branch Isolation), Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, ZIP-Only Backup/Restore (${(largeZipBuf22.length / (1024 * 1024)).toFixed(1)} MB restored in ${largeRestoreElapsedMs}ms), 5-Stage Timeout/Rollback, Clean Logger/CI Smoke Alignment, Fast Port-First Boot (${healthJson22o.startupDurationMs}ms) + Manager Health Gate + 1.2s Auto-Retry, Performance Telemetry (${statusJson22o.performance.avgResponseTimeMs}ms avg, ${statusJson22o.performance.memoryRssMb}MB RSS), Indexing Mutex & Decoupled Post-Restore Sync Verified`);
+    // =========================================================================
+    // 22q. Theme 3 Bottom-Nav-Only Chat Tab (6 RTL Tabs, Local Chat & Moderation Sync)
+    // =========================================================================
+    const theme3Html22q = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'index.html'), 'utf8');
+    const theme3Css22q = fs.readFileSync(path.join(repoRoot22, 'public', 'themes', 'theme-prism-v3', 'style.css'), 'utf8');
+
+    const headerSlice22q = (theme3Html22q.match(/<header\b[\s\S]*?<\/header>/i) || [''])[0];
+    const drawerSlice22q = (theme3Html22q.match(/<aside\b[^>]*id="prDrawer"[\s\S]*?<\/aside>/i) || [''])[0];
+    const bnavSlice22q = (theme3Html22q.match(/<nav\b[^>]*id="prBottomNav"[\s\S]*?<\/nav>/i) || [''])[0];
+
+    assert.ok(headerSlice22q.length > 0 && drawerSlice22q.length > 0 && bnavSlice22q.length > 0, 'Theme 3 HTML must contain header, drawer, and bottom nav');
+    assert.ok(
+      !headerSlice22q.includes('prNavChat') && !headerSlice22q.includes('data-nav="chat"') && !headerSlice22q.includes('الدردشة'),
+      'Theme 3 top header must NOT contain the Chat button'
+    );
+    assert.ok(
+      !drawerSlice22q.includes('prNavChat') && !drawerSlice22q.includes('data-nav="chat"') && !drawerSlice22q.includes('الدردشة'),
+      'Theme 3 side drawer (☰) must NOT contain the Chat button'
+    );
+    const bnavBtnMatches22q = bnavSlice22q.match(/class="pr-bnav-item[^"]*"/g) || [];
+    assert.strictEqual(bnavBtnMatches22q.length, 6, `Theme 3 bottom nav must have exactly 6 tabs, found ${bnavBtnMatches22q.length}`);
+    assert.ok(
+      bnavSlice22q.includes('id="prNavChat"') &&
+      bnavSlice22q.includes('data-nav="chat"') &&
+      bnavSlice22q.includes('<span>الدردشة</span>'),
+      'Theme 3 bottom nav must include sixth #prNavChat tab with short label الدردشة'
+    );
+    assert.ok(
+      theme3Html22q.includes('id="prChatModal"') &&
+      theme3Html22q.includes('id="prChatFeed"') &&
+      theme3Html22q.includes('id="prChatNickBar"') &&
+      theme3Html22q.includes('id="prChatStatusBanner"'),
+      'Theme 3 HTML must include local chat modal, public messages feed, nickname bar, and status banner'
+    );
+    assert.ok(
+      theme3Css22q.includes('grid-template-columns: repeat(6, minmax(0, 1fr))') &&
+      theme3Css22q.includes('.pr-chat-card') &&
+      theme3Css22q.includes('white-space: nowrap') &&
+      !theme3Css22q.includes('http://') &&
+      !theme3Css22q.includes('https://'),
+      'Theme 3 CSS must configure balanced 6-tab RTL bottom nav with zero wrapping, purple chat modal styles, and zero external URLs'
+    );
+    assert.ok(
+      theme3Js22o.includes("else if (nav === 'chat') openChatModal();") &&
+      theme3Js22o.includes('message:moderated') &&
+      theme3Js22o.includes('moderation:status') &&
+      theme3Js22o.includes('moderation:banned') &&
+      theme3Js22o.includes('chat:settings') &&
+      theme3Js22o.includes('/api/chat/bootstrap') &&
+      theme3Js22o.includes('/api/chat/profile'),
+      'Theme 3 app.js must wire bottom-nav chat button to local chat modal, guest nickname, and real-time moderation/settings WS sync'
+    );
+
+    // Live E2E: Guest bootstrap -> nickname -> send public message -> verify in /admin overview -> moderate -> disable chat notice
+    const chatBoot22q = await httpRequest({ port: p22, method: 'GET', reqPath: '/api/chat/bootstrap' });
+    assert.strictEqual(chatBoot22q.status, 200, `Guest chat bootstrap must return 200, got ${chatBoot22q.status}`);
+    const bootJson22q = JSON.parse(chatBoot22q.body);
+    const guestToken22q = String(bootJson22q.me?.guestToken || '');
+    assert.ok(guestToken22q.length >= 8, 'Guest chat bootstrap must issue a persistent guestToken');
+
+    const guestHeaders22q = { 'Content-Type': 'application/json', 'X-Chat-Guest-Token': guestToken22q };
+    const nickRes22q = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/chat/profile',
+      headers: guestHeaders22q,
+      body: JSON.stringify({ nickname: 'مشترك_الطيف' })
+    });
+    assert.strictEqual(nickRes22q.status, 200, 'Guest nickname update must succeed');
+    assert.strictEqual(JSON.parse(nickRes22q.body).me?.nickname, 'مشترك_الطيف');
+
+    const msgBody22q = 'مرحباً من تبويب الدردشة في الشريط السفلي';
+    const sendRes22q = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: '/api/chat/messages',
+      headers: guestHeaders22q,
+      body: JSON.stringify({ roomType: 'public', roomId: 'public', body: msgBody22q })
+    });
+    assert.strictEqual(sendRes22q.status, 201, 'Public chat message from Theme 3 guest must succeed');
+    const sentMsg22q = JSON.parse(sendRes22q.body).message;
+    assert.ok(sentMsg22q && sentMsg22q.id > 0, 'Sent message must return persisted ID');
+
+    const adminChatOv22q = await httpRequest({
+      port: p22,
+      method: 'GET',
+      reqPath: '/api/admin/chat/overview',
+      headers: { Cookie: cookie22 }
+    });
+    assert.strictEqual(adminChatOv22q.status, 200, 'Admin chat overview must return 200');
+    const ovJson22q = JSON.parse(adminChatOv22q.body);
+    assert.ok(
+      Array.isArray(ovJson22q.recentMessages) && ovJson22q.recentMessages.some((m) => Number(m.id) === Number(sentMsg22q.id) && m.senderName === 'مشترك_الطيف'),
+      'Message sent from Theme 3 chat must appear immediately in admin recent public room messages'
+    );
+
+    const adminJsonHeaders22q = { Cookie: cookie22, 'Content-Type': 'application/json' };
+    const modDel22q = await httpRequest({
+      port: p22,
+      method: 'POST',
+      reqPath: `/api/chat/moderate/message/${sentMsg22q.id}`,
+      headers: adminJsonHeaders22q,
+      body: JSON.stringify({ action: 'delete', reason: 'اختبار إشراف' })
+    });
+    assert.strictEqual(modDel22q.status, 200, 'Admin message delete moderation must succeed');
+    assert.strictEqual(JSON.parse(modDel22q.body).message?.isDeleted, true);
+
+    const disableChat22q = await httpRequest({
+      port: p22,
+      method: 'PUT',
+      reqPath: '/api/admin/chat/settings',
+      headers: adminJsonHeaders22q,
+      body: JSON.stringify({ enabled: false })
+    });
+    assert.strictEqual(disableChat22q.status, 200, 'Admin disabling chat must return 200');
+
+    const disabledBoot22q = await httpRequest({
+      port: p22,
+      method: 'GET',
+      reqPath: '/api/chat/bootstrap',
+      headers: { 'X-Chat-Guest-Token': guestToken22q }
+    });
+    assert.strictEqual(disabledBoot22q.status, 503, 'Disabled chat must return 503 CHAT_DISABLED to guests');
+    assert.strictEqual(JSON.parse(disabledBoot22q.body).error, 'CHAT_DISABLED');
+
+    const reenableChat22q = await httpRequest({
+      port: p22,
+      method: 'PUT',
+      reqPath: '/api/admin/chat/settings',
+      headers: adminJsonHeaders22q,
+      body: JSON.stringify({ enabled: true, allowGuests: true })
+    });
+    assert.strictEqual(reenableChat22q.status, 200, 'Admin re-enabling chat must return 200');
+
+    // Verify /admin dark-mode input contrast, autofill, and Chat Anti-Spam number inputs
+    assert.ok(
+      freshAdminHtml22.includes('background-color: #111827;') &&
+      freshAdminHtml22.includes('color: #f8fafc;') &&
+      freshAdminHtml22.includes('color: #94a3b8;') &&
+      freshAdminHtml22.includes('body input:-webkit-autofill') &&
+      freshAdminHtml22.includes('body input:autofill') &&
+      freshAdminHtml22.includes('border-color: #8b5cf6;') &&
+      freshAdminHtml22.includes('class="input chat-num-input"') &&
+      freshAdminHtml22.includes('class="chat-antispam-grid"'),
+      '/admin must enforce high-contrast dark inputs (#111827 bg, #f8fafc text, #94a3b8 placeholder), autofill dark lock, purple focus (#8b5cf6), and styled Chat Anti-Spam number fields'
+    );
+
+    console.log(`✓ 22. Auto-Fetch Posters (Full 5-Level Deep Hierarchy Scope & Branch Isolation), Theme 3 Isolated Player Lock, Codec Fallback, Legacy Formats (AVI/RM/RMVB/MPEG/MPG), High-Speed Browsing, ZIP-Only Backup/Restore (${(largeZipBuf22.length / (1024 * 1024)).toFixed(1)} MB restored in ${largeRestoreElapsedMs}ms), 5-Stage Timeout/Rollback, Clean Logger/CI Smoke Alignment, Fast Port-First Boot (${healthJson22o.startupDurationMs}ms) + Manager Health Gate + 1.2s Auto-Retry, Performance Telemetry (${statusJson22o.performance.avgResponseTimeMs}ms avg, ${statusJson22o.performance.memoryRssMb}MB RSS), Bottom-Nav-Only Chat + Moderation Sync + Admin Dark Input Contrast, Indexing Mutex & Decoupled Post-Restore Sync Verified`);
   } finally {
     await inst22.close().catch(() => {});
     await new Promise((resolve) => mockImgServer.close(resolve));

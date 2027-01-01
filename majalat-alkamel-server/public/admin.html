@@ -2412,6 +2412,215 @@
       display: none;
       z-index: 3;
     }
+
+    /* ========================================================================
+       Unified High-Contrast Dark Inputs for /admin & Chat Anti-Spam Settings
+       Prevents white browser defaults with faint inherited light text
+       ======================================================================== */
+    body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="hidden"]):not(.top-search-input),
+    body textarea,
+    body select,
+    .panel input[type="number"],
+    .panel input[type="text"],
+    .panel input[type="password"],
+    .panel input[type="email"],
+    .panel input[type="url"],
+    .panel input[type="search"],
+    .panel input[type="time"],
+    .panel input[type="date"],
+    .panel input[type="datetime-local"],
+    .panel textarea,
+    .panel select,
+    .field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="hidden"]),
+    .field textarea,
+    .field select {
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+      background: #111827;
+      background-color: #111827;
+      color: #f8fafc;
+      -webkit-text-fill-color: #f8fafc;
+      caret-color: #f8fafc;
+      border: 1.5px solid rgba(139, 92, 246, 0.36);
+      border-radius: 12px;
+      padding: 10px 13px;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.45;
+      outline: none;
+      color-scheme: dark;
+      transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .top-search input {
+      width: 100% !important;
+      background: transparent !important;
+      background-color: transparent !important;
+      border: none !important;
+      border-radius: 0 !important;
+      padding: 4px 2px !important;
+      box-shadow: none !important;
+      color: #f8fafc !important;
+      -webkit-text-fill-color: #f8fafc !important;
+      font-size: 13px !important;
+    }
+
+    body input::placeholder,
+    body textarea::placeholder,
+    .panel input::placeholder,
+    .panel textarea::placeholder {
+      color: #94a3b8;
+      -webkit-text-fill-color: #94a3b8;
+      opacity: 1;
+    }
+
+    body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="hidden"]):hover,
+    body textarea:hover,
+    body select:hover {
+      background-color: #181c32;
+      border-color: rgba(139, 92, 246, 0.68);
+    }
+
+    body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="hidden"]):focus,
+    body textarea:focus,
+    body select:focus {
+      background-color: #181c32;
+      border-color: #8b5cf6;
+      box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.28);
+      color: #f8fafc;
+      -webkit-text-fill-color: #f8fafc;
+    }
+
+    body input:disabled,
+    body textarea:disabled,
+    body select:disabled {
+      background-color: #0f172a;
+      color: #94a3b8;
+      -webkit-text-fill-color: #94a3b8;
+      border-color: rgba(148, 163, 184, 0.22);
+      opacity: 0.78;
+      cursor: not-allowed;
+    }
+
+    body select option,
+    body select optgroup {
+      background-color: #111827;
+      color: #f8fafc;
+    }
+
+    body input[type="number"] {
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      min-height: 44px;
+      padding: 10px 12px;
+      letter-spacing: 0.2px;
+    }
+
+    body input:-webkit-autofill,
+    body input:-webkit-autofill:hover,
+    body input:-webkit-autofill:focus,
+    body input:-webkit-autofill:active,
+    body textarea:-webkit-autofill,
+    body textarea:-webkit-autofill:hover,
+    body textarea:-webkit-autofill:focus,
+    body select:-webkit-autofill,
+    body select:-webkit-autofill:hover,
+    body select:-webkit-autofill:focus,
+    body input:autofill,
+    body textarea:autofill,
+    body select:autofill {
+      -webkit-box-shadow: 0 0 0 1000px #111827 inset !important;
+      box-shadow: 0 0 0 1000px #111827 inset !important;
+      background-color: #111827 !important;
+      color: #f8fafc !important;
+      -webkit-text-fill-color: #f8fafc !important;
+      caret-color: #f8fafc !important;
+      border-color: #6366f1 !important;
+      transition: background-color 99999s ease-in-out 0s;
+    }
+
+    .chat-antispam-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+      align-items: end;
+    }
+
+    .chat-antispam-grid .field {
+      margin-bottom: 0;
+      min-width: 0;
+    }
+
+    .chat-antispam-grid .field > label {
+      color: #e2e8f0;
+      font-weight: 700;
+      font-size: 13px;
+      margin-bottom: 7px;
+      line-height: 1.4;
+    }
+
+    .chat-toggle-field {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 44px;
+      padding: 10px 13px;
+      border-radius: 12px;
+      background: #181c32;
+      border: 1.5px solid rgba(139, 92, 246, 0.34);
+      color: #f8fafc;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.18s ease, background-color 0.18s ease;
+    }
+
+    .chat-toggle-field:hover {
+      border-color: #8b5cf6;
+      background: #1e2340;
+    }
+
+    .chat-toggle-field input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      accent-color: #8b5cf6;
+      cursor: pointer;
+    }
+
+    .chat-num-input {
+      background: #111827 !important;
+      color: #f8fafc !important;
+      -webkit-text-fill-color: #f8fafc !important;
+      border: 1.5px solid rgba(139, 92, 246, 0.45) !important;
+      font-size: 15px !important;
+      font-weight: 800 !important;
+      min-height: 44px !important;
+      padding: 10px 14px !important;
+    }
+
+    .chat-num-input:focus {
+      background: #181c32 !important;
+      border-color: #8b5cf6 !important;
+      box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.30) !important;
+    }
+
+    @media (max-width: 560px) {
+      .chat-antispam-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 11px;
+      }
+
+      body input[type="number"],
+      .chat-num-input {
+        font-size: 16px !important;
+        padding: 10px 12px !important;
+      }
+    }
   </style>
   <link rel="stylesheet" href="/assets/css/admin-notifications.css?v=20261224-1" />
 </head>
@@ -9837,15 +10046,15 @@
 
       <div class="panel" style="margin-bottom:18px;">
         <div class="panel-title">إعدادات الدردشة والحماية من الرسائل المتكررة (Anti-Spam)</div>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-top:12px;">
-          <label class="field"><input id="chatCfgEnabled" type="checkbox" ${cfg.enabled ? 'checked' : ''} /> تفعيل الدردشة على الشبكة</label>
-          <label class="field"><input id="chatCfgGuests" type="checkbox" ${cfg.allowGuests ? 'checked' : ''} /> السماح للضيوف بالمشاركة بأسماء مستعارة</label>
-          <div class="field"><label>أقصى طول للرسالة (حرف)</label><input id="chatCfgMaxLen" type="number" min="50" max="2000" value="${Number(cfg.maxMessageLength || 600)}" /></div>
-          <div class="field"><label>الحد الأقصى للرسائل في النافذة</label><input id="chatCfgRateMax" type="number" min="2" max="30" value="${Number(cfg.rateLimitMax || 5)}" /></div>
-          <div class="field"><label>نافذة التكرار (ثانية)</label><input id="chatCfgRateWin" type="number" min="3" max="120" value="${Number(cfg.rateLimitWindowSec || 10)}" /></div>
-          <div class="field"><label>منع الرسالة المكررة (ثانية)</label><input id="chatCfgDupSec" type="number" min="3" max="120" value="${Number(cfg.duplicateCooldownSec || 15)}" /></div>
+        <div class="chat-antispam-grid">
+          <label class="field chat-toggle-field"><input id="chatCfgEnabled" type="checkbox" ${cfg.enabled ? 'checked' : ''} /><span>تفعيل الدردشة على الشبكة</span></label>
+          <label class="field chat-toggle-field"><input id="chatCfgGuests" type="checkbox" ${cfg.allowGuests ? 'checked' : ''} /><span>السماح للضيوف بالمشاركة بأسماء مستعارة</span></label>
+          <div class="field"><label for="chatCfgMaxLen">أقصى طول للرسالة (حرف)</label><input id="chatCfgMaxLen" class="input chat-num-input" type="number" inputmode="numeric" min="50" max="2000" value="${Number(cfg.maxMessageLength || 600)}" /></div>
+          <div class="field"><label for="chatCfgRateMax">الحد الأقصى للرسائل في النافذة</label><input id="chatCfgRateMax" class="input chat-num-input" type="number" inputmode="numeric" min="2" max="30" value="${Number(cfg.rateLimitMax || 5)}" /></div>
+          <div class="field"><label for="chatCfgRateWin">نافذة التكرار (ثانية)</label><input id="chatCfgRateWin" class="input chat-num-input" type="number" inputmode="numeric" min="3" max="120" value="${Number(cfg.rateLimitWindowSec || 10)}" /></div>
+          <div class="field"><label for="chatCfgDupSec">منع الرسالة المكررة (ثانية)</label><input id="chatCfgDupSec" class="input chat-num-input" type="number" inputmode="numeric" min="3" max="120" value="${Number(cfg.duplicateCooldownSec || 15)}" /></div>
         </div>
-        <div style="margin-top:12px;"><button class="btn btn-primary" onclick="saveAdminChatSettings()">حفظ إعدادات الدردشة</button></div>
+        <div style="margin-top:14px;"><button class="btn btn-primary" onclick="saveAdminChatSettings()">حفظ إعدادات الدردشة</button></div>
       </div>
 
       <div class="panel" style="margin-bottom:18px;">

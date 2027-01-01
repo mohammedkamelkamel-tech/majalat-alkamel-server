@@ -7549,7 +7549,11 @@ app.put('/api/admin/chat/settings', requireChatModerator, (req, res) => {
     setSetting(db, 'chat_duplicate_cooldown_sec', String(v));
   }
   logActivity(db, req.adminUser.username, 'تحديث إعدادات الدردشة', 'تم حفظ إعدادات الدردشة والحماية من الإزعاج');
-  return res.json({ ok: true, settings: chatEngine.getChatSettings() });
+  const updatedSettings = chatEngine.getChatSettings();
+  try {
+    chatEngine.broadcastSystemEvent('chat:settings', { settings: updatedSettings });
+  } catch (_e) { /* ignore */ }
+  return res.json({ ok: true, settings: updatedSettings });
 });
 
 // ============================================================================

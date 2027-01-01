@@ -105,6 +105,27 @@
       movies: '',
       live: '',
       shelves: ''
+    },
+    chat: {
+      isOpen: false,
+      initialized: false,
+      guestToken: '',
+      me: null,
+      canModerate: false,
+      settings: { enabled: true, allowGuests: true, maxMessageLength: 600 },
+      messages: [],
+      onlineUsers: [],
+      unreadCount: 0,
+      ws: null,
+      wsConnected: false,
+      reconnectTimer: null,
+      reconnectAttempt: 0,
+      pingTimer: null,
+      muteTimer: null,
+      statusMode: 'idle',
+      statusText: '',
+      sending: false,
+      previousBottomTab: 'home'
     }
   };
 
@@ -3147,6 +3168,797 @@
   }
 
   // =========================================================================
+  // Local Subscriber Chat (Opened Strictly from Bottom Navigation Bar)
+  // =========================================================================
+  const CHAT_GUEST_TOKEN_KEY = 'alkamel_chat_guest_token_v1';
+  const CHAT_MAX_MESSAGES_MEM = 120;
+
+  function loadChatGuestToken() {
+    if (state.chat.guestToken) return state.chat.guestToken;
+    try {
+      const saved = String(localStorage.getItem(CHAT_GUEST_TOKEN_KEY) || '').trim();
+      if (saved) state.chat.guestToken = saved;
+    } catch (_e) {}
+    return state.chat.guestToken;
+  }
+
+  function saveChatGuestToken(token) {
+    const clean = String(token || '').trim();
+    if (!clean) return;
+    state.chat.guestToken = clean;
+    try { localStorage.setItem(CHAT_GUEST_TOKEN_KEY, clean); } catch (_e) {}
+  }
+
+  function getActiveBottomTabForCurrentRoute() {
+    const view = state.currentRoute?.view || 'home';
+    if (view === 'sections') return 'sections';
+    if (view === 'search') return 'search';
+    if (view === 'browse' && state.currentRoute?.filter === 'favorites') return 'favorites';
+    if (view === 'browse') return 'sections';
+    return 'home';
+  }
+
+  function updateChatUnreadBadge() {
+    const badge = $('prNavChatBadge');
+    if (!badge) return;
+    const count = Math.max(0, Number(state.chat.unreadCount || 0));
+    if (count > 0 && !state.chat.isOpen) {
+      badge.textContent = count > 99 ? '99+' : String(count);
+      badge.classList.remove('pr-hidden');
+    } else {
+      badge.textContent = '0';
+      badge.classList.add('pr-hidden');
+    }
+  }
+
+  function setChatBanner(text, variant = '') {
+    const banner = $('prChatStatusBanner');
+    if (!banner) return;
+    const clean = String(text || '').trim();
+    banner.className = 'pr-chat-banner';
+    if (!clean) {
+      banner.textContent = '';
+      banner.classList.add('pr-hidden');
+      return;
+    }
+    if (variant) banner.classList.add(variant);
+    banner.textContent = clean;
+    banner.classList.remove('pr-hidden');
+  }
+
+  function updateChatConnBadge() {
+    const badge = $('prChatConnBadge');
+    if (!badge) return;
+    const mode = state.chat.statusMode;
+    badge.className = 'pr-chat-pill';
+    if (mode === 'disabled') {
+      badge.classList.add('is-disabled');
+      badge.textContent = 'الدردشة معطلة';
+    } else if (mode === 'banned') {
+      badge.classList.add('is-disabled');
+      badge.textContent = 'محظور';
+    } else if (mode === 'login_required') {
+      badge.classList.add('is-disabled');
+      badge.textContent = 'للأعضاء فقط';
+    } else if (state.chat.wsConnected) {
+      badge.classList.add('is-online');
+      badge.textContent = 'متصل مباشر';
+    } else if (mode === 'offline') {
+      badge.classList.add('is-offline');
+      badge.textContent = 'غير متصل';
+    } else {
+      badge.classList.add('is-connecting');
+      badge.textContent = 'جاري الاتصال...';
+    }
+  }
+
+  function formatChatTime(ms, fallbackIso) {
+    try {
+      const d = ms ? new Date(Number(ms)) : (fallbackIso ? new Date(fallbackIso) : null);
+      if (!d || Number.isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function getChatRoleLabel(role) {
+    if (role === 'admin') return 'إدارة';
+    if (role === 'moderator') return 'مشرف';
+    if (role === 'editor') return 'محرر';
+    return '';
+  }
+
+  function renderChatOnlineUsers() {
+    const badge = $('prChatOnlineBadge');
+    const strip = $('prChatOnlineStrip');
+    const list = Array.isArray(state.chat.onlineUsers) ? state.chat.onlineUsers : [];
+    if (badge) badge.textContent = `متصلون: ${list.length}`;
+    if (!strip) return;
+    if (!list.length || state.chat.statusMode === 'disabled' || state.chat.statusMode === 'banned' || state.chat.statusMode === 'login_required') {
+      strip.innerHTML = '';
+      strip.classList.add('pr-hidden');
+      return;
+    }
+    strip.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    list.slice(0, 24).forEach((u) => {
+      const chip = document.createElement('span');
+      chip.className = 'pr-chat-online-chip';
+      const dot = document.createElement('span');
+      dot.className = 'pr-chat-online-dot';
+      const name = document.createElement('span');
+      name.textContent = u.nickname || 'زائر';
+      chip.appendChild(dot);
+      chip.appendChild(name);
+      frag.appendChild(chip);
+    });
+    strip.appendChild(frag);
+    strip.classList.remove('pr-hidden');
+  }
+
+  function syncChatComposerState() {
+    const input = $('prChatInput');
+    const sendBtn = $('prChatSendBtn');
+    const nickToggle = $('prChatNickToggleBtn');
+    const nickInput = $('prChatNickInput');
+    const nickSave = $('prChatNickSaveBtn');
+    const meLabel = $('prChatMeLabel');
+    const charCount = $('prChatCharCount');
+
+    const maxLen = Math.max(50, Math.min(2000, Number(state.chat.settings?.maxMessageLength) || 600));
+    if (input) {
+      input.maxLength = maxLen;
+      if (charCount) charCount.textContent = `${Array.from(input.value || '').length}/${maxLen}`;
+    }
+
+    const me = state.chat.me;
+    if (meLabel) meLabel.textContent = me?.nickname ? me.nickname : 'الاسم';
+    if (nickInput && me?.nickname && document.activeElement !== nickInput) {
+      nickInput.value = me.nickname;
+    }
+
+    if (state.chat.muteTimer) {
+      clearTimeout(state.chat.muteTimer);
+      state.chat.muteTimer = null;
+    }
+
+    const now = Date.now();
+    const isMutedNow = Boolean(me && me.isMuted && (!me.mutedUntilMs || Number(me.mutedUntilMs) > now));
+    if (isMutedNow && me.mutedUntilMs && Number(me.mutedUntilMs) > now) {
+      const waitMs = Math.min(60000, Number(me.mutedUntilMs) - now + 400);
+      state.chat.muteTimer = setTimeout(() => {
+        if (state.chat.me && state.chat.me.mutedUntilMs && Date.now() >= Number(state.chat.me.mutedUntilMs)) {
+          state.chat.me.isMuted = false;
+          state.chat.me.mutedUntilMs = 0;
+          state.chat.me.muteReason = '';
+          syncChatComposerState();
+        }
+      }, waitMs);
+    }
+
+    let locked = false;
+    let lockPlaceholder = 'اكتب رسالتك في الغرفة العامة...';
+
+    if (state.chat.statusMode === 'disabled') {
+      locked = true;
+      lockPlaceholder = 'الدردشة معطلة حالياً من الإدارة';
+      setChatBanner(state.chat.statusText || 'الدردشة المحلية معطلة حالياً من لوحة الإدارة.', 'is-warn');
+    } else if (state.chat.statusMode === 'login_required') {
+      locked = true;
+      lockPlaceholder = 'يرجى تسجيل الدخول للمشاركة في الدردشة';
+      setChatBanner(state.chat.statusText || 'الدردشة متاحة للأعضاء المسجلين فقط (مشاركة الضيوف غير مفعلة من الإدارة).', 'is-warn');
+    } else if (state.chat.statusMode === 'banned' || me?.isBanned) {
+      locked = true;
+      lockPlaceholder = 'حسابك محظور من الدردشة';
+      const banMsg = me?.banReason ? `تم حظرك من الدردشة: ${me.banReason}` : (state.chat.statusText || 'تم حظرك من الدردشة بواسطة الإدارة.');
+      setChatBanner(banMsg, 'is-danger');
+    } else if (isMutedNow) {
+      locked = true;
+      lockPlaceholder = 'أنت مكتوم مؤقتاً في الدردشة';
+      const minsLeft = me.mutedUntilMs ? Math.max(1, Math.ceil((Number(me.mutedUntilMs) - now) / 60000)) : 0;
+      const reasonPart = me.muteReason ? ` (${me.muteReason})` : '';
+      const durPart = minsLeft > 0 ? ` — متبقي ~${minsLeft} دقيقة` : '';
+      setChatBanner(`تم كتمك مؤقتاً عن إرسال الرسائل${durPart}${reasonPart}.`, 'is-warn');
+    } else if (state.chat.statusMode === 'offline') {
+      setChatBanner(state.chat.statusText || 'انقطع الاتصال بشبكة الدردشة — جاري إعادة المحاولة تلقائياً...', 'is-warn');
+    } else {
+      setChatBanner('');
+    }
+
+    if (input) {
+      input.disabled = locked || state.chat.sending;
+      input.placeholder = lockPlaceholder;
+    }
+    if (sendBtn) sendBtn.disabled = locked || state.chat.sending;
+    const hideNickEdit = state.chat.statusMode === 'disabled' || state.chat.statusMode === 'banned' || state.chat.statusMode === 'login_required';
+    if (nickToggle) nickToggle.disabled = hideNickEdit;
+    if (nickInput) nickInput.disabled = hideNickEdit;
+    if (nickSave) nickSave.disabled = hideNickEdit;
+    updateChatConnBadge();
+  }
+
+  function renderChatMessages({ forceScrollBottom = false } = {}) {
+    const feed = $('prChatFeed');
+    if (!feed) return;
+    const nearBottom = forceScrollBottom || (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90);
+    const list = Array.isArray(state.chat.messages) ? state.chat.messages : [];
+    const myKey = state.chat.me?.participantKey || '';
+
+    feed.innerHTML = '';
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pr-chat-empty';
+      if (state.chat.statusMode === 'disabled') empty.textContent = 'الدردشة المحلية معطلة حالياً من لوحة الإدارة.';
+      else if (state.chat.statusMode === 'login_required') empty.textContent = 'مشاركة الضيوف غير مفعلة حالياً من لوحة الإدارة.';
+      else if (state.chat.statusMode === 'banned') empty.textContent = 'تعذر عرض الدردشة بسبب حظر الحساب.';
+      else empty.textContent = 'لا توجد رسائل في الغرفة العامة بعد — ابدأ المحادثة الآن!';
+      feed.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    list.forEach((msg) => {
+      const isMine = Boolean(myKey && msg.senderKey === myKey);
+      const isModerated = Boolean(msg.isDeleted || msg.isHidden);
+      const card = document.createElement('article');
+      card.className = `pr-chat-msg${isMine ? ' is-mine' : ''}${isModerated ? ' is-moderated' : ''}`;
+      card.dataset.msgId = String(msg.id || '');
+
+      const head = document.createElement('div');
+      head.className = 'pr-chat-msg-head';
+
+      const authorWrap = document.createElement('span');
+      authorWrap.className = 'pr-chat-msg-author';
+      const authorName = document.createElement('span');
+      authorName.textContent = msg.senderName || 'زائر';
+      authorWrap.appendChild(authorName);
+
+      const roleText = getChatRoleLabel(msg.senderRole);
+      if (roleText) {
+        const roleBadge = document.createElement('span');
+        roleBadge.className = 'pr-chat-role-badge';
+        roleBadge.textContent = roleText;
+        authorWrap.appendChild(roleBadge);
+      }
+
+      const timeEl = document.createElement('span');
+      timeEl.className = 'pr-chat-msg-time';
+      timeEl.textContent = formatChatTime(msg.createdAtMs, msg.createdAt);
+
+      head.appendChild(authorWrap);
+      head.appendChild(timeEl);
+      card.appendChild(head);
+
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'pr-chat-msg-body';
+      bodyEl.textContent = msg.body || '';
+      card.appendChild(bodyEl);
+
+      if (state.chat.canModerate && !msg.isDeleted) {
+        const actions = document.createElement('div');
+        actions.className = 'pr-chat-mod-actions';
+
+        const hideBtn = document.createElement('button');
+        hideBtn.type = 'button';
+        hideBtn.className = 'pr-chat-mod-btn';
+        hideBtn.dataset.chatModAction = msg.isHidden ? 'unhide' : 'hide';
+        hideBtn.dataset.chatMsgId = String(msg.id);
+        hideBtn.textContent = msg.isHidden ? 'إظهار' : 'إخفاء';
+        actions.appendChild(hideBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'pr-chat-mod-btn is-danger';
+        delBtn.dataset.chatModAction = 'delete';
+        delBtn.dataset.chatMsgId = String(msg.id);
+        delBtn.textContent = 'حذف';
+        actions.appendChild(delBtn);
+
+        if (!isMine && msg.senderKey && msg.senderRole !== 'admin') {
+          const muteBtn = document.createElement('button');
+          muteBtn.type = 'button';
+          muteBtn.className = 'pr-chat-mod-btn';
+          muteBtn.dataset.chatModUser = 'mute';
+          muteBtn.dataset.chatTargetKey = String(msg.senderKey);
+          muteBtn.textContent = 'كتم 15د';
+          actions.appendChild(muteBtn);
+
+          const banBtn = document.createElement('button');
+          banBtn.type = 'button';
+          banBtn.className = 'pr-chat-mod-btn is-danger';
+          banBtn.dataset.chatModUser = 'ban';
+          banBtn.dataset.chatTargetKey = String(msg.senderKey);
+          banBtn.textContent = 'حظر';
+          actions.appendChild(banBtn);
+        }
+        card.appendChild(actions);
+      }
+
+      frag.appendChild(card);
+    });
+
+    feed.appendChild(frag);
+    if (nearBottom) {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }
+
+  function upsertPublicChatMessage(msg, { allowUnread = true } = {}) {
+    if (!msg || !msg.id) return;
+    if (msg.roomType && msg.roomType !== 'public') return;
+    const idx = state.chat.messages.findIndex((m) => Number(m.id) === Number(msg.id));
+    if (idx !== -1) {
+      state.chat.messages[idx] = { ...state.chat.messages[idx], ...msg };
+    } else {
+      state.chat.messages.push(msg);
+      if (state.chat.messages.length > CHAT_MAX_MESSAGES_MEM) {
+        state.chat.messages = state.chat.messages.slice(-CHAT_MAX_MESSAGES_MEM);
+      }
+      if (allowUnread && !state.chat.isOpen && msg.senderKey !== state.chat.me?.participantKey) {
+        state.chat.unreadCount = Math.min(99, Number(state.chat.unreadCount || 0) + 1);
+        updateChatUnreadBadge();
+      }
+    }
+    if (state.chat.isOpen) {
+      renderChatMessages();
+    }
+  }
+
+  async function chatFetch(url, options = {}) {
+    const token = loadChatGuestToken();
+    const headers = {
+      Accept: 'application/json',
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { 'X-Chat-Guest-Token': token } : {}),
+      ...(options.headers || {})
+    };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), options.timeoutMs || 8000);
+    try {
+      const res = await fetch(url, {
+        method: options.method || 'GET',
+        headers,
+        body: options.body,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: ctrl.signal
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, data };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function stopChatReconnect() {
+    if (state.chat.reconnectTimer) {
+      clearTimeout(state.chat.reconnectTimer);
+      state.chat.reconnectTimer = null;
+    }
+  }
+
+  function disconnectChatWs() {
+    stopChatReconnect();
+    if (state.chat.pingTimer) {
+      clearInterval(state.chat.pingTimer);
+      state.chat.pingTimer = null;
+    }
+    const ws = state.chat.ws;
+    state.chat.ws = null;
+    state.chat.wsConnected = false;
+    if (ws) {
+      try { ws.onclose = null; ws.onerror = null; ws.onmessage = null; ws.close(); } catch (_e) {}
+    }
+  }
+
+  function scheduleChatReconnect() {
+    stopChatReconnect();
+    if (state.chat.statusMode === 'disabled' || state.chat.statusMode === 'banned' || state.chat.statusMode === 'login_required') return;
+    if (!state.chat.isOpen) return;
+    if (document.hidden) return;
+    const delayMs = Math.min(15000, 2000 * Math.pow(1.6, Math.min(5, state.chat.reconnectAttempt)));
+    state.chat.reconnectAttempt += 1;
+    state.chat.reconnectTimer = setTimeout(() => {
+      if (!state.chat.isOpen) return;
+      bootstrapAndConnectChat({ silent: true });
+    }, delayMs);
+  }
+
+  function connectChatWs() {
+    if (state.chat.statusMode === 'disabled' || state.chat.statusMode === 'banned' || state.chat.statusMode === 'login_required') return;
+    if (state.chat.ws && (state.chat.ws.readyState === WebSocket.OPEN || state.chat.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    disconnectChatWs();
+    try {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const token = loadChatGuestToken();
+      const qs = token ? `?guestToken=${encodeURIComponent(token)}` : '';
+      const ws = new WebSocket(`${proto}//${location.host}/ws/chat${qs}`);
+      state.chat.ws = ws;
+      state.chat.statusMode = 'connecting';
+      updateChatConnBadge();
+
+      ws.onopen = () => {
+        if (state.chat.ws !== ws) return;
+        state.chat.wsConnected = true;
+        state.chat.reconnectAttempt = 0;
+        state.chat.statusMode = 'online';
+        state.chat.statusText = '';
+        syncChatComposerState();
+        if (state.chat.pingTimer) clearInterval(state.chat.pingTimer);
+        state.chat.pingTimer = setInterval(() => {
+          if (state.chat.ws && state.chat.ws.readyState === WebSocket.OPEN) {
+            try { state.chat.ws.send(JSON.stringify({ type: 'ping' })); } catch (_e) {}
+          }
+        }, 25000);
+      };
+
+      ws.onmessage = (ev) => {
+        if (state.chat.ws !== ws) return;
+        let payload;
+        try { payload = JSON.parse(ev.data); } catch (_e) { return; }
+        if (!payload || typeof payload !== 'object') return;
+
+        if (payload.type === 'chat:welcome') {
+          if (payload.me) {
+            state.chat.me = payload.me;
+            if (payload.me.guestToken) saveChatGuestToken(payload.me.guestToken);
+          }
+          if (payload.canModerate !== undefined) state.chat.canModerate = Boolean(payload.canModerate);
+          if (payload.settings) state.chat.settings = { ...state.chat.settings, ...payload.settings };
+          if (Array.isArray(payload.onlineUsers)) state.chat.onlineUsers = payload.onlineUsers;
+          renderChatOnlineUsers();
+          syncChatComposerState();
+          return;
+        }
+
+        if (payload.type === 'presence:update') {
+          if (Array.isArray(payload.onlineUsers)) {
+            state.chat.onlineUsers = payload.onlineUsers;
+            renderChatOnlineUsers();
+          }
+          return;
+        }
+
+        if (payload.type === 'chat:message' && payload.message) {
+          upsertPublicChatMessage(payload.message, { allowUnread: true });
+          return;
+        }
+
+        if (payload.type === 'message:moderated' && payload.message) {
+          upsertPublicChatMessage(payload.message, { allowUnread: false });
+          return;
+        }
+
+        if (payload.type === 'profile:updated' && payload.me) {
+          state.chat.me = payload.me;
+          syncChatComposerState();
+          return;
+        }
+
+        if (payload.type === 'moderation:status') {
+          if (!state.chat.me) state.chat.me = {};
+          state.chat.me.isMuted = Boolean(payload.isMuted);
+          state.chat.me.mutedUntilMs = Number(payload.mutedUntilMs || 0);
+          state.chat.me.muteReason = payload.muteReason || '';
+          if (payload.isBanned) {
+            state.chat.me.isBanned = true;
+            state.chat.statusMode = 'banned';
+          }
+          syncChatComposerState();
+          showToast(payload.isMuted ? 'تم كتمك مؤقتاً في الدردشة' : 'تم رفع الكتم عنك في الدردشة');
+          return;
+        }
+
+        if (payload.type === 'moderation:banned') {
+          if (!state.chat.me) state.chat.me = {};
+          state.chat.me.isBanned = true;
+          state.chat.me.banReason = payload.reason || '';
+          state.chat.statusMode = 'banned';
+          state.chat.statusText = payload.message || (payload.reason ? `تم حظرك من الدردشة: ${payload.reason}` : 'تم حظرك من الدردشة بواسطة الإدارة.');
+          disconnectChatWs();
+          syncChatComposerState();
+          return;
+        }
+
+        if (payload.type === 'chat:settings' && payload.settings) {
+          state.chat.settings = { ...state.chat.settings, ...payload.settings };
+          if (state.chat.settings.enabled === false && !state.chat.canModerate) {
+            state.chat.statusMode = 'disabled';
+            state.chat.statusText = 'الدردشة المحلية معطلة حالياً من لوحة الإدارة.';
+            disconnectChatWs();
+            renderChatOnlineUsers();
+            syncChatComposerState();
+          } else if (state.chat.settings.enabled !== false && state.chat.statusMode === 'disabled') {
+            state.chat.statusMode = 'idle';
+            bootstrapAndConnectChat({ silent: true });
+          } else {
+            syncChatComposerState();
+          }
+          return;
+        }
+
+        if (payload.type === 'chat:error') {
+          if (payload.code === 'CHAT_DISABLED') {
+            state.chat.statusMode = 'disabled';
+            state.chat.statusText = payload.message || 'الدردشة معطلة حالياً من قبل الإدارة.';
+            disconnectChatWs();
+            syncChatComposerState();
+          } else {
+            showToast(payload.message || 'تعذر تنفيذ العملية في الدردشة');
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        if (state.chat.ws !== ws) return;
+        state.chat.wsConnected = false;
+      };
+
+      ws.onclose = (ev) => {
+        if (state.chat.ws !== ws) return;
+        state.chat.ws = null;
+        state.chat.wsConnected = false;
+        if (state.chat.pingTimer) {
+          clearInterval(state.chat.pingTimer);
+          state.chat.pingTimer = null;
+        }
+        if (ev && ev.code === 4003) {
+          state.chat.statusMode = 'banned';
+          state.chat.statusText = ev.reason || 'تم حظرك من الدردشة بواسطة الإدارة.';
+          syncChatComposerState();
+          return;
+        }
+        if (state.chat.statusMode !== 'disabled' && state.chat.statusMode !== 'banned' && state.chat.statusMode !== 'login_required') {
+          state.chat.statusMode = 'offline';
+          state.chat.statusText = 'انقطع الاتصال بشبكة الدردشة — جاري إعادة المحاولة تلقائياً...';
+          syncChatComposerState();
+          scheduleChatReconnect();
+        }
+      };
+    } catch (_e) {
+      state.chat.statusMode = 'offline';
+      state.chat.statusText = 'تعذر إنشاء الاتصال المباشر بالدردشة — سيتم الإرسال عبر الاتصال الاحتياطي.';
+      syncChatComposerState();
+      scheduleChatReconnect();
+    }
+  }
+
+  async function bootstrapAndConnectChat({ silent = false } = {}) {
+    if (!silent) {
+      state.chat.statusMode = 'connecting';
+      state.chat.statusText = '';
+      updateChatConnBadge();
+    }
+    try {
+      const res = await chatFetch('/api/chat/bootstrap', { timeoutMs: 8000 });
+      if (!res.ok) {
+        const errCode = String(res.data?.error || '');
+        if (res.status === 503 || errCode === 'CHAT_DISABLED') {
+          state.chat.statusMode = 'disabled';
+          state.chat.statusText = res.data?.message || 'الدردشة المحلية معطلة حالياً من لوحة الإدارة.';
+          state.chat.messages = [];
+          state.chat.onlineUsers = [];
+          disconnectChatWs();
+          renderChatOnlineUsers();
+          renderChatMessages({ forceScrollBottom: true });
+          syncChatComposerState();
+          return;
+        }
+        if (res.status === 401 || errCode === 'LOGIN_REQUIRED') {
+          state.chat.statusMode = 'login_required';
+          state.chat.statusText = res.data?.message || 'يرجى تسجيل الدخول للمشاركة في الدردشة (الضيوف غير مفعلين حالياً).';
+          state.chat.messages = [];
+          state.chat.onlineUsers = [];
+          disconnectChatWs();
+          renderChatOnlineUsers();
+          renderChatMessages({ forceScrollBottom: true });
+          syncChatComposerState();
+          return;
+        }
+        if (res.status === 403 || errCode === 'CHAT_BANNED') {
+          state.chat.me = res.data?.me || state.chat.me || { isBanned: true };
+          state.chat.me.isBanned = true;
+          state.chat.statusMode = 'banned';
+          state.chat.statusText = res.data?.message || 'تم حظرك من الدردشة بواسطة الإدارة.';
+          disconnectChatWs();
+          renderChatOnlineUsers();
+          renderChatMessages({ forceScrollBottom: true });
+          syncChatComposerState();
+          return;
+        }
+        throw new Error(res.data?.message || 'CHAT_BOOTSTRAP_FAILED');
+      }
+
+      const data = res.data || {};
+      if (data.me) {
+        state.chat.me = data.me;
+        if (data.me.guestToken) saveChatGuestToken(data.me.guestToken);
+      }
+      state.chat.canModerate = Boolean(data.canModerate);
+      if (data.settings) state.chat.settings = { ...state.chat.settings, ...data.settings };
+      state.chat.onlineUsers = Array.isArray(data.onlineUsers) ? data.onlineUsers : [];
+      state.chat.messages = Array.isArray(data.messages) ? data.messages.slice(-CHAT_MAX_MESSAGES_MEM) : [];
+      state.chat.initialized = true;
+      state.chat.statusMode = state.chat.wsConnected ? 'online' : 'connecting';
+      state.chat.statusText = '';
+
+      renderChatOnlineUsers();
+      renderChatMessages({ forceScrollBottom: true });
+      syncChatComposerState();
+      connectChatWs();
+    } catch (_e) {
+      state.chat.statusMode = 'offline';
+      state.chat.statusText = 'انقطع الاتصال بشبكة الدردشة المحلية — جاري إعادة المحاولة تلقائياً...';
+      renderChatOnlineUsers();
+      if (!state.chat.messages.length) renderChatMessages();
+      syncChatComposerState();
+      scheduleChatReconnect();
+    }
+  }
+
+  async function sendChatMessage(rawBody) {
+    const cleanBody = String(rawBody || '').trim();
+    if (!cleanBody || state.chat.sending) return;
+    if (state.chat.statusMode === 'disabled' || state.chat.statusMode === 'banned' || state.chat.statusMode === 'login_required') return;
+
+    const input = $('prChatInput');
+    state.chat.sending = true;
+    syncChatComposerState();
+    try {
+      if (state.chat.ws && state.chat.ws.readyState === WebSocket.OPEN) {
+        state.chat.ws.send(JSON.stringify({
+          type: 'chat:send',
+          roomType: 'public',
+          roomId: 'public',
+          body: cleanBody
+        }));
+        if (input) input.value = '';
+      } else {
+        const res = await chatFetch('/api/chat/messages', {
+          method: 'POST',
+          body: JSON.stringify({ roomType: 'public', roomId: 'public', body: cleanBody })
+        });
+        if (!res.ok) {
+          if (res.status === 503 || res.data?.error === 'CHAT_DISABLED') {
+            state.chat.statusMode = 'disabled';
+            state.chat.statusText = res.data?.message || 'الدردشة المحلية معطلة حالياً من لوحة الإدارة.';
+            disconnectChatWs();
+          } else {
+            showToast(res.data?.message || 'تعذر إرسال الرسالة');
+          }
+          return;
+        }
+        if (res.data?.message) {
+          upsertPublicChatMessage(res.data.message, { allowUnread: false });
+        }
+        if (input) input.value = '';
+      }
+    } catch (_e) {
+      state.chat.statusMode = 'offline';
+      state.chat.statusText = 'انقطع الاتصال أثناء إرسال الرسالة — تحقق من الشبكة وحاول مجدداً.';
+      showToast('تعذر إرسال الرسالة بسبب انقطاع الشبكة');
+      scheduleChatReconnect();
+    } finally {
+      state.chat.sending = false;
+      syncChatComposerState();
+      if (input && !input.disabled) {
+        try { input.focus(); } catch (_e) {}
+      }
+    }
+  }
+
+  async function saveChatNickname(rawNick) {
+    const clean = String(rawNick || '').trim();
+    if (clean.length < 2) {
+      showToast('يرجى إدخال اسم مستعار من حرفين على الأقل');
+      return;
+    }
+    try {
+      const res = await chatFetch('/api/chat/profile', {
+        method: 'POST',
+        body: JSON.stringify({ nickname: clean })
+      });
+      if (!res.ok) {
+        showToast(res.data?.message || 'تعذر تحديث الاسم المستعار');
+        return;
+      }
+      if (res.data?.me) {
+        state.chat.me = res.data.me;
+        if (res.data.me.guestToken) saveChatGuestToken(res.data.me.guestToken);
+      }
+      $('prChatNickBar')?.classList.add('pr-hidden');
+      $('prChatNickToggleBtn')?.setAttribute('aria-expanded', 'false');
+      syncChatComposerState();
+      showToast('تم حفظ الاسم المستعار بنجاح');
+    } catch (_e) {
+      showToast('تعذر حفظ الاسم بسبب انقطاع الاتصال');
+    }
+  }
+
+  async function handleChatModerationClick(ev) {
+    const msgBtn = ev.target.closest('[data-chat-mod-action]');
+    if (msgBtn && state.chat.canModerate) {
+      const action = msgBtn.dataset.chatModAction;
+      const msgId = msgBtn.dataset.chatMsgId;
+      if (!action || !msgId) return;
+      try {
+        const res = await chatFetch(`/api/chat/moderate/message/${encodeURIComponent(msgId)}`, {
+          method: 'POST',
+          body: JSON.stringify({ action })
+        });
+        if (!res.ok) {
+          showToast(res.data?.message || 'تعذر تنفيذ إجراء الإشراف');
+          return;
+        }
+        if (res.data?.message) upsertPublicChatMessage(res.data.message, { allowUnread: false });
+        showToast(action === 'delete' ? 'تم حذف الرسالة' : action === 'hide' ? 'تم إخفاء الرسالة' : 'تم إظهار الرسالة');
+      } catch (_e) {
+        showToast('تعذر الاتصال بالخادم لتنفيذ الإشراف');
+      }
+      return;
+    }
+
+    const userBtn = ev.target.closest('[data-chat-mod-user]');
+    if (userBtn && state.chat.canModerate) {
+      const action = userBtn.dataset.chatModUser;
+      const targetKey = userBtn.dataset.chatTargetKey;
+      if (!action || !targetKey) return;
+      try {
+        const res = await chatFetch('/api/chat/moderate/user', {
+          method: 'POST',
+          body: JSON.stringify({
+            targetKey,
+            action,
+            durationMinutes: action === 'mute' ? 15 : 0
+          })
+        });
+        if (!res.ok) {
+          showToast(res.data?.message || 'تعذر تطبيق الإجراء على المستخدم');
+          return;
+        }
+        showToast(action === 'mute' ? 'تم كتم المستخدم لمدة 15 دقيقة' : 'تم حظر المستخدم من الدردشة');
+      } catch (_e) {
+        showToast('تعذر الاتصال بالخادم لتنفيذ الإشراف');
+      }
+    }
+  }
+
+  function openChatModal() {
+    const modal = $('prChatModal');
+    if (!modal) return;
+    if (state.chat.isOpen) {
+      setActiveBottomTab('chat');
+      return;
+    }
+    state.chat.previousBottomTab = getActiveBottomTabForCurrentRoute();
+    state.chat.isOpen = true;
+    state.chat.unreadCount = 0;
+    updateChatUnreadBadge();
+    modal.classList.remove('pr-hidden');
+    setActiveBottomTab('chat');
+    pushOverlay('chat', () => closeChatModal(true));
+    bootstrapAndConnectChat();
+  }
+
+  function closeChatModal(fromPopstate = false) {
+    const modal = $('prChatModal');
+    if (!modal) return;
+    const wasOpen = state.chat.isOpen || !modal.classList.contains('pr-hidden');
+    state.chat.isOpen = false;
+    stopChatReconnect();
+    modal.classList.add('pr-hidden');
+    $('prChatNickBar')?.classList.add('pr-hidden');
+    $('prChatNickToggleBtn')?.setAttribute('aria-expanded', 'false');
+    if (wasOpen) {
+      popOverlay('chat', fromPopstate);
+      setActiveBottomTab(getActiveBottomTabForCurrentRoute());
+    }
+  }
+
+  // =========================================================================
   // Event Delegation & History Handlers
   // =========================================================================
   function bindEvents() {
@@ -3268,6 +4080,70 @@
       else if (nav === 'favorites') openBrowse({ filter: 'favorites', title: 'قائمتي المفضلة' });
       else if (nav === 'search') openSearchView('');
       else if (nav === 'live') openLiveModal();
+      else if (nav === 'chat') openChatModal();
+    });
+
+    // Local Chat Modal Controls (Bottom-Nav Only — Never Interrupts Video/Live Player)
+    $('prChatCloseBtn')?.addEventListener('click', () => closeChatModal(false));
+    $('prChatModal')?.addEventListener('click', (ev) => {
+      if (ev.target === $('prChatModal')) closeChatModal(false);
+    });
+    $('prChatNickToggleBtn')?.addEventListener('click', () => {
+      const bar = $('prChatNickBar');
+      if (!bar) return;
+      const willOpen = bar.classList.contains('pr-hidden');
+      bar.classList.toggle('pr-hidden', !willOpen);
+      $('prChatNickToggleBtn')?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (willOpen) {
+        const inp = $('prChatNickInput');
+        if (inp) {
+          if (state.chat.me?.nickname) inp.value = state.chat.me.nickname;
+          setTimeout(() => { try { inp.focus(); inp.select(); } catch (_e) {} }, 40);
+        }
+      }
+    });
+    $('prChatNickBar')?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      saveChatNickname($('prChatNickInput')?.value || '');
+    });
+    $('prChatInput')?.addEventListener('input', () => {
+      const inp = $('prChatInput');
+      const countEl = $('prChatCharCount');
+      const maxLen = Math.max(50, Math.min(2000, Number(state.chat.settings?.maxMessageLength) || 600));
+      if (inp && countEl) countEl.textContent = `${Array.from(inp.value || '').length}/${maxLen}`;
+    });
+    $('prChatEmojiBar')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-emoji]');
+      const inp = $('prChatInput');
+      if (!btn || !inp || inp.disabled) return;
+      const emoji = btn.dataset.emoji || '';
+      if (!emoji) return;
+      inp.value = `${inp.value}${emoji}`;
+      inp.dispatchEvent(new Event('input'));
+      try { inp.focus(); } catch (_e) {}
+    });
+    $('prChatForm')?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      sendChatMessage($('prChatInput')?.value || '');
+    });
+    $('prChatFeed')?.addEventListener('click', (ev) => {
+      handleChatModerationClick(ev);
+    });
+    window.addEventListener('offline', () => {
+      if (!state.chat.isOpen) return;
+      state.chat.wsConnected = false;
+      if (state.chat.statusMode !== 'disabled' && state.chat.statusMode !== 'banned') {
+        state.chat.statusMode = 'offline';
+        state.chat.statusText = 'انقطع الاتصال بالشبكة المحلية — جاري انتظار عودة الاتصال دون إغلاق المشغّل.';
+        syncChatComposerState();
+      }
+    });
+    window.addEventListener('online', () => {
+      if (!state.chat.isOpen) return;
+      if (state.chat.statusMode === 'offline') {
+        state.chat.reconnectAttempt = 0;
+        bootstrapAndConnectChat({ silent: true });
+      }
     });
 
     // Player Modal Controls & Multi-Quality Switcher (explicit user dismissal only)
@@ -3883,6 +4759,8 @@
     goHome,
     openBrowse,
     openLiveModal,
+    openChatModal,
+    closeChatModal,
     openItemOrPlayer,
     closeAnnouncementModal
   };
